@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-10-30",
-  "generatedAt": "2026-10-29T23:39:43.483Z",
+  "date": "2026-11-30",
+  "generatedAt": "2026-11-30T01:40:28.713Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,7 +14,7 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 125
+    "historicObservations": 132
   },
   "warnings": [
     {
@@ -34,7 +34,7 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "100003",
+      "genreId": "100001",
       "reason": "unsupported_subgenre"
     },
     {
@@ -7934,6 +7934,477 @@
         "previousDate": "2026-10-29",
         "sameItemCount": 4,
         "denominator": 15
+      }
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "551177",
+      "rootName": "メンズファッション",
+      "genreId": "100372",
+      "genreName": "スーツ・礼服",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "revotown:10003045",
+          "rank": 1
+        },
+        {
+          "itemCode": "auc-outlet-suit:10001470",
+          "rank": 2
+        },
+        {
+          "itemCode": "kokubo:10018187",
+          "rank": 3
+        },
+        {
+          "itemCode": "suit-style:10013250",
+          "rank": 4
+        },
+        {
+          "itemCode": "y-aoyama:10110439",
+          "rank": 5
+        },
+        {
+          "itemCode": "unsugerrage:10001117",
+          "rank": 6
+        },
+        {
+          "itemCode": "minclo:10000043",
+          "rank": 7
+        },
+        {
+          "itemCode": "auc-outlet-suit:10000302",
+          "rank": 8
+        },
+        {
+          "itemCode": "auc-outlet-suit:10000844",
+          "rank": 9
+        },
+        {
+          "itemCode": "stylife:15857505",
+          "rank": 10
+        },
+        {
+          "itemCode": "suit-style:10008763",
+          "rank": 11
+        },
+        {
+          "itemCode": "unitedgold:10000513",
+          "rank": 12
+        },
+        {
+          "itemCode": "revotown:10003672",
+          "rank": 13
+        },
+        {
+          "itemCode": "sims-mart:10000240",
+          "rank": 14
+        },
+        {
+          "itemCode": "stylife:15970267",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "100227",
+      "rootName": "食品",
+      "genreId": "200911",
+      "genreName": "練り物",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "shiraken:10000712",
+          "rank": 1
+        },
+        {
+          "itemCode": "takamasa:10000511",
+          "rank": 2
+        },
+        {
+          "itemCode": "shiraken:10000701",
+          "rank": 3
+        },
+        {
+          "itemCode": "inageya320:10022588",
+          "rank": 4
+        },
+        {
+          "itemCode": "kanezaki:10001483",
+          "rank": 5
+        },
+        {
+          "itemCode": "shikisainomise:10002939",
+          "rank": 6
+        },
+        {
+          "itemCode": "abekama:10001063",
+          "rank": 7
+        },
+        {
+          "itemCode": "maruetsu:10074965",
+          "rank": 8
+        },
+        {
+          "itemCode": "shiraken:10000700",
+          "rank": 9
+        },
+        {
+          "itemCode": "shiraken:10000703",
+          "rank": 10
+        },
+        {
+          "itemCode": "shiraken:10000656",
+          "rank": 11
+        },
+        {
+          "itemCode": "shiraken:10000711",
+          "rank": 12
+        },
+        {
+          "itemCode": "kawachiya:10000488",
+          "rank": 13
+        },
+        {
+          "itemCode": "takamasa:10000516",
+          "rank": 14
+        },
+        {
+          "itemCode": "shiraken:10000705",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "558885",
+      "rootName": "靴",
+      "genreId": "110983",
+      "genreName": "メンズ靴",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "stylife:15924921",
+          "rank": 1
+        },
+        {
+          "itemCode": "abc-mart:10148734",
+          "rank": 2
+        },
+        {
+          "itemCode": "shobido:10038546",
+          "rank": 3
+        },
+        {
+          "itemCode": "abc-mart:10147089",
+          "rank": 4
+        },
+        {
+          "itemCode": "newbalance-store:10000762",
+          "rank": 5
+        },
+        {
+          "itemCode": "shobido:10038758",
+          "rank": 6
+        },
+        {
+          "itemCode": "scotchgrainshop:10000086",
+          "rank": 7
+        },
+        {
+          "itemCode": "newbalance-store:10004147",
+          "rank": 8
+        },
+        {
+          "itemCode": "auc-kutsu-nishimura:10003919",
+          "rank": 9
+        },
+        {
+          "itemCode": "newbalance-store:10004144",
+          "rank": 10
+        },
+        {
+          "itemCode": "stylife:15456914",
+          "rank": 11
+        },
+        {
+          "itemCode": "stylife:15998320",
+          "rank": 12
+        },
+        {
+          "itemCode": "fcinterior:10009293",
+          "rank": 13
+        },
+        {
+          "itemCode": "stylife:15155817",
+          "rank": 14
+        },
+        {
+          "itemCode": "newbalance-store:10004478",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "558944",
+      "rootName": "キッチン用品・食器・調理器具",
+      "genreId": "559275",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "freedesign:10009223",
+          "rank": 1
+        },
+        {
+          "itemCode": "starfilter:10000019",
+          "rank": 2
+        },
+        {
+          "itemCode": "chakasho-dina:10000751",
+          "rank": 3
+        },
+        {
+          "itemCode": "naturalshop1:10003376",
+          "rank": 4
+        },
+        {
+          "itemCode": "shonankurashiplus:10010014",
+          "rank": 5
+        },
+        {
+          "itemCode": "kyousuzu:10000475",
+          "rank": 6
+        },
+        {
+          "itemCode": "auc-funksstore:10011893",
+          "rank": 7
+        },
+        {
+          "itemCode": "miraiya1818:10003335",
+          "rank": 9
+        },
+        {
+          "itemCode": "michikostore:10200701",
+          "rank": 10
+        },
+        {
+          "itemCode": "stylife:15989946",
+          "rank": 11
+        },
+        {
+          "itemCode": "fortuness:10095013",
+          "rank": 12
+        },
+        {
+          "itemCode": "good-item:10002867",
+          "rank": 13
+        },
+        {
+          "itemCode": "kokubanstore:10189719",
+          "rank": 14
+        },
+        {
+          "itemCode": "starfilter:10000029",
+          "rank": 15
+        },
+        {
+          "itemCode": "titivate520:10141352",
+          "rank": 16
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "551167",
+      "rootName": "スイーツ・お菓子",
+      "genreId": "201153",
+      "genreName": "クッキー・焼き菓子",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "henri-charpentier:10001741",
+          "rank": 1
+        },
+        {
+          "itemCode": "henri-charpentier:10001755",
+          "rank": 2
+        },
+        {
+          "itemCode": "shitamachibaum:10000275",
+          "rank": 3
+        },
+        {
+          "itemCode": "bellevie-harima:10145094",
+          "rank": 4
+        },
+        {
+          "itemCode": "henri-charpentier:10001037",
+          "rank": 5
+        },
+        {
+          "itemCode": "shiseido-parlour:10000382",
+          "rank": 6
+        },
+        {
+          "itemCode": "sucreyshop:10000030",
+          "rank": 7
+        },
+        {
+          "itemCode": "henri-charpentier:10002080",
+          "rank": 8
+        },
+        {
+          "itemCode": "shaddy:10428220",
+          "rank": 9
+        },
+        {
+          "itemCode": "henri-charpentier:10001038",
+          "rank": 10
+        },
+        {
+          "itemCode": "montezumas:10005773",
+          "rank": 11
+        },
+        {
+          "itemCode": "henri-charpentier:10002227",
+          "rank": 12
+        },
+        {
+          "itemCode": "henri-charpentier:10001756",
+          "rank": 13
+        },
+        {
+          "itemCode": "r-food:10001440",
+          "rank": 14
+        },
+        {
+          "itemCode": "henri-charpentier:10001757",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 29 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitselect:10000945",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 2
+        },
+        {
+          "itemCode": "glimpse:10000217",
+          "rank": 3
+        },
+        {
+          "itemCode": "victoryslife:10010446",
+          "rank": 4
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 5
+        },
+        {
+          "itemCode": "victoryslife:10010443",
+          "rank": 6
+        },
+        {
+          "itemCode": "cocoiine:10002363",
+          "rank": 7
+        },
+        {
+          "itemCode": "denitselect:10004399",
+          "rank": 8
+        },
+        {
+          "itemCode": "to-rulease:10011096",
+          "rank": 9
+        },
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 10
+        },
+        {
+          "itemCode": "g-mach:10006563",
+          "rank": 11
+        },
+        {
+          "itemCode": "rakuten24:11409434",
+          "rank": 12
+        },
+        {
+          "itemCode": "aeru2020:10001317",
+          "rank": 13
+        },
+        {
+          "itemCode": "brightonshop:10000296",
+          "rank": 14
+        },
+        {
+          "itemCode": "fa-fe:10002769",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-30",
+        "sameItemCount": 1,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-11-30",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "gameskshop:10069902",
+          "rank": 1
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-30",
+        "sameItemCount": 3,
+        "denominator": 3
       }
     }
   ]
