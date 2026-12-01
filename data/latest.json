@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-11-30",
-  "generatedAt": "2026-11-30T01:40:28.713Z",
+  "date": "2026-12-01",
+  "generatedAt": "2026-12-01T09:08:11.152Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,17 +14,9 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 132
+    "historicObservations": 139
   },
   "warnings": [
-    {
-      "genreId": "112919",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "101114",
-      "reason": "Rakuten upstream HTTP 400"
-    },
     {
       "genreId": "210904",
       "reason": "unsupported_subgenre"
@@ -34,12 +26,24 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "100001",
+      "genreId": "101736",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "304564",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "101114",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "568693",
+      "reason": "unsupported_subgenre"
     }
   ],
   "observations": [
@@ -8405,6 +8409,433 @@
         "previousDate": "2026-10-30",
         "sameItemCount": 3,
         "denominator": 3
+      }
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "100939",
+      "rootName": "美容・コスメ・香水",
+      "genreId": "111787",
+      "genreName": "メイク道具・ケアグッズ",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 01 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "kobe-beauty-labo:10002820",
+          "rank": 1
+        },
+        {
+          "itemCode": "leapgrow:10000745",
+          "rank": 2
+        },
+        {
+          "itemCode": "laflife:10000239",
+          "rank": 3
+        },
+        {
+          "itemCode": "ito-ito:10000048",
+          "rank": 4
+        },
+        {
+          "itemCode": "tenjintool:10000075",
+          "rank": 5
+        },
+        {
+          "itemCode": "cosmecomonline:10174368",
+          "rank": 6
+        },
+        {
+          "itemCode": "jennydesse:11098077",
+          "rank": 7
+        },
+        {
+          "itemCode": "nissoplus:10000312",
+          "rank": 8
+        },
+        {
+          "itemCode": "fuji-store-mie:10000939",
+          "rank": 9
+        },
+        {
+          "itemCode": "ito-ito:10000150",
+          "rank": 10
+        },
+        {
+          "itemCode": "knightrise:10000003",
+          "rank": 11
+        },
+        {
+          "itemCode": "nissoplus:10000007",
+          "rank": 12
+        },
+        {
+          "itemCode": "oliveyoung:10012950",
+          "rank": 13
+        },
+        {
+          "itemCode": "legendonlineshop:10000011",
+          "rank": 14
+        },
+        {
+          "itemCode": "yukaiya:10001098",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "100804",
+      "rootName": "インテリア・寝具・収納",
+      "genreId": "564568",
+      "genreName": "こたつ用布団・カバー",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 01 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "zakka-elements:10008784",
+          "rank": 1
+        },
+        {
+          "itemCode": "zakka-elements:10010167",
+          "rank": 2
+        },
+        {
+          "itemCode": "ustyle01:10000148",
+          "rank": 3
+        },
+        {
+          "itemCode": "ustyle01:10000038",
+          "rank": 4
+        },
+        {
+          "itemCode": "uno-billion:10000299",
+          "rank": 5
+        },
+        {
+          "itemCode": "tansu:10003189",
+          "rank": 6
+        },
+        {
+          "itemCode": "receno:10016857",
+          "rank": 7
+        },
+        {
+          "itemCode": "rcmdin:11501595",
+          "rank": 8
+        },
+        {
+          "itemCode": "yasuragimok:10013232",
+          "rank": 9
+        },
+        {
+          "itemCode": "magokoro-eshop:10001530",
+          "rank": 10
+        },
+        {
+          "itemCode": "futon-colors:10000888",
+          "rank": 11
+        },
+        {
+          "itemCode": "carpetsingu-kaiteki:10107729",
+          "rank": 12
+        },
+        {
+          "itemCode": "support-3shop:10000379",
+          "rank": 13
+        },
+        {
+          "itemCode": "rcmdin:11501593",
+          "rank": 14
+        },
+        {
+          "itemCode": "a-price:11207646",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "101438",
+      "rootName": "サービス・リフォーム",
+      "genreId": "568755",
+      "genreName": "家具関連サービス",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 27 Nov 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "r-oom:10120457",
+          "rank": 1
+        },
+        {
+          "itemCode": "flaila-interior:10001983",
+          "rank": 2
+        },
+        {
+          "itemCode": "jomaekan:10001059",
+          "rank": 3
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "216129",
+      "rootName": "ジュエリー・アクセサリー",
+      "genreId": "407455",
+      "genreName": "ジュエリー・アクセサリー用品",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 01 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "angecoco:10000997",
+          "rank": 1
+        },
+        {
+          "itemCode": "ajiro:10002414",
+          "rank": 2
+        },
+        {
+          "itemCode": "rinrinrin:10008234",
+          "rank": 3
+        },
+        {
+          "itemCode": "otostore:10010032",
+          "rank": 4
+        },
+        {
+          "itemCode": "mujirushi-ryohin:10009397",
+          "rank": 5
+        },
+        {
+          "itemCode": "auc-roque:10013703",
+          "rank": 6
+        },
+        {
+          "itemCode": "iwailoft:10003317",
+          "rank": 7
+        },
+        {
+          "itemCode": "sevenlife-hoshioka:10000138",
+          "rank": 8
+        },
+        {
+          "itemCode": "ashop:10003179",
+          "rank": 9
+        },
+        {
+          "itemCode": "otostore:10009879",
+          "rank": 10
+        },
+        {
+          "itemCode": "nagomi-japan:10000250",
+          "rank": 11
+        },
+        {
+          "itemCode": "piena-ac:10059405",
+          "rank": 12
+        },
+        {
+          "itemCode": "karmarey:10000011",
+          "rank": 13
+        },
+        {
+          "itemCode": "kurevy-29:10000005",
+          "rank": 14
+        },
+        {
+          "itemCode": "edenki:10730818",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "101381",
+      "rootName": "カタログギフト・チケット",
+      "genreId": "101381",
+      "genreName": "カタログギフト・チケット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 01 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "rakkenshop:10000083",
+          "rank": 1
+        },
+        {
+          "itemCode": "rakkenshop:10000017",
+          "rank": 2
+        },
+        {
+          "itemCode": "rakkenshop:10000003",
+          "rank": 3
+        },
+        {
+          "itemCode": "bellevie-harima:10013197",
+          "rank": 4
+        },
+        {
+          "itemCode": "rakkenshop:10000090",
+          "rank": 5
+        },
+        {
+          "itemCode": "rakkenshop:10000008",
+          "rank": 6
+        },
+        {
+          "itemCode": "antina:10005932",
+          "rank": 7
+        },
+        {
+          "itemCode": "bellevie-harima:10013190",
+          "rank": 8
+        },
+        {
+          "itemCode": "bellevie-harima:10028386",
+          "rank": 9
+        },
+        {
+          "itemCode": "rakkenshop:10000002",
+          "rank": 10
+        },
+        {
+          "itemCode": "toolandmeal:10026598",
+          "rank": 11
+        },
+        {
+          "itemCode": "ringbellshop:10000329",
+          "rank": 12
+        },
+        {
+          "itemCode": "rakkenshop:10000018",
+          "rank": 13
+        },
+        {
+          "itemCode": "rakkenshop:10000089",
+          "rank": 14
+        },
+        {
+          "itemCode": "ringbellshop:10003831",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-25",
+        "sameItemCount": 7,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "gameskshop:10069902",
+          "rank": 1
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-11-30",
+        "sameItemCount": 3,
+        "denominator": 3
+      }
+    },
+    {
+      "date": "2026-12-01",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 01 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 1
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 2
+        },
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 3
+        },
+        {
+          "itemCode": "bearhomes:10235670",
+          "rank": 4
+        },
+        {
+          "itemCode": "tokka-com:10974047",
+          "rank": 6
+        },
+        {
+          "itemCode": "pcbox78:10049154",
+          "rank": 7
+        },
+        {
+          "itemCode": "rcmdse:16734980",
+          "rank": 8
+        },
+        {
+          "itemCode": "r-kojima:11506226",
+          "rank": 9
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 10
+        },
+        {
+          "itemCode": "cecs2022:10000269",
+          "rank": 11
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 12
+        },
+        {
+          "itemCode": "r-kojima:11437880",
+          "rank": 13
+        },
+        {
+          "itemCode": "edion:10882246",
+          "rank": 14
+        },
+        {
+          "itemCode": "biccamera:14719515",
+          "rank": 15
+        },
+        {
+          "itemCode": "r-kojima:11473283",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-11-30",
+        "sameItemCount": 1,
+        "denominator": 15
       }
     }
   ]
