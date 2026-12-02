@@ -114,6 +114,11 @@ function siteQueryRows(projectId: string, startDate: string, endDate: string) {
     }));
 }
 
+function ga4AffiliateClickObservation(projectId: string, startDate: string, endDate: string) {
+  const row = sqlite.prepare(`SELECT payload_json FROM measurement_imports WHERE project_id=? AND provider='ga4' AND start_date=? AND end_date=? ORDER BY captured_at DESC LIMIT 1`).get(projectId,startDate,endDate) as any;
+  try { return row?.payload_json ? JSON.parse(row.payload_json)?.affiliateClicks ?? null : null; } catch { return null; }
+}
+
 function ga4SiteMetric(projectId: string, startDate: string, endDate: string) {
   const row = sqlite.prepare(`SELECT payload_json FROM measurement_imports
     WHERE project_id=? AND provider='ga4' AND start_date=? AND end_date=? AND completeness='complete'
@@ -281,6 +286,7 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
     notObservedInComplete90dGscCount: signals.filter(item => item.notObservedInComplete90dGsc).length,
     periods,
     siteMetrics,
+    ...(site.id === 'free-consult' && new URL(site.productionUrl).origin === 'https://consult.antonbase.com' ? { affiliateClickObservation: ga4AffiliateClickObservation(projectId,periods.current28.start,periods.current28.end) } : {}),
     siteQueries,
     statuses: Object.fromEntries(Object.entries(periods).map(([key, p]) => [key, {
       gsc: measurementStatus(projectId, 'gsc', p.start, p.end),
