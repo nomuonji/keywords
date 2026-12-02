@@ -135,6 +135,7 @@ async function runReport(input: { propertyId: string; body: Record<string, unkno
     metricHeaders?: Array<{ name?: string }>;
     rows?: Array<{ dimensionValues?: Array<{ value?: string }>; metricValues?: Array<{ value?: string }> }>;
     rowCount?: number;
+    metadata?: { subjectToThresholding?: boolean; dataLossFromOtherRow?: boolean; samplingMetadatas?: unknown[]; dataTruncationReasons?: unknown[]; schemaRestrictionResponse?: {activeMetricRestrictions?: unknown[]}; timeZone?: string; emptyReason?: string };
   };
   return { propertyId, resourceName, raw };
 }
@@ -210,4 +211,45 @@ export async function ga4RunLandingPageReport(input: { propertyId: string; start
     complete: Number.isFinite(rowCount) && rowCount <= rows.length,
     fetchedAt: new Date().toISOString()
   };
+}
+
+/** Bounded observed event count, not unique customers, purchases or revenue.
+ * Host and event are fixed to the existing authorized Free Consult instrumentation.
+ * Empty, thresholded, sampled, truncated or malformed responses are not zero.
+ */
+export async function ga4RunAffiliateClickReport(input: { propertyId: string; startDate: string; endDate: string }) {
+  assertDates(input.startDate, input.endDate);
+  const hostName = 'consult.antonbase.com';
+  const eventName = 'affiliate_product_click';
+  const { propertyId, raw } = await runReport({
+    propertyId: input.propertyId,
+    body: {
+      dateRanges: [{ startDate: input.startDate, endDate: input.endDate }],
+      dimensions: [{name:'eventName'},{name:'hostName'}],
+      dimensionFilter: { andGroup: { expressions: [
+        {filter:{fieldName:'eventName',stringFilter:{matchType:'EXACT',value:eventName,caseSensitive:true}}},
+        {filter:{fieldName:'hostName',stringFilter:{matchType:'EXACT',value:hostName,caseSensitive:true}}}
+      ]}},
+      metrics: [{name:'eventCount'}],
+      limit:'2',
+      keepEmptyRows:true
+    }
+  });
+  const rows = raw.rows ?? [];
+  const rowCount = raw.rowCount ?? rows.length;
+  const meta = raw.metadata ?? {};
+  const partial = meta.subjectToThresholding === true || meta.dataLossFromOtherRow === true ||
+    Boolean(meta.samplingMetadatas?.length || meta.dataTruncationReasons?.length || meta.schemaRestrictionResponse?.activeMetricRestrictions?.length);
+  const dimensions = raw.dimensionHeaders?.map(x=>x.name) ?? [];
+  const values = rows[0]?.dimensionValues ?? [];
+  const n = rows[0]?.metricValues?.[0]?.value;
+  const count = typeof n==='string' && /^\d+$/.test(n) && Number.isSafeInteger(Number(n)) ? Number(n) : null;
+  const matched = rowCount===1 && rows.length===1 && dimensions.length===2 &&
+    values[dimensions.indexOf('eventName')]?.value===eventName &&
+    values[dimensions.indexOf('hostName')]?.value===hostName &&
+    raw.metricHeaders?.length===1 && raw.metricHeaders[0]?.name==='eventCount' && count!==null;
+  const status = partial ? 'partial' : rowCount===0 && rows.length===0 ? 'no_rows' : matched ? 'complete' : 'partial';
+  return { propertyId, eventName, hostName, startDate:input.startDate, endDate:input.endDate,
+    status, eventCount:status==='complete'?count:null, rowCount,
+    timeZone:meta.timeZone??null, fetchedAt:new Date().toISOString() };
 }
