@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-03",
-  "generatedAt": "2026-12-02T15:49:01.586Z",
+  "date": "2026-12-04",
+  "generatedAt": "2026-12-03T20:20:02.528Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 146
+    "historicObservations": 153
   },
   "warnings": [
     {
-      "genreId": "210908",
+      "genreId": "112824",
       "reason": "unsupported_subgenre"
     },
     {
@@ -9287,6 +9287,473 @@
         "previousDate": "2026-12-01",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "558929",
+      "rootName": "腕時計",
+      "genreId": "565251",
+      "genreName": "懐中時計",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "littlemagic:10000113",
+          "rank": 1
+        },
+        {
+          "itemCode": "littlemagic:10000026",
+          "rank": 2
+        },
+        {
+          "itemCode": "kiitos-web:10031018",
+          "rank": 3
+        },
+        {
+          "itemCode": "sunwardwatch:10000010",
+          "rank": 4
+        },
+        {
+          "itemCode": "littlemagic:10000019",
+          "rank": 5
+        },
+        {
+          "itemCode": "leapplus1:10000342",
+          "rank": 6
+        },
+        {
+          "itemCode": "leapplus1:10000005",
+          "rank": 7
+        },
+        {
+          "itemCode": "kingsmarche:10000825",
+          "rank": 8
+        },
+        {
+          "itemCode": "field-work:10000271",
+          "rank": 9
+        },
+        {
+          "itemCode": "kokohaku:10005562",
+          "rank": 10
+        },
+        {
+          "itemCode": "repairfactory:10026594",
+          "rank": 11
+        },
+        {
+          "itemCode": "calmisence:10000012",
+          "rank": 12
+        },
+        {
+          "itemCode": "ys-store-16:10000053",
+          "rank": 13
+        },
+        {
+          "itemCode": "infirmiere:10007522",
+          "rank": 14
+        },
+        {
+          "itemCode": "venice:10004881",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "216131",
+      "rootName": "バッグ・小物・ブランド雑貨",
+      "genreId": "403769",
+      "genreName": "ウィッグ・かつら・つけ毛",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "brightlele:10000880",
+          "rank": 1
+        },
+        {
+          "itemCode": "linea-storia:10003534",
+          "rank": 2
+        },
+        {
+          "itemCode": "pescainternational:10000029",
+          "rank": 3
+        },
+        {
+          "itemCode": "wigland:10053660",
+          "rank": 4
+        },
+        {
+          "itemCode": "happy-fashion:10000605",
+          "rank": 5
+        },
+        {
+          "itemCode": "linea-storia:10002695",
+          "rank": 6
+        },
+        {
+          "itemCode": "linea-storia:10003337",
+          "rank": 7
+        },
+        {
+          "itemCode": "brightlele:10000032",
+          "rank": 8
+        },
+        {
+          "itemCode": "happy-fashion:10000586",
+          "rank": 9
+        },
+        {
+          "itemCode": "ntvshop:10008523",
+          "rank": 10
+        },
+        {
+          "itemCode": "freedhair:10000032",
+          "rank": 11
+        },
+        {
+          "itemCode": "brightlele:10000791",
+          "rank": 12
+        },
+        {
+          "itemCode": "luxystone:10002177",
+          "rank": 13
+        },
+        {
+          "itemCode": "brightlele:10000279",
+          "rank": 14
+        },
+        {
+          "itemCode": "linea-storia:10002989",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "101205",
+      "rootName": "テレビゲーム",
+      "genreId": "565950",
+      "genreName": "Nintendo Switch",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "book:21990241",
+          "rank": 1
+        },
+        {
+          "itemCode": "book:22102719",
+          "rank": 2
+        },
+        {
+          "itemCode": "book:21990246",
+          "rank": 3
+        },
+        {
+          "itemCode": "yamada-denki:10683372",
+          "rank": 4
+        },
+        {
+          "itemCode": "book:21931441",
+          "rank": 5
+        },
+        {
+          "itemCode": "book:21990259",
+          "rank": 6
+        },
+        {
+          "itemCode": "book:20828102",
+          "rank": 7
+        },
+        {
+          "itemCode": "book:21864503",
+          "rank": 8
+        },
+        {
+          "itemCode": "book:22102722",
+          "rank": 9
+        },
+        {
+          "itemCode": "yamada-denki:10677676",
+          "rank": 10
+        },
+        {
+          "itemCode": "yamada-denki:10176635",
+          "rank": 11
+        },
+        {
+          "itemCode": "jism:14731450",
+          "rank": 12
+        },
+        {
+          "itemCode": "book:20998956",
+          "rank": 13
+        },
+        {
+          "itemCode": "uriurishop:10008042",
+          "rank": 14
+        },
+        {
+          "itemCode": "gamearc:10351556",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "100533",
+      "rootName": "キッズ・ベビー・マタニティ",
+      "genreId": "200822",
+      "genreName": "ベビー用寝具・ベッド",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "kanseikukan:10000006",
+          "rank": 1
+        },
+        {
+          "itemCode": "sanho-store:10000068",
+          "rank": 2
+        },
+        {
+          "itemCode": "baby-alice:10006664",
+          "rank": 3
+        },
+        {
+          "itemCode": "neomamaism:10000004",
+          "rank": 4
+        },
+        {
+          "itemCode": "soyott-camp:10000016",
+          "rank": 5
+        },
+        {
+          "itemCode": "baby-alice:10005157",
+          "rank": 6
+        },
+        {
+          "itemCode": "valueprice:10000056",
+          "rank": 7
+        },
+        {
+          "itemCode": "baby-alice:10006041",
+          "rank": 8
+        },
+        {
+          "itemCode": "soyott-camp:10000433",
+          "rank": 9
+        },
+        {
+          "itemCode": "cocodesica:10001923",
+          "rank": 10
+        },
+        {
+          "itemCode": "kanseikukan:10000011",
+          "rank": 11
+        },
+        {
+          "itemCode": "necoto-ohirune:10000017",
+          "rank": 12
+        },
+        {
+          "itemCode": "marufit:10000092",
+          "rank": 13
+        },
+        {
+          "itemCode": "4cal:10012168",
+          "rank": 14
+        },
+        {
+          "itemCode": "sanho-store:10000207",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "100938",
+      "rootName": "ダイエット・健康",
+      "genreId": "204745",
+      "genreName": "デンタルケア",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "kobe-beauty-labo:10002807",
+          "rank": 1
+        },
+        {
+          "itemCode": "medicalbreathshop:10000000",
+          "rank": 2
+        },
+        {
+          "itemCode": "fromcocoro:10000384",
+          "rank": 3
+        },
+        {
+          "itemCode": "fanfareshop:10000198",
+          "rank": 4
+        },
+        {
+          "itemCode": "sg-graphico:10001043",
+          "rank": 5
+        },
+        {
+          "itemCode": "bresmile:10000015",
+          "rank": 6
+        },
+        {
+          "itemCode": "2023liac:10000145",
+          "rank": 7
+        },
+        {
+          "itemCode": "nandemoaruyasan:10000003",
+          "rank": 8
+        },
+        {
+          "itemCode": "iiha:10002389",
+          "rank": 9
+        },
+        {
+          "itemCode": "d-fit:10009218",
+          "rank": 10
+        },
+        {
+          "itemCode": "bresmile:10000061",
+          "rank": 11
+        },
+        {
+          "itemCode": "kumokumo-square:10073060",
+          "rank": 12
+        },
+        {
+          "itemCode": "d-fit:10008759",
+          "rank": 13
+        },
+        {
+          "itemCode": "d-fit:10007716",
+          "rank": 14
+        },
+        {
+          "itemCode": "kelly-s:10002733",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-03",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-04",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 03 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "farson:10007690",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 2
+        },
+        {
+          "itemCode": "e-kurashi:10052400",
+          "rank": 3
+        },
+        {
+          "itemCode": "to-rulease:10011138",
+          "rank": 4
+        },
+        {
+          "itemCode": "rcmdse:17012232",
+          "rank": 5
+        },
+        {
+          "itemCode": "bontan108:10077332",
+          "rank": 6
+        },
+        {
+          "itemCode": "victoryslife:10010443",
+          "rank": 7
+        },
+        {
+          "itemCode": "festarl:10009606",
+          "rank": 8
+        },
+        {
+          "itemCode": "kobaco-003:10295515",
+          "rank": 9
+        },
+        {
+          "itemCode": "festarl:10014035",
+          "rank": 10
+        },
+        {
+          "itemCode": "hemukichi:10011974",
+          "rank": 11
+        },
+        {
+          "itemCode": "g-mach:10006563",
+          "rank": 13
+        },
+        {
+          "itemCode": "digirex:10166666",
+          "rank": 14
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 15
+        },
+        {
+          "itemCode": "kagustyle:10043453",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-03",
+        "sameItemCount": 2,
+        "denominator": 15
       }
     }
   ]
