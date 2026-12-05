@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-04",
-  "generatedAt": "2026-12-03T20:20:02.528Z",
+  "date": "2026-12-05",
+  "generatedAt": "2026-12-05T02:07:20.590Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 153
+    "historicObservations": 160
   },
   "warnings": [
     {
-      "genreId": "112824",
+      "genreId": "210908",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,19 +26,19 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "101972",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "100000",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "112919",
+      "genreId": "200304",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "101114",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "101736",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -9754,6 +9754,477 @@
         "previousDate": "2026-12-03",
         "sameItemCount": 2,
         "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "562637",
+      "rootName": "家電",
+      "genreId": "100644",
+      "genreName": "キッチン家電",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bruno-official:10000290",
+          "rank": 1
+        },
+        {
+          "itemCode": "delonghi:10002657",
+          "rank": 2
+        },
+        {
+          "itemCode": "vesync:10000022",
+          "rank": 3
+        },
+        {
+          "itemCode": "plywood:10022493",
+          "rank": 4
+        },
+        {
+          "itemCode": "cuisinart-official:10000006",
+          "rank": 5
+        },
+        {
+          "itemCode": "roomy:10018139",
+          "rank": 6
+        },
+        {
+          "itemCode": "roomy:10015766",
+          "rank": 7
+        },
+        {
+          "itemCode": "delonghi:10002785",
+          "rank": 8
+        },
+        {
+          "itemCode": "brita:10000161",
+          "rank": 9
+        },
+        {
+          "itemCode": "vesync:10000001",
+          "rank": 10
+        },
+        {
+          "itemCode": "bruno-official:10002348",
+          "rank": 11
+        },
+        {
+          "itemCode": "shark:10000489",
+          "rank": 12
+        },
+        {
+          "itemCode": "vesync:10000114",
+          "rank": 13
+        },
+        {
+          "itemCode": "plywood:10017400",
+          "rank": 14
+        },
+        {
+          "itemCode": "superdeal:10007035",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "565004",
+      "rootName": "光回線・モバイル通信",
+      "genreId": "200143",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bot-shop:10000018",
+          "rank": 1
+        },
+        {
+          "itemCode": "bot-shop:10000019",
+          "rank": 2
+        },
+        {
+          "itemCode": "mixiofficial:10000040",
+          "rank": 3
+        },
+        {
+          "itemCode": "mixiofficial:10000047",
+          "rank": 4
+        },
+        {
+          "itemCode": "bot-shop:10000020",
+          "rank": 5
+        },
+        {
+          "itemCode": "bot-shop:10000022",
+          "rank": 6
+        },
+        {
+          "itemCode": "mixiofficial:10000035",
+          "rank": 7
+        },
+        {
+          "itemCode": "bot-shop:10000021",
+          "rank": 8
+        },
+        {
+          "itemCode": "partscomstore:10030439",
+          "rank": 9
+        },
+        {
+          "itemCode": "auhome:10000000",
+          "rank": 10
+        },
+        {
+          "itemCode": "mixiofficial:10000050",
+          "rank": 11
+        },
+        {
+          "itemCode": "topsrs:10000922",
+          "rank": 12
+        },
+        {
+          "itemCode": "topsrs:10000806",
+          "rank": 13
+        },
+        {
+          "itemCode": "topsrs:10000902",
+          "rank": 14
+        },
+        {
+          "itemCode": "topsrs:10000801",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "510901",
+      "rootName": "日本酒・焼酎",
+      "genreId": "510903",
+      "genreName": "梅酒",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "soukaidrink:10027451",
+          "rank": 1
+        },
+        {
+          "itemCode": "sake-makino:10001031",
+          "rank": 2
+        },
+        {
+          "itemCode": "oldvintage:10000138",
+          "rank": 3
+        },
+        {
+          "itemCode": "meirishurui-shop:10000041",
+          "rank": 4
+        },
+        {
+          "itemCode": "fujiwaraya-01:10000617",
+          "rank": 5
+        },
+        {
+          "itemCode": "naireshu:10000232",
+          "rank": 6
+        },
+        {
+          "itemCode": "soukaidrink:10008544",
+          "rank": 7
+        },
+        {
+          "itemCode": "ledled:10034054",
+          "rank": 8
+        },
+        {
+          "itemCode": "choyaan:10000322",
+          "rank": 9
+        },
+        {
+          "itemCode": "auc-8848-jizake:10001840",
+          "rank": 10
+        },
+        {
+          "itemCode": "first19782012:10023357",
+          "rank": 11
+        },
+        {
+          "itemCode": "kent-okuda:10003146",
+          "rank": 12
+        },
+        {
+          "itemCode": "umeshu:10000551",
+          "rank": 13
+        },
+        {
+          "itemCode": "umaimon-hunter:10010784",
+          "rank": 14
+        },
+        {
+          "itemCode": "hakuichi:10000714",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "503190",
+      "rootName": "車用品・バイク用品",
+      "genreId": "503249",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "autostyle:16938946",
+          "rank": 1
+        },
+        {
+          "itemCode": "grkart:10000362",
+          "rank": 2
+        },
+        {
+          "itemCode": "imaginet-de:10000752",
+          "rank": 3
+        },
+        {
+          "itemCode": "cumainte:10000705",
+          "rank": 4
+        },
+        {
+          "itemCode": "smartdiag:10000124",
+          "rank": 5
+        },
+        {
+          "itemCode": "g-cr2023:10001729",
+          "rank": 6
+        },
+        {
+          "itemCode": "airu-shop2:10116395",
+          "rank": 7
+        },
+        {
+          "itemCode": "famila-ec:10026669",
+          "rank": 8
+        },
+        {
+          "itemCode": "rbhonpo:10178430",
+          "rank": 9
+        },
+        {
+          "itemCode": "forthon:10001303",
+          "rank": 10
+        },
+        {
+          "itemCode": "partsjapan:10402854",
+          "rank": 11
+        },
+        {
+          "itemCode": "hirochishop-2:11139169",
+          "rank": 12
+        },
+        {
+          "itemCode": "autopartsdirect:10230836",
+          "rank": 13
+        },
+        {
+          "itemCode": "showup:10000917",
+          "rank": 14
+        },
+        {
+          "itemCode": "auc-turnbuckle:10000460",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-20",
+        "sameItemCount": 3,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "510915",
+      "rootName": "ビール・洋酒",
+      "genreId": "204456",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "ihei:10000243",
+          "rank": 1
+        },
+        {
+          "itemCode": "izumiya-sake:10000680",
+          "rank": 2
+        },
+        {
+          "itemCode": "soukaidrink:10013169",
+          "rank": 3
+        },
+        {
+          "itemCode": "sakecolle:10001975",
+          "rank": 4
+        },
+        {
+          "itemCode": "sakecolle:10001163",
+          "rank": 5
+        },
+        {
+          "itemCode": "bpihotsky:10000510",
+          "rank": 6
+        },
+        {
+          "itemCode": "rakuten24:11303789",
+          "rank": 7
+        },
+        {
+          "itemCode": "shochuya-doragon:10007699",
+          "rank": 8
+        },
+        {
+          "itemCode": "shidukuya:10002673",
+          "rank": 9
+        },
+        {
+          "itemCode": "pgs-entame:10067333",
+          "rank": 10
+        },
+        {
+          "itemCode": "sakecolle:10001601",
+          "rank": 11
+        },
+        {
+          "itemCode": "shidukuya:10002671",
+          "rank": 12
+        },
+        {
+          "itemCode": "hantosi-shop:10001496",
+          "rank": 13
+        },
+        {
+          "itemCode": "sakecolle:10001345",
+          "rank": 14
+        },
+        {
+          "itemCode": "meishu-honpo:10006775",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 04 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 1
+        },
+        {
+          "itemCode": "kounotorinodvd:10009115",
+          "rank": 2
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 3
+        },
+        {
+          "itemCode": "rcmdse:16200354",
+          "rank": 4
+        },
+        {
+          "itemCode": "rcmdse:16512347",
+          "rank": 6
+        },
+        {
+          "itemCode": "g-mach:10006561",
+          "rank": 7
+        },
+        {
+          "itemCode": "kounotorinodvd:10008390",
+          "rank": 8
+        },
+        {
+          "itemCode": "risaikurushopr-1:10097509",
+          "rank": 9
+        },
+        {
+          "itemCode": "skyworthshop:10000031",
+          "rank": 10
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 11
+        },
+        {
+          "itemCode": "r-kojima:11437880",
+          "rank": 12
+        },
+        {
+          "itemCode": "r-kojima:11473283",
+          "rank": 13
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 14
+        },
+        {
+          "itemCode": "yamazenkaden:10005296",
+          "rank": 15
+        },
+        {
+          "itemCode": "e-kurashi:10052400",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-04",
+        "sameItemCount": 3,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-05",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-04",
+        "sameItemCount": 2,
+        "denominator": 2
       }
     }
   ]
