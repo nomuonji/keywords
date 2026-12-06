@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-05",
-  "generatedAt": "2026-12-05T02:07:20.590Z",
+  "date": "2026-12-06",
+  "generatedAt": "2026-12-06T01:17:26.704Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,19 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 160
+    "historicObservations": 167
   },
   "warnings": [
     {
-      "genreId": "210908",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "111427",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "200304",
+      "genreId": "304564",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,7 +26,15 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "101736",
+      "genreId": "210900",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "111427",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "100003",
       "reason": "unsupported_subgenre"
     },
     {
@@ -10225,6 +10225,473 @@
         "previousDate": "2026-12-04",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "558885",
+      "rootName": "靴",
+      "genreId": "100480",
+      "genreName": "レディース靴",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "outletshoes:10017017",
+          "rank": 1
+        },
+        {
+          "itemCode": "adidas:10208345",
+          "rank": 2
+        },
+        {
+          "itemCode": "adidas:10208115",
+          "rank": 3
+        },
+        {
+          "itemCode": "wakaru:10003719",
+          "rank": 4
+        },
+        {
+          "itemCode": "nike-official:10005250",
+          "rank": 5
+        },
+        {
+          "itemCode": "adidas:10235703",
+          "rank": 6
+        },
+        {
+          "itemCode": "adidas:10227313",
+          "rank": 7
+        },
+        {
+          "itemCode": "outletshoes:10017272",
+          "rank": 8
+        },
+        {
+          "itemCode": "plywood:10021280",
+          "rank": 9
+        },
+        {
+          "itemCode": "nike-official:10013596",
+          "rank": 10
+        },
+        {
+          "itemCode": "adidas:10214629",
+          "rank": 11
+        },
+        {
+          "itemCode": "wakaru:10001853",
+          "rank": 12
+        },
+        {
+          "itemCode": "wakaru:10003751",
+          "rank": 13
+        },
+        {
+          "itemCode": "stylife:15961117",
+          "rank": 14
+        },
+        {
+          "itemCode": "vivian-shoes:10001230",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "101240",
+      "rootName": "CD・DVD",
+      "genreId": "200531",
+      "genreName": "レコード",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "jeugia:10083118",
+          "rank": 1
+        },
+        {
+          "itemCode": "hmvjapan:27274228",
+          "rank": 2
+        },
+        {
+          "itemCode": "hmvjapan:29115793",
+          "rank": 3
+        },
+        {
+          "itemCode": "neowing-r:16146129",
+          "rank": 4
+        },
+        {
+          "itemCode": "jeugia:10076514",
+          "rank": 5
+        },
+        {
+          "itemCode": "jeugia:10076515",
+          "rank": 6
+        },
+        {
+          "itemCode": "castle-records:10013216",
+          "rank": 7
+        },
+        {
+          "itemCode": "auc-mhfriend:10124405",
+          "rank": 8
+        },
+        {
+          "itemCode": "hmvjapan:29382998",
+          "rank": 9
+        },
+        {
+          "itemCode": "hmvjapan:29383411",
+          "rank": 10
+        },
+        {
+          "itemCode": "hmvjapan:29383418",
+          "rank": 11
+        },
+        {
+          "itemCode": "hmvjapan:27696149",
+          "rank": 13
+        },
+        {
+          "itemCode": "auc-mhfriend:10136358",
+          "rank": 15
+        },
+        {
+          "itemCode": "jeugia:10065831",
+          "rank": 16
+        },
+        {
+          "itemCode": "hmvjapan:28999442",
+          "rank": 18
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "100227",
+      "rootName": "食品",
+      "genreId": "410901",
+      "genreName": "乾物",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "sonoshokuan:10000006",
+          "rank": 1
+        },
+        {
+          "itemCode": "mizunotodashi:10000021",
+          "rank": 2
+        },
+        {
+          "itemCode": "chashoan:10000381",
+          "rank": 3
+        },
+        {
+          "itemCode": "minorikoubou-t:10000224",
+          "rank": 4
+        },
+        {
+          "itemCode": "kaisenshop:10014000",
+          "rank": 5
+        },
+        {
+          "itemCode": "etsusui:10008974",
+          "rank": 6
+        },
+        {
+          "itemCode": "komanori:10000746",
+          "rank": 7
+        },
+        {
+          "itemCode": "wakaba-ise:10000080",
+          "rank": 8
+        },
+        {
+          "itemCode": "konbu-genzouya:10000751",
+          "rank": 9
+        },
+        {
+          "itemCode": "athtrition:10000006",
+          "rank": 10
+        },
+        {
+          "itemCode": "y-gomahonpo:10000174",
+          "rank": 11
+        },
+        {
+          "itemCode": "foodgift:10001685",
+          "rank": 12
+        },
+        {
+          "itemCode": "sekiguchinoriten:10000000",
+          "rank": 13
+        },
+        {
+          "itemCode": "nihonkaisui-urashima:10000054",
+          "rank": 14
+        },
+        {
+          "itemCode": "minorikoubou-t:10000043",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "112493",
+      "rootName": "楽器・音響機器",
+      "genreId": "567525",
+      "genreName": "カラオケ機器",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "mottainaiya:10001105",
+          "rank": 1
+        },
+        {
+          "itemCode": "jyx-store:10000000",
+          "rank": 2
+        },
+        {
+          "itemCode": "world-depo:15362008",
+          "rank": 3
+        },
+        {
+          "itemCode": "askrtech:10000044",
+          "rank": 4
+        },
+        {
+          "itemCode": "popinaladdin:10001803",
+          "rank": 5
+        },
+        {
+          "itemCode": "askrtech:10000019",
+          "rank": 6
+        },
+        {
+          "itemCode": "mottainaiya:10001014",
+          "rank": 7
+        },
+        {
+          "itemCode": "popinaladdin:10000728",
+          "rank": 8
+        },
+        {
+          "itemCode": "lekato:10000113",
+          "rank": 9
+        },
+        {
+          "itemCode": "atcare:10001356",
+          "rank": 10
+        },
+        {
+          "itemCode": "sportslife2022:10000910",
+          "rank": 11
+        },
+        {
+          "itemCode": "bonz:10037665",
+          "rank": 12
+        },
+        {
+          "itemCode": "e-juke:10000342",
+          "rank": 13
+        },
+        {
+          "itemCode": "ezblu:10000795",
+          "rank": 14
+        },
+        {
+          "itemCode": "merry-net:10046824",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "551169",
+      "rootName": "医薬品・コンタクト・介護",
+      "genreId": "101048",
+      "genreName": "治療機器",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "life-rhythm:10000330",
+          "rank": 1
+        },
+        {
+          "itemCode": "life-rhythm:10000294",
+          "rank": 2
+        },
+        {
+          "itemCode": "neilmed-sinus:10000004",
+          "rank": 3
+        },
+        {
+          "itemCode": "gzero3:10000586",
+          "rank": 4
+        },
+        {
+          "itemCode": "neilmed-sinus:10000030",
+          "rank": 5
+        },
+        {
+          "itemCode": "yubinoba:10000019",
+          "rank": 6
+        },
+        {
+          "itemCode": "neilmed-sinus:10000002",
+          "rank": 7
+        },
+        {
+          "itemCode": "hanaclean:10000001",
+          "rank": 8
+        },
+        {
+          "itemCode": "life-rhythm:10000628",
+          "rank": 9
+        },
+        {
+          "itemCode": "life-rhythm:10000278",
+          "rank": 10
+        },
+        {
+          "itemCode": "shopavail:10001000",
+          "rank": 11
+        },
+        {
+          "itemCode": "neilmed-sinus:10000001",
+          "rank": 12
+        },
+        {
+          "itemCode": "aanddstore:10000003",
+          "rank": 13
+        },
+        {
+          "itemCode": "noahs-ark-shop:10000029",
+          "rank": 14
+        },
+        {
+          "itemCode": "nicoja:10000037",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-05",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-06",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 1
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 2
+        },
+        {
+          "itemCode": "farson:10006797",
+          "rank": 3
+        },
+        {
+          "itemCode": "rcmdse:17012232",
+          "rank": 4
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 5
+        },
+        {
+          "itemCode": "victoryslife:10011405",
+          "rank": 6
+        },
+        {
+          "itemCode": "itemstore-oosaka:10016295",
+          "rank": 7
+        },
+        {
+          "itemCode": "cosmetque:10011102",
+          "rank": 8
+        },
+        {
+          "itemCode": "g-mach:10006684",
+          "rank": 9
+        },
+        {
+          "itemCode": "kounotorinodvd:10008390",
+          "rank": 10
+        },
+        {
+          "itemCode": "pcbox78:10049531",
+          "rank": 11
+        },
+        {
+          "itemCode": "cocoiine:10002195",
+          "rank": 12
+        },
+        {
+          "itemCode": "cecs2022:10000292",
+          "rank": 13
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 14
+        },
+        {
+          "itemCode": "licomshop:10001099",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-05",
+        "sameItemCount": 3,
+        "denominator": 15
       }
     }
   ]
