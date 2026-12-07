@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-06",
-  "generatedAt": "2026-12-06T01:17:26.704Z",
+  "date": "2026-12-07",
+  "generatedAt": "2026-12-07T01:31:03.306Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,19 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 167
+    "historicObservations": 174
   },
   "warnings": [
     {
-      "genreId": "304564",
+      "genreId": "101736",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "100000",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "112919",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,19 +34,11 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "210900",
+      "genreId": "210904",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "111427",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "100003",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -10692,6 +10692,473 @@
         "previousDate": "2026-12-05",
         "sameItemCount": 3,
         "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "100026",
+      "rootName": "パソコン・周辺機器",
+      "genreId": "565162",
+      "genreName": "パソコン",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "directplus:10003507",
+          "rank": 1
+        },
+        {
+          "itemCode": "yorozuyasan-reiwa:10000001",
+          "rank": 2
+        },
+        {
+          "itemCode": "lakshmistore:10000002",
+          "rank": 3
+        },
+        {
+          "itemCode": "digitalcon:10000246",
+          "rank": 4
+        },
+        {
+          "itemCode": "directplus:10003605",
+          "rank": 5
+        },
+        {
+          "itemCode": "pcking-refurbished:10000018",
+          "rank": 6
+        },
+        {
+          "itemCode": "gmktecdirect:10000081",
+          "rank": 7
+        },
+        {
+          "itemCode": "krdirect:10001358",
+          "rank": 8
+        },
+        {
+          "itemCode": "fujitsu-fmv:10001144",
+          "rank": 9
+        },
+        {
+          "itemCode": "asus-store:10001110",
+          "rank": 10
+        },
+        {
+          "itemCode": "upc1114:10002710",
+          "rank": 11
+        },
+        {
+          "itemCode": "lakshmistore:10000017",
+          "rank": 12
+        },
+        {
+          "itemCode": "gmktecdirect:10000058",
+          "rank": 13
+        },
+        {
+          "itemCode": "upc1114:10002905",
+          "rank": 14
+        },
+        {
+          "itemCode": "fujitsu-fmv:10001143",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "100005",
+      "rootName": "花・ガーデン・DIY",
+      "genreId": "100893",
+      "genreName": "木材・建築資材・設備",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "starfilter:10000026",
+          "rank": 1
+        },
+        {
+          "itemCode": "ipcdiylab:10001325",
+          "rank": 2
+        },
+        {
+          "itemCode": "superdeal:10006536",
+          "rank": 3
+        },
+        {
+          "itemCode": "kabegami-luck:10008374",
+          "rank": 4
+        },
+        {
+          "itemCode": "kankisen1040:10000023",
+          "rank": 5
+        },
+        {
+          "itemCode": "superdeal:10006573",
+          "rank": 6
+        },
+        {
+          "itemCode": "mokuzai-o:10002521",
+          "rank": 7
+        },
+        {
+          "itemCode": "kabegami-luck:10015932",
+          "rank": 8
+        },
+        {
+          "itemCode": "carpetcollection:10000636",
+          "rank": 9
+        },
+        {
+          "itemCode": "seibumusashino:10001579",
+          "rank": 10
+        },
+        {
+          "itemCode": "utopiejapan:10000002",
+          "rank": 11
+        },
+        {
+          "itemCode": "taketec:10000000",
+          "rank": 12
+        },
+        {
+          "itemCode": "mokuzai-o:10001107",
+          "rank": 13
+        },
+        {
+          "itemCode": "tomokucenter:10000031",
+          "rank": 14
+        },
+        {
+          "itemCode": "tkhope:10000136",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "551167",
+      "rootName": "スイーツ・お菓子",
+      "genreId": "201150",
+      "genreName": "アイスクリーム・シャーベット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "ginza-sembikiya:10000235",
+          "rank": 1
+        },
+        {
+          "itemCode": "threenice:10003882",
+          "rank": 2
+        },
+        {
+          "itemCode": "threenice:10006527",
+          "rank": 3
+        },
+        {
+          "itemCode": "albergoaspera:10000110",
+          "rank": 4
+        },
+        {
+          "itemCode": "from-zao:10000308",
+          "rank": 5
+        },
+        {
+          "itemCode": "1894ginza-sembikiya:10000629",
+          "rank": 6
+        },
+        {
+          "itemCode": "inageya320:10014169",
+          "rank": 7
+        },
+        {
+          "itemCode": "threenice:10006730",
+          "rank": 8
+        },
+        {
+          "itemCode": "gran-kaju:10000028",
+          "rank": 9
+        },
+        {
+          "itemCode": "threenice:10006266",
+          "rank": 10
+        },
+        {
+          "itemCode": "ice-kishimoto:10036925",
+          "rank": 11
+        },
+        {
+          "itemCode": "threenice:10006166",
+          "rank": 12
+        },
+        {
+          "itemCode": "cakelink:10000116",
+          "rank": 13
+        },
+        {
+          "itemCode": "godiva:10003500",
+          "rank": 14
+        },
+        {
+          "itemCode": "buono-buono:10001851",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "566382",
+      "rootName": "おもちゃ",
+      "genreId": "553765",
+      "genreName": "クッキングトイ",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "smilekankyo1:10000136",
+          "rank": 1
+        },
+        {
+          "itemCode": "unique-store:10000196",
+          "rank": 2
+        },
+        {
+          "itemCode": "kiraku2017:10002402",
+          "rank": 3
+        },
+        {
+          "itemCode": "smilekankyo1:10000137",
+          "rank": 4
+        },
+        {
+          "itemCode": "cheeky:10410554",
+          "rank": 5
+        },
+        {
+          "itemCode": "kinyoshop:10000039",
+          "rank": 6
+        },
+        {
+          "itemCode": "rankup1709:10043016",
+          "rank": 7
+        },
+        {
+          "itemCode": "unique-store:10000221",
+          "rank": 8
+        },
+        {
+          "itemCode": "rinstore:10000056",
+          "rank": 9
+        },
+        {
+          "itemCode": "e-monz:10000596",
+          "rank": 10
+        },
+        {
+          "itemCode": "auc-ookawaya:10154608",
+          "rank": 11
+        },
+        {
+          "itemCode": "unique-store:10000231",
+          "rank": 12
+        },
+        {
+          "itemCode": "kounotorinodvd:10002273",
+          "rank": 13
+        },
+        {
+          "itemCode": "kounotorinodvd:10008705",
+          "rank": 14
+        },
+        {
+          "itemCode": "g-store:10037545",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "100316",
+      "rootName": "水・ソフトドリンク",
+      "genreId": "565597",
+      "genreName": "甘酒",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tukeru-shopping:10000851",
+          "rank": 1
+        },
+        {
+          "itemCode": "hoshisan:10001101",
+          "rank": 2
+        },
+        {
+          "itemCode": "hahanomegumi:10000000",
+          "rank": 3
+        },
+        {
+          "itemCode": "tokyo-shusui:10000194",
+          "rank": 4
+        },
+        {
+          "itemCode": "maedayahonpo:10142736",
+          "rank": 5
+        },
+        {
+          "itemCode": "furumachi-kouji:10000239",
+          "rank": 6
+        },
+        {
+          "itemCode": "tukeru-shopping:10000860",
+          "rank": 7
+        },
+        {
+          "itemCode": "likaman:10023799",
+          "rank": 8
+        },
+        {
+          "itemCode": "koujinomori:10000029",
+          "rank": 9
+        },
+        {
+          "itemCode": "i-kappa:10002565",
+          "rank": 10
+        },
+        {
+          "itemCode": "likaman:10023797",
+          "rank": 11
+        },
+        {
+          "itemCode": "tukeru-shopping:10000859",
+          "rank": 12
+        },
+        {
+          "itemCode": "fukumitsuya-shop:10000167",
+          "rank": 13
+        },
+        {
+          "itemCode": "furumachi-kouji:10000603",
+          "rank": 14
+        },
+        {
+          "itemCode": "rakuten24:10959727",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 06 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "farson:10007690",
+          "rank": 1
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 2
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 3
+        },
+        {
+          "itemCode": "pcbox78:10049154",
+          "rank": 4
+        },
+        {
+          "itemCode": "smltrading:10001563",
+          "rank": 5
+        },
+        {
+          "itemCode": "rcmdse:16200354",
+          "rank": 6
+        },
+        {
+          "itemCode": "cocoiine:10001717",
+          "rank": 7
+        },
+        {
+          "itemCode": "e-kurashi:10052401",
+          "rank": 8
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 9
+        },
+        {
+          "itemCode": "rcmdse:16512347",
+          "rank": 10
+        },
+        {
+          "itemCode": "kounotorinodvd:10008707",
+          "rank": 11
+        },
+        {
+          "itemCode": "skyworthshop:10000031",
+          "rank": 12
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 13
+        },
+        {
+          "itemCode": "skyworthshop:10000000",
+          "rank": 14
+        },
+        {
+          "itemCode": "r-kojima:11437880",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-06",
+        "sameItemCount": 2,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-07",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-06",
+        "sameItemCount": 2,
+        "denominator": 2
       }
     }
   ]
