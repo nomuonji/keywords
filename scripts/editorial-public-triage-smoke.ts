@@ -37,3 +37,7 @@ assert.equal(await provide(),'a.b.c');assert.equal(await provide(),'a.b.c');asse
 await assert.rejects(()=>createWorkflowTokenProvider(tokenFetcher,{ACTIONS_ID_TOKEN_REQUEST_URL:'https://evil.example/token',ACTIONS_ID_TOKEN_REQUEST_TOKEN:'request-token'})());
 assert.equal(oidcCalls,1);
 assert.ok(Buffer.byteLength(publicExcerpt('<article>'+'これは具体的な公開記事の例です。'.repeat(500)+'</article>')!)<=3000);
+
+const beforeSensitive=calls;
+assert.equal((await scan('https://en.chon-mage.com',['https://en.chon-mage.com/blog/profile'])).reason,'local_or_sanitized_review_required');
+assert.equal(calls,beforeSensitive);

@@ -88,6 +88,7 @@ jobs:
         env:
           # Reuse My Portal's owner-confirmed free AI configuration via scoped OIDC.
           EDITORIAL_CF_FREE_ONLY: 'confirmed-free'
+          SEO_DELIVERY_GITHUB_TOKEN: ${{ secrets.SEO_DELIVERY_GITHUB_TOKEN }} # existing read-only source fallback
         run: npx tsx scripts/editorial-public-triage-batch.ts
 
       - name: Discover and measure active GSC-connected Sites Operator sites

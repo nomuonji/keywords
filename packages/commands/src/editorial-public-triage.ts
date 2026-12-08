@@ -71,6 +71,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const valid=new Set(inventory);
     const queue=(previous?.queue??[]).filter(q=>valid.has(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&now.getTime()-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,attempted:0,scored:0,queue};
+    // Person-profile/adult-content publishers and private learning surfaces require
+    // local source discovery or explicitly sanitized manual review, not raw-text transfer.
+    if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
     if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return {...base,reason:'run_budget_or_provider_stop'};
     const selected=selectPages(inventory,base.cursor);
