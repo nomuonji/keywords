@@ -23,6 +23,7 @@ on:
     paths:
       - '.github/workflows/site-measurement.yml'
       - 'packages/commands/src/bing-webmaster.ts'
+      - 'packages/commands/src/bing-dns-proof.ts'
       - 'scripts/site-measurement-batch.ts'
   schedule:
     # Once per day, deliberately off the top of the hour: 17:23 UTC = 02:23 JST.
@@ -48,6 +49,8 @@ jobs:
       BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}
       # Owner-authorized enrollment of active Antonbase subdomains only.
       BING_ENROLL_ANTONBASE: 'true'
+      # Optional existing token; create-only Bing proof within Antonbase DNS.
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       KEYWORDS_AGENT_ID: site-measurement-actions
       KEYWORDS_ARTICLE_SYNC_MODE: lazy
       # Measure every active site with a registered GSC property.
