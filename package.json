@@ -27,7 +27,7 @@
     "test:site-query-feedback": "tsx scripts/site-query-feedback-smoke.ts",
     "test:site-indexation": "tsx scripts/site-indexation-smoke.ts",
     "test:site-sitemap-submission": "tsx scripts/site-sitemap-submission-smoke.ts && tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-sitemap-submission.ts",
-    "test:site-indexation-scheduler": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-indexation-sweep.ts scripts/site-measurement-batch.ts && tsx scripts/site-indexation-budget-smoke.ts && tsx scripts/site-measurement-registry-smoke.ts",
+    "test:site-indexation-scheduler": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-indexation-sweep.ts scripts/site-measurement-batch.ts scripts/editorial-public-triage-batch.ts && tsx scripts/site-indexation-budget-smoke.ts && tsx scripts/site-measurement-registry-smoke.ts",
     "test:site-recovery-circuit": "tsx scripts/site-recovery-circuit-breaker-smoke.ts && tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-recovery-watch.ts packages/commands/src/seo-recovery-watch.ts",
     "dev": "concurrently -n api,web \"npm run dev -w @keywords/api\" \"npm run dev -w @keywords/web\"",
     "build": "node scripts/with-single-firestore-project.mjs npm run build:verify",
@@ -44,7 +44,7 @@
     "test:web-ui": "python scripts/web-ui-smoke.py",
     "test:site-structure": "tsx scripts/site-structure-smoke.ts",
     "test:seo-delivery-controller": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/seo-delivery-controller.ts scripts/seo-publication-verifier.ts && tsx scripts/seo-delivery-merge-smoke.ts && tsx scripts/seo-delivery-dispatch-smoke.ts && tsx scripts/seo-site-ci-smoke.ts && tsx scripts/seo-publication-smoke.ts && tsx scripts/seo-editorial-merge-gate-smoke.ts",
-    "test:site-analytics-storage": "tsx scripts/site-analytics-storage-smoke.ts && tsx scripts/ga4-affiliate-click-smoke.ts && tsx scripts/bing-webmaster-smoke.ts && tsx scripts/editorial-source-scan-smoke.ts",
+    "test:site-analytics-storage": "tsx scripts/site-analytics-storage-smoke.ts && tsx scripts/ga4-affiliate-click-smoke.ts && tsx scripts/bing-webmaster-smoke.ts && tsx scripts/editorial-source-scan-smoke.ts && tsx scripts/editorial-public-triage-smoke.ts",
     "test:seo-article-lab": "node scripts/seo-article-lab.mjs validate && node scripts/seo-article-lab-smoke.mjs",
     "test:treasure": "tsx scripts/treasure-method-contract-smoke.ts && tsx scripts/treasure-score-smoke.ts"
   },
