@@ -49,8 +49,6 @@ jobs:
       BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}
       # Owner-authorized enrollment of active Antonbase subdomains only.
       BING_ENROLL_ANTONBASE: 'true'
-      # Optional existing token; create-only Bing proof within Antonbase DNS.
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       KEYWORDS_AGENT_ID: site-measurement-actions
       KEYWORDS_ARTICLE_SYNC_MODE: lazy
       # Measure every active site with a registered GSC property.
@@ -82,4 +80,7 @@ jobs:
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/google-sa.json" >> "$GITHUB_ENV"
 
       - name: Discover and measure active GSC-connected Sites Operator sites
+        env:
+          # Optional existing token; create-only Bing proof within Antonbase DNS.
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: npx tsx scripts/site-measurement-batch.ts
