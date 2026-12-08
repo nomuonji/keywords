@@ -40,7 +40,8 @@ export async function seoPlanningDigestList(input: unknown) {
       inventoryCount: digest.inventoryCount,
       selectedCount: digest.selectedCount,
       notObservedInComplete90dGscCount: digest.notObservedInComplete90dGscCount,
-      statuses: digest.statuses
+      statuses: digest.statuses,
+      ...(digest.bing ? { bing: { status: digest.bing.status, capturedAt: digest.bing.capturedAt, reason: digest.bing.reason ?? null, lastDate: digest.bing.rank?.data?.lastDate ?? null } } : {})
     };
   });
   return { items };
