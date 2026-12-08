@@ -299,7 +299,7 @@ async function main() {
       }
       const capturedRows = capturedGscRowCounts(job.projectId, String(siteUrl ?? ''), periods);
       const bing = await collectBing(job.productionUrl, Object.fromEntries(periods.map(p => [p.key, { start: p.startDate, end: p.endDate }])));
-      const digest = await refreshSeoPlanningDigest(job.projectId, endDate, bing);
+      const digest = await refreshSeoPlanningDigest(job.projectId, endDate, bing, !manualJobs);
       let bingSitemap: unknown = null;
       if ('enrollment' in bing && bing.enrollment === 'verified_now' && 'property' in bing && typeof bing.property === 'string') {
         try {
