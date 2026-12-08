@@ -41,6 +41,7 @@ export async function seoPlanningDigestList(input: unknown) {
       selectedCount: digest.selectedCount,
       notObservedInComplete90dGscCount: digest.notObservedInComplete90dGscCount,
       statuses: digest.statuses,
+      ...(digest.editorialSourceScan ? { editorialSourceScan: { status: digest.editorialSourceScan.status, capturedAt: digest.editorialSourceScan.capturedAt, candidateFiles: digest.editorialSourceScan.candidateFiles, sampledFiles: digest.editorialSourceScan.sampledFiles, readFiles: digest.editorialSourceScan.readFiles, flaggedFiles: digest.editorialSourceScan.flagged?.length ?? 0, reason: digest.editorialSourceScan.reason ?? null } } : {}),
       ...(digest.bing ? { bing: { status: digest.bing.status, capturedAt: digest.bing.capturedAt, reason: digest.bing.reason ?? null, enrollment: digest.bing.enrollment ?? null, crawl: digest.bing.crawl?.data?.latest ?? null, lastDate: digest.bing.rank?.data?.lastDate ?? null, windows: Object.fromEntries(['current7','previous7','current28','previous28','trailing90'].flatMap(key => { const w = digest.bing.rank?.data?.windows?.[key]; return w ? [[key, { status: w.status, start: w.start, end: w.end, observedDays: w.observedDays, expectedDays: w.expectedDays, metrics: w.metrics ? { clicks: w.metrics.clicks, impressions: w.metrics.impressions, ctr: w.metrics.ctr } : null }]] : []; })) } } : {})
     };
   });

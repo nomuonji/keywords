@@ -1,6 +1,7 @@
 import { getDatabase } from '@keywords/db';
 import { field, firestore, value } from '../../db/src/firestore.js';
 import type { BingWebmasterDigest } from './bing-webmaster.js';
+import { createEditorialSourceScanner, type EditorialSourceScan } from './editorial-source-scan.js';
 import { dateOffset } from './recovery-context.js';
 
 const { sqlite } = getDatabase();
@@ -220,7 +221,7 @@ function selectPlannerPages(input: Array<any>) {
   return [...byUrl.values()].slice(0, 60);
 }
 
-export async function refreshSeoPlanningDigest(projectId: string, endDate: string, bing?: BingWebmasterDigest) {
+export async function refreshSeoPlanningDigest(projectId: string, endDate: string, bing?: BingWebmasterDigest, scanEditorial = false) {
   const site = await siteForProject(projectId);
   const periods = {
     current7: { start: dateOffset(endDate, -6), end: endDate },
@@ -277,13 +278,15 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   });
 
   // Non-batch refreshes must not erase the last independently captured Bing observation.
-  let bingObservation = bing;
-  if (bing === undefined) {
-    try { bingObservation = decode(await firestore(`/seoPlanningDigests/${site.id}`)).bing; }
-    catch (error: any) { if (Number(error?.status) !== 404) throw error; }
-  }
+  let previous: any = null;
+  try { previous = decode(await firestore(`/seoPlanningDigests/${site.id}`)); }
+  catch (error: any) { if (Number(error?.status) !== 404) throw error; }
+  const bingObservation = bing ?? previous?.bing;
+  let editorialSourceScan: EditorialSourceScan | undefined = previous?.editorialSourceScan;
+  if (scanEditorial) editorialSourceScan = await createEditorialSourceScanner()(String(site.repository ?? ''), editorialSourceScan);
   const digest = {
     ...(bingObservation ? { bing: bingObservation } : {}),
+    ...(editorialSourceScan ? { editorialSourceScan } : {}),
     siteId: site.id,
     repository: site.repository,
     productionUrl: site.productionUrl,
@@ -332,6 +335,6 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
     method: 'PATCH',
     body: JSON.stringify({ fields: encodeFields(digest) })
   });
-  return { siteId: site.id, generatedAt: digest.generatedAt, inventoryCount: digest.inventoryCount, selectedCount: digest.selectedCount };
+  return { siteId: site.id, generatedAt: digest.generatedAt, inventoryCount: digest.inventoryCount, selectedCount: digest.selectedCount, editorialSourceScan: editorialSourceScan ? {status:editorialSourceScan.status, reason:editorialSourceScan.reason ?? null, sampledFiles:editorialSourceScan.sampledFiles, readFiles:editorialSourceScan.readFiles, flaggedFiles:editorialSourceScan.flagged.length} : null };
 }
 
