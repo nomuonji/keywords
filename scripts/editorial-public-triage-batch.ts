@@ -1,9 +1,9 @@
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList } from '../packages/commands/src/remote-site-operations.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, publicArticleUrl, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
-const triage=createEditorialTriage({account:process.env.EDITORIAL_CF_ACCOUNT_ID,token:process.env.EDITORIAL_CF_AI_TOKEN,freeOnly:process.env.EDITORIAL_CF_FREE_ONLY});
+const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY});
 const seen=new Set<string>();let pageToken:string|undefined;
 do {
   const page=await siteRegistryList({status:'active',limit:100,...(pageToken?{pageToken}:{})});
