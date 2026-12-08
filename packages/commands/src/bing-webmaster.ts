@@ -126,7 +126,7 @@ async function capture<T>(action:()=>Promise<T>) {
   try { const data=await action(); return { status:'succeeded' as const, data }; }
   catch(error) {return {status:'failed' as const, reason:safeReason(error), data:null};}
 }
-export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER_API_KEY, fetcher: Fetcher = fetch, options: { enrollAntonbase?: boolean } = {}) {
+export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER_API_KEY, fetcher: Fetcher = fetch, options: { enrollAntonbase?: boolean; publishDnsProof?: (property:string,code:unknown)=>Promise<string> } = {}) {
   const key = apiKey?.trim();
   // One account lookup per batch, with exact verified-property matching.
   let sites: Promise<Row[]> | undefined;
@@ -138,26 +138,42 @@ export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER
     catch(error) {return {status:'failed',reason:safeReason(error),capturedAt};}
     const identity=siteIdentity(productionUrl);
     let match=identity ? registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity) : undefined;
+    let dnsProof: string | null = null;
     let enrollment: 'already_verified'|'verified_now'|'not_registered'|'verification_required'|'failed' = match?'already_verified':'not_registered';
     if (!match && options.enrollAntonbase && mayEnroll(identity,registered)) {
       try {
         const exact=registered.find(r=>siteIdentity(r.Url)===identity);
         const target=typeof exact?.Url==='string'?exact.Url:new URL(productionUrl).origin+'/';
         if(!exact) await mutateSite(key,'AddSite',target,fetcher);
-        await mutateSite(key,'VerifySite',target,fetcher);
         registered=await (sites=request(key,'GetUserSites',fetcher));
         match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+        if (!match) {
+          await mutateSite(key,'VerifySite',target,fetcher);
+          registered=await (sites=request(key,'GetUserSites',fetcher));
+          match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+        }
+        if(!match && options.publishDnsProof) {
+          const pending=registered.find(r=>siteIdentity(r.Url)===identity);
+          if(pending) {
+            dnsProof=await options.publishDnsProof(target,pending.DnsVerificationCode);
+            if(dnsProof==='dns_proof_created'||dnsProof==='dns_proof_exists') {
+              await mutateSite(key,'VerifySite',target,fetcher);
+              registered=await (sites=request(key,'GetUserSites',fetcher));
+              match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+            }
+          }
+        }
         enrollment=match?'verified_now':'verification_required';
-      } catch(error) { sites=undefined; return {status:'failed',reason:safeReason(error),capturedAt,enrollment:'failed' as const}; }
+      } catch(error) { sites=undefined; return {status:'failed',reason:safeReason(error),capturedAt,enrollment:'failed' as const,dnsProof}; }
     } else if (!match && registered.some(r=>siteIdentity(r.Url)===identity)) enrollment='verification_required';
-    if(!match || typeof match.Url!=='string') return {status:'skipped',reason:enrollment==='verification_required'?'bing_property_verification_required':'bing_exact_verified_property_not_found',capturedAt,enrollment};
+    if(!match || typeof match.Url!=='string') return {status:'skipped',reason:enrollment==='verification_required'?'bing_property_verification_required':'bing_exact_verified_property_not_found',capturedAt,enrollment,dnsProof};
     const property=match.Url;
     const rank=await capture(async()=>traffic(await request(key,'GetRankAndTrafficStats',fetcher,property),periods));
     const queries=await capture(async()=>dimension(await request(key,'GetQueryStats',fetcher,property),periods.current28.end,'query'));
     const pages=await capture(async()=>dimension(await request(key,'GetPageStats',fetcher,property),periods.current28.end,'page'));
     const crawl=await capture(async()=>crawlStats(await request(key,'GetCrawlStats',fetcher,property)));
     const successes=[rank,queries,pages,crawl].filter(x=>x.status==='succeeded').length;
-    return {status:successes===4?'succeeded':successes?'partial':'failed',capturedAt,property,enrollment,rank,queries,pages,crawl};
+    return {status:successes===4?'succeeded':successes?'partial':'failed',capturedAt,property,enrollment,dnsProof,rank,queries,pages,crawl};
   };
 }
 export type BingWebmasterDigest = Awaited<ReturnType<ReturnType<typeof createBingWebmasterCollector>>>;
