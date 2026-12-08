@@ -287,6 +287,7 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   const digest = {
     ...(bingObservation ? { bing: bingObservation } : {}),
     ...(editorialSourceScan ? { editorialSourceScan } : {}),
+    ...(previous?.editorialTriage ? { editorialTriage: previous.editorialTriage } : {}),
     siteId: site.id,
     repository: site.repository,
     productionUrl: site.productionUrl,
