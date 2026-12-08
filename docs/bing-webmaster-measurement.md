@@ -1,0 +1,13 @@
+# Bing Webmaster Tools site measurement
+
+The existing daily `site-measurement` workflow reads Bing REST in addition to GSC and GA4. Set the repository Actions secret `BING_WEBMASTER_API_KEY` in nomuonji/keywords; do not put it in variables, source, public proxy responses or logs. This is a separate read-only site analytics route, not the existing Bing-wide keyword demand endpoint.
+
+- Only active sites selected by the existing registry measurement job, with an exact verified Bing property (scheme, host and path; trailing slash ignored), are queried. GetUserSites is called once per batch; verification codes are not persisted.
+- Three GETs per matching site: GetRankAndTrafficStats, GetQueryStats, GetPageStats. JSON/HTTP only; no writes to Bing. Missing key or unmatched property is explicitly skipped; failures are isolated from Google measurement.
+- The existing single `seoPlanningDigests/{siteId}` document gains a `bing` field. No new collection or scheduled job. Existing `seo_planning_digest_get` returns this field without needing a new MCP tool. The list adds summary status only.
+- Daily totals include all Bing verticals (including Chat). 7/28/90-day windows use matching dates only and expose expected/observed days, so absent rows are not silently counted as zero. Query/page stats use the latest four provider weekly bucket labels up to the measurement end, limited to top 50 by clicks. They are not exact 28-day totals; no rank is manufactured for site totals. These are Bing's top rows, not exhaustive.
+- The Bing observation has its own capturedAt, property, provider statuses and date coverage. Non-batch digest refreshes preserve the prior observation with its original timestamp, not a new one. GSC ranking and deletion rules are unchanged; Bing is separate evidence.
+- Run the existing workflow manually after configuring the secret, and inspect the resulting `seo_planning_digest_get({siteId:"chonmage-en"})` observation. A successful job alone does not prove successful Bing capture. Confirm the Bing property, per-endpoint statuses, observed dates, and nonempty expected rows; compare against the same window in Bing UI.
+- AI Performance citations and GA4 source/medium breakdown are not provided by these endpoints. Site Monitor UI integration is a separate presentation change.
+
+References: https://learn.microsoft.com/en-us/bingwebmaster/api-protocols ; https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getrankandtrafficstats ; https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi.getquerystats

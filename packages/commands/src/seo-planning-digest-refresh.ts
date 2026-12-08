@@ -1,5 +1,6 @@
 import { getDatabase } from '@keywords/db';
 import { field, firestore, value } from '../../db/src/firestore.js';
+import type { BingWebmasterDigest } from './bing-webmaster.js';
 import { dateOffset } from './recovery-context.js';
 
 const { sqlite } = getDatabase();
@@ -219,7 +220,7 @@ function selectPlannerPages(input: Array<any>) {
   return [...byUrl.values()].slice(0, 60);
 }
 
-export async function refreshSeoPlanningDigest(projectId: string, endDate: string) {
+export async function refreshSeoPlanningDigest(projectId: string, endDate: string, bing?: BingWebmasterDigest) {
   const site = await siteForProject(projectId);
   const periods = {
     current7: { start: dateOffset(endDate, -6), end: endDate },
@@ -275,7 +276,14 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
     }];
   });
 
+  // Non-batch refreshes must not erase the last independently captured Bing observation.
+  let bingObservation = bing;
+  if (bing === undefined) {
+    try { bingObservation = decode(await firestore(`/seoPlanningDigests/${site.id}`)).bing; }
+    catch (error: any) { if (Number(error?.status) !== 404) throw error; }
+  }
   const digest = {
+    ...(bingObservation ? { bing: bingObservation } : {}),
     siteId: site.id,
     repository: site.repository,
     productionUrl: site.productionUrl,
