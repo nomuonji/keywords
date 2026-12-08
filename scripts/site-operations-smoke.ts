@@ -971,7 +971,12 @@ try {
     return (await response.json() as any).result;
   };
   const listing = await call('tools/list', {});
-  assert.equal(listing.tools.length, 56);
+  assert.equal(listing.tools.length, 57);
+  const feedbackTool = listing.tools.find((tool: any) => tool.name === 'seo_editorial_candidate_review');
+  assert.ok(feedbackTool, 'MCP must expose version-bound editorial candidate feedback');
+  assert.deepEqual(feedbackTool.inputSchema.properties.outcome.enum, ['no_material_defect','deferred','task_created']);
+  assert.ok(feedbackTool.inputSchema.required.includes('fullSha'));
+  assert.ok(feedbackTool.inputSchema.required.includes('excerptSha'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_agent_context'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_get'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_update'));
