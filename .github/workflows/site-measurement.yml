@@ -34,6 +34,7 @@ on:
     - cron: '23 17 * * *'
 permissions:
   contents: read
+  id-token: write # short-lived GitHub OIDC; only the trusted main workflow can invoke fixed Portal triage
 
 concurrency:
   group: site-measurement
@@ -85,11 +86,9 @@ jobs:
 
       - name: Prepare public editorial review queue across active sites
         env:
-          # Owner-confirmed Workers AI Free; use existing account configuration.
-          # A dedicated existing AI token is preferred; a Pages-only token fails closed.
-          EDITORIAL_CF_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
-          EDITORIAL_CF_AI_TOKEN: ${{ secrets.WORLDVIEW_CF_AI_TOKEN || secrets.CLOUDFLARE_API_TOKEN }}
+          # Reuse My Portal's owner-confirmed free AI configuration via scoped OIDC.
           EDITORIAL_CF_FREE_ONLY: 'confirmed-free'
+          SEO_DELIVERY_GITHUB_TOKEN: ${{ secrets.SEO_DELIVERY_GITHUB_TOKEN }} # existing read-only source fallback
         run: npx tsx scripts/editorial-public-triage-batch.ts
 
       - name: Discover and measure active GSC-connected Sites Operator sites
