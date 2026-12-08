@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createBingDnsProofPublisher } from '../packages/commands/src/bing-dns-proof.js';
 import { createBingWebmasterCollector } from '../packages/commands/src/bing-webmaster.js';
 
 const periods = { current7: {start:'2026-11-28',end:'2026-12-04'}, previous7:{start:'2026-11-21',end:'2026-11-27'}, current28:{start:'2026-11-07',end:'2026-12-04'}, previous28:{start:'2026-10-10',end:'2026-11-06'}, trailing90:{start:'2026-09-06',end:'2026-12-04'} };
@@ -86,3 +87,44 @@ assert.deepEqual(writes,['AddSite','VerifySite']);
 assert.doesNotMatch(JSON.stringify(enrolled),/private-proof/);
 await enroll(child,periods);
 assert.equal(writes.length,2,'verified property must not be added again');
+
+const proof='a'.repeat(32)+'.job.antonbase.com';
+let existing:any[]=[], dnsWrites=0, zoneReads=0;
+const cloudflare:typeof fetch=async(input,init)=>{
+  const u=new URL(String(input));
+  assert.equal(u.origin,'https://api.cloudflare.com');
+  assert.equal((init?.headers as Record<string,string>).authorization,'Bearer '+key);
+  if(u.pathname.endsWith('/zones')){zoneReads++;assert.equal(u.searchParams.get('name'),'antonbase.com');return Response.json({success:true,result:[{id:'b'.repeat(32),name:'antonbase.com',status:'active'}]});}
+  if(init?.method==='POST'){
+    const body=JSON.parse(String(init.body));
+    assert.deepEqual(body,{type:'CNAME',name:proof,content:'verify.bing.com',ttl:300,proxied:false});
+    dnsWrites++;existing=[body];return Response.json({success:true,result:body});
+  }
+  assert.equal(u.searchParams.get('name'),proof);
+  return Response.json({success:true,result:existing});
+};
+const publish=createBingDnsProofPublisher(key,cloudflare);
+assert.equal(await publish(child,'job.antonbase.com'),'dns_proof_format_not_recognized');
+assert.equal(await publish('https://evil.test/',proof),'dns_proof_format_not_recognized');
+assert.equal(zoneReads,0);
+assert.equal(await publish(child,proof),'dns_proof_created');
+assert.equal(await publish(child,proof),'dns_proof_exists');
+existing=[{name:proof,type:'A',content:'192.0.2.1'}];
+assert.equal(await publish(child,proof),'dns_record_conflict');
+assert.equal(dnsWrites,1,'no overwrite or deletion of existing records');
+assert.equal(zoneReads,1);
+const denied=createBingDnsProofPublisher(key,async()=>new Response('secret '+key,{status:403}));
+assert.equal(await denied(child,proof),'dns_http_403');
+let pending=false;
+const pendingFetch:typeof fetch=async(input,init)=>{
+  const m=new URL(String(input)).pathname.split('/').pop();
+  if(m==='GetUserSites')return Response.json({d:[{Url:'https://antonbase.com/',IsVerified:true},...(pending?[{Url:child,IsVerified:false,DnsVerificationCode:proof}]:[])]});
+  if(m==='AddSite'){pending=true;return Response.json({d:null});}
+  if(m==='VerifySite')return Response.json({d:false});
+  throw Error('unverified property must not be measured');
+};
+const noProof:any=await createBingWebmasterCollector(key,pendingFetch,{enrollAntonbase:true,publishDnsProof:async()=> 'dns_http_403'})(child,periods);
+assert.equal(noProof.enrollment,'verification_required');
+assert.equal(noProof.status,'skipped');
+assert.equal(noProof.dnsProof,'dns_http_403');
+assert.doesNotMatch(JSON.stringify(noProof),new RegExp(proof));
