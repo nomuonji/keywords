@@ -7,7 +7,7 @@ const SHA=/^[a-f0-9]{40}$/;
 const ALWAYS = new Set<SeoTaskType>(['new_article','revise','merge','delete','site_expansion','data_expansion','schema_expansion']);
 // Narrow exemption: only explicitly infrastructure-only files. Unknown files,
 // generated data, layouts, scripts and templates can change public content.
-const infrastructureOnly=(path:string)=>/^(?:\.github\/workflows\/[^/]+\.ya?ml|(?:package-lock|pnpm-lock|yarn\.lock|bun\.lockb?)\.(?:json|yaml)|(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)|\.gitignore|\.npmrc|(?:eslint|prettier|tsconfig)(?:\.[^/]+)?\.(?:json|js|mjs|cjs|ts))$/.test(path);
+const infrastructureOnly=(path:string)=>/^(?:(?:package-lock|pnpm-lock|yarn\.lock|bun\.lockb?)\.(?:json|yaml)|(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)|\.gitignore|\.npmrc|(?:eslint|prettier|tsconfig)(?:\.[^/]+)?\.(?:json|js|mjs|cjs|ts))$/.test(path);
 export function requiresEditorialReview(type:SeoTaskType,files:EditorialFile[]):boolean{
   return ALWAYS.has(type)||!files.length||files.some(f=>!infrastructureOnly(f.filename)||(f.previous_filename!==undefined&&!infrastructureOnly(f.previous_filename)));
 }
@@ -27,10 +27,11 @@ export function editorialMergeDecision(input:{headSha:string;baseSha:string;file
   // The repo owner's authenticated identity is trusted; the policy separately
   // prohibits Worker submission. This is operational separation, not proof of
   // two distinct humans or independent credentials.
-  const trusted=input.reviews.filter(r=>r.user?.login?.toLowerCase()===input.owner.toLowerCase()&&r.author_association==='OWNER'&&r.commit_id===input.headSha&&r.submitted_at&&['COMMENTED','APPROVED','CHANGES_REQUESTED'].includes(r.state));
+  const trusted=input.reviews.filter(r=>r.user?.login?.toLowerCase()===input.owner.toLowerCase()&&r.author_association==='OWNER'&&r.commit_id===input.headSha&&r.submitted_at&&['COMMENTED','APPROVED','CHANGES_REQUESTED','DISMISSED'].includes(r.state));
   const sorted=trusted.sort((a,b)=>Date.parse(b.submitted_at!)-Date.parse(a.submitted_at!)||b.id-a.id);
-  const current=sorted.find(r=>r.state==='CHANGES_REQUESTED'||r.body?.startsWith(MARKER));
+  const current=sorted.find(r=>r.state==='CHANGES_REQUESTED'||r.state==='DISMISSED'||r.body?.startsWith(MARKER));
   if(!current)return {status:'wait',reason:'separate exact-head editorial review missing'};
+  if(current.state==='DISMISSED')return {status:'wait',reason:'editorial review dismissed'};
   const receipt=parse(current.body);
   if(current.state==='CHANGES_REQUESTED'&&!receipt)return {status:'wait',reason:'owner requested changes; structured editorial review required'};
   if(!receipt||receipt.headSha!==input.headSha||receipt.baseSha!==input.baseSha)return {status:'wait',reason:'review missing or stale head/base'};
