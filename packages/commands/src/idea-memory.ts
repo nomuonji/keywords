@@ -190,7 +190,12 @@ export async function ideaMemoryPatch(input: unknown) {
   return {outcome:'updated',idea:updated};
 }
 
-function queryTokens(x: IdeaInput) { return [...new Set([x.title,x.userTask,x.entities,x.informationMechanism,x.audience].flatMap(v => tokens(v).slice(0,2)))].slice(0,10); }
+function queryTokens(x: IdeaInput) {
+  const primary = [...new Set([x.title,x.userTask,x.entities,x.informationMechanism,x.audience].flatMap(v => tokens(v).slice(0,2)))].slice(0,10);
+  // Query-only alternatives broaden recall without rewriting stored records or adding queries.
+  const alternatives = (x.aliases ?? []).slice(0,3).flatMap(v => tokens(v).slice(0,2));
+  return [...new Set([...primary,...alternatives])].slice(0,16);
+}
 export async function ideaMemorySearch(input: unknown) {
   const args = z.object(ideaMemorySearchShape).strict().parse(input);
   const ts = queryTokens(args.candidate); if (!ts.length) return { matches:[], examined:0 };
@@ -199,14 +204,20 @@ export async function ideaMemorySearch(input: unknown) {
   const ideas = (rows as any[]).filter(v => v.document).map(v => parse<Idea>(v.document));
   const legacyResult = await firestore('/researchSessions/market-idea-feedback/themeCandidates?pageSize=20');
   const legacy = (legacyResult.documents ?? []).map((d:any) => parse<any>(d)).filter((v:any) => v.id.startsWith('prior-idea-'));
-  const matches = ideas.filter(v => args.includeRejected || v.status !== 'rejected').map(v => ({ idea:v, ...compareIdeas(args.candidate,v) }));
+  const matches = ideas.filter(v => args.includeRejected || v.status !== 'rejected').map(v => {
+    const comparison = compareIdeas(args.candidate,v);
+    const aliasHint = Math.max(0,...(args.candidate.aliases ?? []).slice(0,3).flatMap(a => [v.title,...(v.aliases ?? [])].map(b => overlap(a,b))));
+    // An alias can retrieve a case for human/agent review, never establish material equivalence.
+    return { idea:v, ...comparison, reasons:aliasHint >= .55 ? [...comparison.reasons,'query_alias'] : comparison.reasons,
+      retrievalScore:Math.max(comparison.similarity,aliasHint * .6) };
+  });
   for (const item of legacy) {
     if (ideas.some(v => v.id === item.id)) continue;
     const lexical = Math.max(overlap(args.candidate.title,item.title),overlap(args.candidate.entities,item.thesis),overlap(args.candidate.userTask,item.thesis));
     if (lexical >= .35) matches.push({ idea:{...item,originalUserRating:'unreviewed',legacy:true}, relation: norm(args.candidate.title) === norm(item.title) ? 'exact' : 'possible_legacy_match', reasons:['legacy_title_or_thesis'], similarity:lexical } as any);
   }
-  matches.sort((a,b) => b.similarity-a.similarity);
-  return { matches:matches.slice(0,args.limit), examined:ideas.length+legacy.length, bounded:true };
+  matches.sort((a,b) => (b.retrievalScore ?? b.similarity)-(a.retrievalScore ?? a.similarity));
+  return { matches:matches.slice(0,args.limit).map(({retrievalScore,...match}) => match), examined:ideas.length+legacy.length, bounded:true };
 }
 
 export async function ideaMemoryContext(input: unknown = {}) {
