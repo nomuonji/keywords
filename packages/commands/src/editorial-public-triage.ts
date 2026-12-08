@@ -12,7 +12,8 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
     const u=new URL(raw);
     if(u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.search||u.hash||u.port||u.pathname==='/'||u.pathname.length>300)return null;
     if(!/^(?:[a-z0-9-]+\.)+(?:antonbase\.com|chon-mage\.com)$/.test(u.hostname) && u.hostname!=='learning-os.youfree731.workers.dev')return null;
-    if(/(?:^|\/)(?:admin|api|login|account|private|draft|preview|search|tag|tags|category|categories|author|authors|profile|users|checkout|cart)(?:\/|$)/i.test(u.pathname))return null;
+    const path=decodeURIComponent(u.pathname);
+    if(/(?:^|\/)(?:admin|api|login|account|private|draft|preview|search|tag|tags|category|categories|author|authors|profile|users|checkout|cart)(?:\/|$)/i.test(path)||/[\\\\\x00-\x1f]/.test(path))return null;
     return u.toString();
   } catch{return null;}
 }
@@ -21,7 +22,7 @@ export function selectPages(urls:string[],cursor:string|null) {
   const i=cursor?sorted.findIndex(s=>s>cursor):0, offset=i<0?0:i;
   return [...sorted.slice(offset),...sorted.slice(0,offset)].slice(0,MAX_PAGES);
 }
-function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' '}[m]??' '));}
+function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??' '));}
 export function publicExcerpt(html:string):string|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
@@ -59,8 +60,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const samples:{url:string;excerpt:string;excerptSha:string}[]=[];
     for(const url of selected){
       // No automatic transfer from sensitive/user-profile or adult-content routes.
-      if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))continue;
       try{
+        if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))continue;
         const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
         if(!res.ok||!res.headers.get('content-type')?.includes('text/html')||/noindex/i.test(res.headers.get('x-robots-tag')??''))continue;
         const excerpt=publicExcerpt(await readBounded(res));

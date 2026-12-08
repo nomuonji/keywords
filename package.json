@@ -27,7 +27,7 @@
     "test:site-query-feedback": "tsx scripts/site-query-feedback-smoke.ts",
     "test:site-indexation": "tsx scripts/site-indexation-smoke.ts",
     "test:site-sitemap-submission": "tsx scripts/site-sitemap-submission-smoke.ts && tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-sitemap-submission.ts",
-    "test:site-indexation-scheduler": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-indexation-sweep.ts scripts/site-measurement-batch.ts && tsx scripts/site-indexation-budget-smoke.ts && tsx scripts/site-measurement-registry-smoke.ts",
+    "test:site-indexation-scheduler": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-indexation-sweep.ts scripts/site-measurement-batch.ts scripts/editorial-public-triage-batch.ts && tsx scripts/site-indexation-budget-smoke.ts && tsx scripts/site-measurement-registry-smoke.ts",
     "test:site-recovery-circuit": "tsx scripts/site-recovery-circuit-breaker-smoke.ts && tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck scripts/site-recovery-watch.ts packages/commands/src/seo-recovery-watch.ts",
     "dev": "concurrently -n api,web \"npm run dev -w @keywords/api\" \"npm run dev -w @keywords/web\"",
     "build": "node scripts/with-single-firestore-project.mjs npm run build:verify",

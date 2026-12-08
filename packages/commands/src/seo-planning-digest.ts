@@ -37,6 +37,7 @@ export async function seoPlanningDigestList(input: unknown) {
       productionUrl: digest.productionUrl,
       generatedAt: digest.generatedAt,
       measurementEnd: digest.measurementEnd,
+      ...(digest.measurementUnavailable ? {measurementUnavailable:true} : {}),
       inventoryCount: digest.inventoryCount,
       selectedCount: digest.selectedCount,
       notObservedInComplete90dGscCount: digest.notObservedInComplete90dGscCount,

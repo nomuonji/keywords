@@ -3,6 +3,8 @@ import {createEditorialTriage,publicArticleUrl,publicExcerpt,selectPages} from '
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
+assert.equal(publicArticleUrl(origin+'/%61dmin/private',origin),null);
+assert.equal(publicArticleUrl(origin+'/blog/%E0',origin),null);
 assert.equal(publicArticleUrl(origin+'/blog/a?token=x',origin),null);
 assert.equal(publicArticleUrl('https://other.antonbase.com/blog/a',origin),null);
 assert.equal(publicExcerpt('<main>'+sample+' email a@example.com</main>'),null);
