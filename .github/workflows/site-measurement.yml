@@ -46,6 +46,8 @@ jobs:
       SITES_FIREBASE_PROJECT_ID: ${{ vars.SITES_FIREBASE_PROJECT_ID }}
       GOOGLE_SEARCH_CONSOLE_SITE_URL: ${{ secrets.GOOGLE_SEARCH_CONSOLE_SITE_URL }}
       BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}
+      # Owner-authorized enrollment of active Antonbase subdomains only.
+      BING_ENROLL_ANTONBASE: 'true'
       KEYWORDS_AGENT_ID: site-measurement-actions
       KEYWORDS_ARTICLE_SYNC_MODE: lazy
       # Measure every active site with a registered GSC property.
