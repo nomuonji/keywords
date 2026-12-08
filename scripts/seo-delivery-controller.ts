@@ -108,7 +108,8 @@ async function createPull(task: SeoTaskRecord, base: string, handoff: SeoTaskDel
         `Worker base SHA: \`${handoff.baseSha}\``,
         `Validation: ${handoff.validationSummary || 'No additional summary recorded.'}`,
         '',
-        'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.'
+        'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.',
+        'Content-bearing changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner before merge. See the current Planner Manual.'
       ].join('\n')
     })
   });
