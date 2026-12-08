@@ -7,6 +7,7 @@ import { siteCommands } from '../packages/commands/src/site.js';
 import { blogCommands } from '../packages/commands/src/blog.js';
 import { metricsCommands } from '../packages/commands/src/metrics.js';
 import { captureProjectGa4Metrics } from '../packages/commands/src/ga4-metrics.js';
+import { createBingDnsProofPublisher } from '../packages/commands/src/bing-dns-proof.js';
 import { createBingWebmasterCollector } from '../packages/commands/src/bing-webmaster.js';
 import { siteBingSitemapSubmit, bingWebmasterApiKey } from '../packages/commands/src/bing-sitemap-submission.js';
 import { refreshSeoPlanningDigest } from '../packages/commands/src/seo-planning-digest-refresh.js';
@@ -38,7 +39,7 @@ import { siteIndexationInventorySave, siteIndexationInventorySyncGet, siteIndexa
 const manualJobs = process.env.SITE_JOBS_JSON ? JSON.parse(process.env.SITE_JOBS_JSON) as Array<MeasurementJob & { name?: string; domain?: string; gscProperty?: string }> : null;
 const ctx = { actor: 'system' as const, actorId: process.env.KEYWORDS_AGENT_ID ?? 'site-measurement-batch' };
 const { sqlite } = getDatabase();
-const collectBing = createBingWebmasterCollector(undefined, fetch, {enrollAntonbase: process.env.BING_ENROLL_ANTONBASE === 'true' && !manualJobs});
+const collectBing = createBingWebmasterCollector(undefined, fetch, {enrollAntonbase: process.env.BING_ENROLL_ANTONBASE === 'true' && !manualJobs, publishDnsProof: createBingDnsProofPublisher()});
 
 function capturedGscRowCounts(projectId: string, siteUrl: string, periods: Array<{ startDate: string; endDate: string }>) {
   const periodFilter = periods.map(() => '(start_date=? AND end_date=?)').join(' OR ');
@@ -307,7 +308,7 @@ async function main() {
           if (key && resolved.site?.status==='active') bingSitemap=await siteBingSitemapSubmit(resolved.site,{apiKey:key,userSites:[{url:bing.property,verified:true}]});
         } catch { bingSitemap={status:'failed',reason:'bing_sitemap_submission_failed'}; }
       }
-      console.log(JSON.stringify({event:'bing_site_observation',siteId:job.siteId,status:bing.status,enrollment:'enrollment' in bing?bing.enrollment:null,reason:'reason' in bing?bing.reason:null,sitemap:bingSitemap}));
+      console.log(JSON.stringify({event:'bing_site_observation',siteId:job.siteId,status:bing.status,enrollment:'enrollment' in bing?bing.enrollment:null,reason:'reason' in bing?bing.reason:null,dnsProof:'dnsProof' in bing?bing.dnsProof:null,sitemap:bingSitemap}));
       let indexationInventory: any = { status: 'skipped', reason: 'sitemap_unavailable' };
       if (sync) {
         try {
