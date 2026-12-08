@@ -29,6 +29,8 @@ assert.equal(articleRoute(origin+'/affiliate-disclosure/'),'utility');
 assert.equal(articleRoute(origin+'/articles/'),'utility');
 assert.equal(articleRoute(origin+'/c/after/'),'utility');
 assert.equal(articleRoute(origin+'/blog/real-article/'),'article');
+assert.equal(articleRoute(origin+'/blog/c'),'article');
+assert.equal(articleRoute(origin+'/blog/faq'),'article');
 assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
 assert.equal(canonicalKey(origin+'/blog/a'),canonicalKey(origin+'/blog/a/'));
 assert.deepEqual([10,70,200,400].map(scanLimit),[4,8,12,20]);
