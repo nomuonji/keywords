@@ -12,6 +12,7 @@ type PlanningDigest = {
   selectedCount?: number | null;
   notObservedInComplete90dGscCount?: number | null;
   statuses?: Record<string, unknown> | null;
+  bing?: { status: string; capturedAt?: string; lastDate?: string | null; windows?: Record<string,{status:string;start:string;end:string;observedDays:number;expectedDays:number;metrics:{clicks:number;impressions:number;ctr:number|null}|null}> };
 } | null;
 
 type RemoteSite = {
@@ -166,7 +167,7 @@ export function RemoteSitesOverview() {
               <span className="siteName"><i className={`stateDot ${site.status === 'active' ? 'good' : 'warn'}`} /><span><b>{site.name}</b><small>{site.productionUrl}</small></span></span>
               <span><b className={fresh.tone === 'neutral' ? '' : `${fresh.tone}Text`}>{fresh.label}</b><small>{fresh.detail}</small></span>
               <span><b className={indexed.tone === 'good' ? 'goodText' : indexed.tone === 'warn' ? 'warnText' : ''}>{indexed.count}</b><small>{indexed.detail}</small></span>
-              <span><b>{num(digest?.selectedCount)}</b><small>compact digest</small></span>
+              <span><b>{num(digest?.selectedCount)}</b><small>compact digest</small>{digest?.bing?.windows?.current28?.status === 'complete' && <small>Bing {num(digest.bing.windows.current28.metrics?.clicks)} clicks / 28d</small>}</span>
               <span><b>{num(digest?.notObservedInComplete90dGscCount)}</b><small>complete 90d GSC</small></span>
               <span><i className={`togglePill ${site.status === 'active' ? 'on' : 'off'}`}>{site.status}</i></span>
             </summary>
@@ -189,7 +190,11 @@ export function RemoteSitesOverview() {
                 <h3>ANALYTICS</h3>
                 <p>{site.searchConsoleProperty ?? 'GSC未登録'}</p>
                 <p>{site.ga4PropertyId ?? 'GA4未登録'}</p>
-                <small>取得は外部measurement job。UI表示ではGoogle APIを呼びません。</small>
+                <small>取得は外部measurement job。UI表示ではGoogle/Bing APIを呼びません。</small>
+                <h3 style={{marginTop: '1rem'}}>BING WEBMASTER</h3>
+                <p>観測: {digest?.bing?.status ?? '未取得'} · {when(digest?.bing?.capturedAt)}</p>
+                {['current7','current28','previous28','trailing90'].map(key => { const w = digest?.bing?.windows?.[key]; return w ? <p key={key}><b>{key}</b> {w.start}〜{w.end}<br />{w.status === 'complete' ? `${num(w.metrics?.clicks)} clicks / ${num(w.metrics?.impressions)} impressions / CTR ${w.metrics?.ctr == null ? '—' : (100*w.metrics.ctr).toFixed(2)+'%'}` : `未確定（${w.observedDays}/${w.expectedDays}日）`}</p> : null; })}
+                <small>Bing全検索面（チャット含む可能性）。Google・GA4とは別指標。</small>
               </div>
             </div>
           </details>;
