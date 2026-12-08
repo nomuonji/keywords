@@ -2,7 +2,7 @@
 // exposed through the public keyword-demand proxy; only a bounded site digest.
 type Row = Record<string, unknown>;
 type Periods = Record<string, { start: string; end: string }>;
-type Method = 'GetUserSites' | 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats';
+type Method = 'GetUserSites' | 'GetRankAndTrafficStats' | 'GetQueryStats' | 'GetPageStats' | 'GetCrawlStats';
 type Fetcher = typeof fetch;
 const BASE = 'https://ssl.bing.com/webmaster/api.svc/json/';
 const DAY = 86400000;
@@ -47,6 +47,31 @@ async function request(key: string, method: Method, fetcher: Fetcher, siteUrl?: 
   try { body = await res.json(); } catch { throw new Error('bing_invalid_json'); }
   if (!Array.isArray(body?.d) || body.d.some((r: unknown) => !r || typeof r !== 'object' || Array.isArray(r))) throw new Error('bing_invalid_response');
   return body.d;
+}
+async function mutateSite(key: string, method: 'AddSite'|'VerifySite', siteUrl: string, fetcher: Fetcher) {
+  const url = new URL(method, BASE);
+  url.searchParams.set('apikey', key);
+  let res: Response;
+  try { res = await fetcher(url, { method:'POST', body: JSON.stringify({siteUrl}), headers:{'content-type':'application/json; charset=utf-8'}, signal:AbortSignal.timeout(30000), redirect:'error' }); }
+  catch { throw new Error('bing_network_error'); }
+  if (!res.ok) throw new Error('bing_http_' + res.status);
+  let body: any;
+  try { body = await res.json(); } catch { throw new Error('bing_invalid_json'); }
+  if (method === 'VerifySite' && typeof body?.d !== 'boolean') throw new Error('bing_invalid_response');
+  if (method === 'AddSite' && body?.d !== null) throw new Error('bing_invalid_response');
+  return body.d;
+}
+// Only owner-authorized active registry URLs on the verified Antonbase root.
+// Never infer ownership from a suffix alone or enroll unrelated sites.
+function mayEnroll(identity: string|null, registered: Row[]) {
+  if (!identity) return false;
+  const u=new URL(identity);
+  return u.protocol==='https:' && u.pathname==='/' && u.port==='' && u.hostname.endsWith('.antonbase.com') &&
+    registered.some(r=>r.IsVerified===true && siteIdentity(r.Url)==='https://antonbase.com');
+}
+function crawlStats(rows: Row[]) {
+  const recent = rows.map(r=>({date:date(r.Date), inIndex:count(r.InIndex), crawledPages:count(r.CrawledPages), crawlErrors:count(r.CrawlErrors), blockedByRobots:count(r.BlockedByRobotsTxt)})).sort((a,b)=>a.date.localeCompare(b.date)).slice(-90);
+  return {latest:recent.at(-1)??null, daily:recent, scope:'exact_verified_bing_property'};
 }
 function safeReason(error: unknown) {
   const message = error instanceof Error ? error.message : '';
@@ -101,7 +126,7 @@ async function capture<T>(action:()=>Promise<T>) {
   try { const data=await action(); return { status:'succeeded' as const, data }; }
   catch(error) {return {status:'failed' as const, reason:safeReason(error), data:null};}
 }
-export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER_API_KEY, fetcher: Fetcher = fetch) {
+export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER_API_KEY, fetcher: Fetcher = fetch, options: { enrollAntonbase?: boolean; publishDnsProof?: (property:string,code:unknown)=>Promise<string> } = {}) {
   const key = apiKey?.trim();
   // One account lookup per batch, with exact verified-property matching.
   let sites: Promise<Row[]> | undefined;
@@ -112,14 +137,43 @@ export function createBingWebmasterCollector(apiKey = process.env.BING_WEBMASTER
     try {registered=await (sites ??= request(key,'GetUserSites',fetcher));}
     catch(error) {return {status:'failed',reason:safeReason(error),capturedAt};}
     const identity=siteIdentity(productionUrl);
-    const match=identity && registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
-    if(!match || typeof match.Url!=='string') return {status:'skipped',reason:'bing_exact_verified_property_not_found',capturedAt};
+    let match=identity ? registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity) : undefined;
+    let dnsProof: string | null = null;
+    let enrollment: 'already_verified'|'verified_now'|'not_registered'|'verification_required'|'failed' = match?'already_verified':'not_registered';
+    if (!match && options.enrollAntonbase && mayEnroll(identity,registered)) {
+      try {
+        const exact=registered.find(r=>siteIdentity(r.Url)===identity);
+        const target=typeof exact?.Url==='string'?exact.Url:new URL(productionUrl).origin+'/';
+        if(!exact) await mutateSite(key,'AddSite',target,fetcher);
+        registered=await (sites=request(key,'GetUserSites',fetcher));
+        match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+        if (!match) {
+          await mutateSite(key,'VerifySite',target,fetcher);
+          registered=await (sites=request(key,'GetUserSites',fetcher));
+          match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+        }
+        if(!match && options.publishDnsProof) {
+          const pending=registered.find(r=>siteIdentity(r.Url)===identity);
+          if(pending) {
+            dnsProof=await options.publishDnsProof(target,pending.DnsVerificationCode);
+            if(dnsProof==='dns_proof_created'||dnsProof==='dns_proof_exists') {
+              await mutateSite(key,'VerifySite',target,fetcher);
+              registered=await (sites=request(key,'GetUserSites',fetcher));
+              match=registered.find(r=>r.IsVerified===true && siteIdentity(r.Url)===identity);
+            }
+          }
+        }
+        enrollment=match?'verified_now':'verification_required';
+      } catch(error) { sites=undefined; return {status:'failed',reason:safeReason(error),capturedAt,enrollment:'failed' as const,dnsProof}; }
+    } else if (!match && registered.some(r=>siteIdentity(r.Url)===identity)) enrollment='verification_required';
+    if(!match || typeof match.Url!=='string') return {status:'skipped',reason:enrollment==='verification_required'?'bing_property_verification_required':'bing_exact_verified_property_not_found',capturedAt,enrollment,dnsProof};
     const property=match.Url;
     const rank=await capture(async()=>traffic(await request(key,'GetRankAndTrafficStats',fetcher,property),periods));
     const queries=await capture(async()=>dimension(await request(key,'GetQueryStats',fetcher,property),periods.current28.end,'query'));
     const pages=await capture(async()=>dimension(await request(key,'GetPageStats',fetcher,property),periods.current28.end,'page'));
-    const successes=[rank,queries,pages].filter(x=>x.status==='succeeded').length;
-    return {status:successes===3?'succeeded':successes?'partial':'failed',capturedAt,property,rank,queries,pages};
+    const crawl=await capture(async()=>crawlStats(await request(key,'GetCrawlStats',fetcher,property)));
+    const successes=[rank,queries,pages,crawl].filter(x=>x.status==='succeeded').length;
+    return {status:successes===4?'succeeded':successes?'partial':'failed',capturedAt,property,enrollment,dnsProof,rank,queries,pages,crawl};
   };
 }
 export type BingWebmasterDigest = Awaited<ReturnType<ReturnType<typeof createBingWebmasterCollector>>>;

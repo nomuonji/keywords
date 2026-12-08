@@ -126,16 +126,14 @@ async function bingCall(method: string, apiKey: string, init: { query?: Record<s
     method: init.body === undefined ? 'GET' : 'POST',
     headers: { 'content-type': 'application/json; charset=utf-8' },
     ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
-  });
+    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: 'error'
+  }).catch(() => { throw new Error('bing_network_error'); });
   const text = await response.text();
   if (!response.ok) {
     // Never echo the request URL: it carries the API key.
-    let message = text.slice(0, 300);
-    try { const parsed = JSON.parse(text); message = parsed?.Message ?? parsed?.ErrorCode ?? message; } catch { /* keep raw */ }
-    throw new Error(`bing_${method}_http_${response.status}: ${String(message).replace(apiKey, '***')}`);
+    throw new Error(`bing_${method}_http_${response.status}`);
   }
-  return text ? JSON.parse(text) : null;
+  try { return text ? JSON.parse(text) : null; } catch { throw new Error('bing_invalid_json'); }
 }
 
 export async function bingUserSites(apiKey: string): Promise<BingUserSite[]> {
