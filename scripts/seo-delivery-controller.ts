@@ -9,6 +9,7 @@ import {
 import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
+import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
@@ -39,7 +40,8 @@ type GitHubPull = {
   mergeable?: boolean | null;
   mergeable_state?: string;
   head: { sha: string; ref: string };
-  base: { ref: string };
+  base: { ref: string; sha?: string };
+  changed_files?: number;
 };
 
 const ghHeaders = {
@@ -106,7 +108,8 @@ async function createPull(task: SeoTaskRecord, base: string, handoff: SeoTaskDel
         `Worker base SHA: \`${handoff.baseSha}\``,
         `Validation: ${handoff.validationSummary || 'No additional summary recorded.'}`,
         '',
-        'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.'
+        'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.',
+        'Content-bearing changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner before merge. See the current Planner Manual.'
       ].join('\n')
     })
   });
@@ -763,6 +766,33 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     console.log(`Verified ${combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
   }
 
+  // Fail closed on unreviewed content. Read the actual PR files, not its task label.
+  const reviewFiles: EditorialFile[] = [];
+  for(let page=1;page<=10;page++) {
+    const rows=await gh<EditorialFile[]>(api(task.repo, `/pulls/${pr.number}/files?per_page=100&page=${page}`));
+    reviewFiles.push(...rows);
+    if(rows.length<100)break;
+  }
+  if(!reviewFiles.length || reviewFiles.length>=1000 || (typeof freshPr.changed_files==='number'&&reviewFiles.length!==freshPr.changed_files)) {
+    console.log(`Waiting: ${task.id} complete editorial diff scope unavailable.`);return;
+  }
+  const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles);
+  const checkEditorial=async()=>{
+    const reviews: EditorialReview[]=[];
+    for(let page=1;page<=10;page++) {
+      const rows=await gh<EditorialReview[]>(api(task.repo, `/pulls/${pr.number}/reviews?per_page=100&page=${page}`));
+      reviews.push(...rows);if(rows.length<100)break;
+    }
+    if(reviews.length>=1000)return {status:'wait' as const,reason:'review pagination limit'};
+    return editorialMergeDecision({headSha:handoff.headSha!,baseSha:currentMainSha,files:reviewFiles,reviews,owner:ownerOf(task.repo)});
+  };
+  if(editorialRequired){
+    const decision=await checkEditorial();
+    if(decision.status==='revise'){if(!dryRun)await markFailed(task,`Editorial review #${decision.reviewId}: ${decision.reason}`);return;}
+    if(decision.status!=='pass'){console.log(`Waiting: ${task.id} PR #${pr.number}: ${decision.reason}`);return;}
+    console.log(`Editorial gate passed for ${task.id} review #${decision.reviewId}`);
+  }
+
   // GitHub mergeability only proves that git can merge. Build the exact
   // immutable PR head and inspect generated target HTML before merge.
   const receipt = `head=${handoff.headSha};${combinedMainSha ? `combinedMain=${combinedMainSha};` : ''}urls=${task.targetUrls.join('|')}`;
@@ -810,6 +840,8 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     console.log(`Waiting: ${task.id} delivery Task changed before merge; refusing stale PR action.`);
     return;
   }
+  // A review can be withdrawn or superseded while the build runs.
+  if(editorialRequired){const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
   let mergeResult: { sha?: string; merged: boolean; message?: string };
   try {
     mergeResult = await mergePull(task, pr.number, handoff.headSha, mergeMethod(info));
