@@ -12,7 +12,7 @@ type PlanningDigest = {
   selectedCount?: number | null;
   notObservedInComplete90dGscCount?: number | null;
   statuses?: Record<string, unknown> | null;
-  bing?: { status: string; capturedAt?: string; lastDate?: string | null; windows?: Record<string,{status:string;start:string;end:string;observedDays:number;expectedDays:number;metrics:{clicks:number;impressions:number;ctr:number|null}|null}> };
+  bing?: { status: string; reason?: string|null; enrollment?: string|null; crawl?: {date:string;inIndex:number;crawledPages:number;crawlErrors:number;blockedByRobots:number}|null; capturedAt?: string; lastDate?: string | null; windows?: Record<string,{status:string;start:string;end:string;observedDays:number;expectedDays:number;metrics:{clicks:number;impressions:number;ctr:number|null}|null}> };
 } | null;
 
 type RemoteSite = {
@@ -193,6 +193,8 @@ export function RemoteSitesOverview() {
                 <small>取得は外部measurement job。UI表示ではGoogle/Bing APIを呼びません。</small>
                 <h3 style={{marginTop: '1rem'}}>BING WEBMASTER</h3>
                 <p>観測: {digest?.bing?.status ?? '未取得'} · {when(digest?.bing?.capturedAt)}</p>
+                <p>登録: {digest?.bing?.enrollment === 'verification_required' ? '所有権確認待ち' : digest?.bing?.enrollment === 'verified_now' || digest?.bing?.enrollment === 'already_verified' ? '確認済み' : digest?.bing?.reason ?? '未確認'}</p>
+                <p>Bing登録ページ数: <b>{num(digest?.bing?.crawl?.inIndex)}</b> · {digest?.bing?.crawl?.date ?? '未観測'}</p>
                 {['current7','current28','previous28','trailing90'].map(key => { const w = digest?.bing?.windows?.[key]; return w ? <p key={key}><b>{key}</b> {w.start}〜{w.end}<br />{w.status === 'complete' ? `${num(w.metrics?.clicks)} clicks / ${num(w.metrics?.impressions)} impressions / CTR ${w.metrics?.ctr == null ? '—' : (100*w.metrics.ctr).toFixed(2)+'%'}` : `未確定（${w.observedDays}/${w.expectedDays}日）`}</p> : null; })}
                 <small>Bing全検索面（チャット含む可能性）。Google・GA4とは別指標。</small>
               </div>
