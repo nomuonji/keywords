@@ -40,7 +40,7 @@ export function articleRoute(raw:string):'article'|'unknown'|'utility'{
   try{
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
-    if(!parts.length||(/^(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-(?:use|service))?|disclaimer|affiliate(?:-disclosure)?|advertising|editorial-policy|editorial-guidelines|site-policy|sitemap|search|legal|authors?|tags?|categories?|archives?|feed|rss|faq|glossary-faq|c|page|tools?|compare|ranking|accessibility|copyright|policy|運営者情報|お問い合わせ|プライバシーポリシー)$/.test(parts[0]))||/^(?:index|404|500)(?:\.html)?$/.test(last))return 'utility';
+    if(!parts.length||(/^(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-(?:use|service))?|disclaimer|affiliate(?:-disclosure)?|advertising|editorial-policy|editorial-guidelines|site-policy|sitemap|search|legal|authors?|tags?|categories?|archives?|feed|rss|faq|glossary-faq|facets?|c|page|tools?|compare|ranking|accessibility|copyright|policy|運営者情報|お問い合わせ|プライバシーポリシー)$/.test(parts[0]))||/^(?:index|404|500)(?:\.html)?$/.test(last))return 'utility';
     if(parts.length===1&&/^(?:blog|articles?|posts?|guides?|reviews?|books?|jobs?|qualifications?|products?|age|awards|glossary|brands?|topics|news|collections|series|all|list)$/.test(last))return 'utility';
     if(parts.length>=2&&/^(?:blog|articles?|posts?|guides?|reviews?|books?|jobs?|qualifications?|products?|age|news)$/.test(parts[0])||/^\d{4}-\d{2}-\d{2}[-_]/.test(last))return 'article';
     return 'unknown';

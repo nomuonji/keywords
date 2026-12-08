@@ -28,6 +28,7 @@ assert.equal(articleRoute(origin+'/about/'),'utility');
 assert.equal(articleRoute(origin+'/affiliate-disclosure/'),'utility');
 assert.equal(articleRoute(origin+'/articles/'),'utility');
 assert.equal(articleRoute(origin+'/c/after/'),'utility');
+assert.equal(articleRoute(origin+'/facets/action'),'utility');
 assert.equal(articleRoute(origin+'/blog/real-article/'),'article');
 assert.equal(articleRoute(origin+'/blog/c'),'article');
 assert.equal(articleRoute(origin+'/blog/faq'),'article');

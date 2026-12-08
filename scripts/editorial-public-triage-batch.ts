@@ -1,5 +1,6 @@
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList } from '../packages/commands/src/remote-site-operations.js';
+import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
@@ -7,7 +8,7 @@ import { createEditorialSourceScanner, type EditorialSourceScan } from '../packa
 const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
-const sites:Awaited<ReturnType<typeof siteRegistryList>>['items']=[];
+const sites:SiteRecord[]=[];
 do{
   const page=await siteRegistryList({status:'active',limit:100,...(pageToken?{pageToken}:{})});
   sites.push(...page.items);pageToken=page.nextPageToken??undefined;
