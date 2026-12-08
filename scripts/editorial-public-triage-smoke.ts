@@ -11,11 +11,11 @@ assert.equal(publicExcerpt('<main>'+sample+' email a@example.com</main>'),null);
 assert.equal(publicExcerpt('<meta name="robots" content="noindex"><article>'+sample+'</article>'),null);
 assert.ok(!publicExcerpt('<article>'+sample+'<script>private</script></article>')?.includes('private'));
 assert.deepEqual(selectPages(urls,urls[3]),[urls[4],urls[5],urls[0],urls[1]]);
-let calls=0,provider=0,mode='ok',time=Date.parse('2026-12-09T00:00:00Z');
+let calls=0,provider=0,mode='ok',changed=false,time=Date.parse('2026-12-09T00:00:00Z');
 const fetcher:typeof fetch=async(input,init)=>{
   calls++;
   const url=String(input);
-  if(url.startsWith(origin)){assert.equal(init?.redirect,'manual');assert.equal((init?.headers as any)?.authorization,undefined);return new Response('<article>'+sample+'</article>',{headers:{'content-type':'text/html'}});}
+  if(url.startsWith(origin)){assert.equal(init?.redirect,'manual');assert.equal((init?.headers as any)?.authorization,undefined);return mode==='fetch-fail'?new Response('',{status:503}):new Response('<article>'+sample+(changed?' Content updated.':'')+'</article>',{headers:{'content-type':'text/html'}});}
   provider++;assert.match(url,/my-portal-agent.netlify.app\/internal\/editorial-triage$/);const body=JSON.parse(String(init?.body));
   assert.equal((init?.headers as any).authorization,'Bearer fixture-jwt');assert.ok(!JSON.stringify(body).includes(origin));assert.ok(body.excerpts.length>=1&&body.excerpts.length<=4);assert.equal(body.nonSensitive,true);
   if(mode==='denied')return new Response('',{status:403});
@@ -41,6 +41,11 @@ const countFresh=provider;const fresh=await scan(origin,urls,second,{limit:4});a
 time+=8*86400000;
 const unchanged=await scan(origin,urls,second,{limit:4});
 assert.equal(unchanged.reused,4);assert.equal(unchanged.scored,0);assert.equal(provider,countFresh);
+changed=true;time+=8*86400000;
+const changedResult=await scan(origin,urls,unchanged,{limit:4});assert.ok(changedResult.scored>0);assert.equal(changedResult.reused,0);
+mode='fetch-fail';time+=8*86400000;
+const unavailable=await scan(origin,urls,changedResult,{limit:4});assert.equal(unavailable.scored,0);assert.ok(unavailable.queue.length>0);
+mode='ok';changed=false;time-=16*86400000;
 const blocked=new Set([canonicalKey(urls[0])]);
 const suppressed=await scan(origin,urls,unchanged,{blockedKeys:blocked,limit:4});assert.equal(suppressed.taskSuppressed,1);assert.ok(!suppressed.queue.some(q=>q.url===urls[0]));
 const partial=await scan(origin,[],suppressed,{blockedKeys:blocked,complete:false});assert.ok(partial.queue.length>0);assert.ok(!partial.queue.some(q=>q.url===urls[0]));
@@ -49,6 +54,7 @@ mode='invalid';const invalid=await scan(origin,urls,second,{limit:4});assert.equ
 mode='denied';assert.equal((await scan(origin,urls,second,{limit:4})).reason,'portal_http_403');const count=provider;assert.equal((await scan(origin,urls,second,{limit:4})).reason,'run_budget_or_provider_stop');assert.equal(provider,count);
 const mixed=selectEligible([origin+'/blog/a',origin+'/blog/b',origin+'/blog/c',origin+'/blog/d',origin+'/root-slug'],null,[],time,4);
 assert.ok(mixed.selected.includes(origin+'/root-slug'));
+const lanes=selectEligible([origin+'/blog/a',origin+'/blog/b',origin+'/blog/c',origin+'/blog/d',origin+'/root-a',origin+'/root-b'],null,[],time,4,{article:origin+'/blog/b',unknown:origin+'/root-a'});assert.equal(lanes.selected[0],origin+'/blog/c');assert.ok(lanes.selected.includes(origin+'/root-b'));
 console.log('Editorial triage: article routing, active-task suppression, rotation, cooldown, unchanged hash reuse, incomplete inventory and provider circuit tested');
 
 let oidcCalls=0;

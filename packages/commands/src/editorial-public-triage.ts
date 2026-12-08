@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number};
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;routeCursors?:{article:string|null;unknown:string|null}};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_QUEUE=24, MAX_VISITS=256, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -55,22 +55,21 @@ export function rotateSites<T extends {id:string}>(sites:T[],day:number):T[]{
   const offset=ordered.length?((day%ordered.length)+ordered.length)%ordered.length:0;
   return [...ordered.slice(offset),...ordered.slice(0,offset)];
 }
-export function selectEligible(urls:string[],cursor:string|null,visits:Visit[],now:number,limit:number){
+export function selectEligible(urls:string[],cursor:string|null,visits:Visit[],now:number,limit:number,cursors?:{article:string|null;unknown:string|null}){
   const unique=[...new Map(urls.map(u=>[canonicalKey(u),u])).values()].sort();
-  const i=cursor?unique.findIndex(s=>s>cursor):0, offset=i<0?0:i;
-  const rotated=[...unique.slice(offset),...unique.slice(0,offset)];
   const recent=new Map(visits.map(v=>[v.key,v]));
-  // Freshly scored pages wait seven days; inaccessible pages retry after two.
-  const due=rotated.filter(u=>{const v=recent.get(canonicalKey(u));return !v||now-Date.parse(v.at)>=(v.fullSha?7:2)*86400000;});
-  // At least one unfamiliar route per batch when available; do not starve
-  // sites whose articles use root-level slugs or nonstandard paths.
-  const explicit=due.filter(u=>articleRoute(u)==='article'),unknown=due.filter(u=>articleRoute(u)==='unknown');
+  const due=(u:string)=>{const v=recent.get(canonicalKey(u));return !v||now-Date.parse(v.at)>=(v.fullSha&&!v.unavailable?7:2)*86400000;};
+  const rotate=(kind:'article'|'unknown')=>{
+    const lane=unique.filter(u=>articleRoute(u)===kind);
+    const c=cursors?cursors[kind]:cursor;
+    const i=c?lane.findIndex(u=>u>c):0,offset=i<0?0:i;
+    return [...lane.slice(offset),...lane.slice(0,offset)].filter(due);
+  };
+  const explicit=rotate('article'),unknown=rotate('unknown');
   const nUnknown=unknown.length?Math.max(1,Math.floor(limit/4)):0;
   const chosen=[...explicit.slice(0,limit-nUnknown),...unknown.slice(0,nUnknown)];
-  for(const u of due){if(chosen.length>=limit)break;if(!chosen.includes(u))chosen.push(u);}
-  // A cursor alone is not proof of coverage; bounded visit memory handles
-  // small-site wraps and recent checks while the cursor rotates large sites.
-  return {selected:chosen,deferred:rotated.length-due.length};
+  for(const u of [...explicit,...unknown]){if(chosen.length>=limit)break;if(!chosen.includes(u))chosen.push(u);}
+  return {selected:chosen,deferred:unique.length-explicit.length-unknown.length};
 }
 export function selectPages(urls:string[],cursor:string|null) {
   const sorted=[...new Set(urls)].sort();
@@ -119,11 +118,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&at-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&at-Date.parse(v.at)<45*86400000).slice(0,MAX_VISITS);
     const limit=Math.max(1,Math.min(20,options.limit??scanLimit(eligible.length)));
-    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,queue,visits};
+    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
     if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return {...base,reason:'run_budget_or_provider_stop'};
-    const selection=selectEligible(eligible,base.cursor,visits,at,limit);
+    const selection=selectEligible(eligible,base.cursor,visits,at,limit,base.routeCursors);
     const selected=selection.selected;
     base.deferred=selection.deferred;
     if(!selected.length)return {...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'};
@@ -134,6 +133,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
     };
     let reason:string|undefined, cursor=base.cursor;
+    const routeCursors={...base.routeCursors!};
     for(let offset=0;offset<selected.length;offset+=MAX_PAGES){
       if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES){reason='run_budget_or_provider_stop';break;}
       const batch=selected.slice(offset,offset+MAX_PAGES),samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[];
@@ -150,10 +150,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       base.attempted+=batch.length;
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
-        if(!s){remember(u);qmap.delete(canonicalKey(u));continue;}
+        if(!s){remember(u,old?{...old,unavailable:true}:{unavailable:true});continue;}
         if(old?.fullSha===s.fullSha&&old.scoredAt&&at-Date.parse(old.scoredAt)<30*86400000&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
         }
+        if(old?.fullSha&&old.fullSha!==s.fullSha)qmap.delete(canonicalKey(u));
         samples.push(s);
       }
       if(samples.length){
@@ -173,10 +174,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         }catch{halted=true;reason='portal_or_oidc_unavailable';break;}
       }
       cursor=batch.at(-1)??cursor;
+      for(const u of batch){const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;}
     }
     const sorted=[...qmap.values()].sort((a,b)=>Math.max(b.valueRisk,b.claimRisk)-Math.max(a.valueRisk,a.claimRisk)||a.url.localeCompare(b.url)).slice(0,MAX_QUEUE);
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at)).slice(0,MAX_VISITS);
     const done=base.scored+(base.reused??0);
-    return {...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})};
+    return {...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})};
   }
 }
