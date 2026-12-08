@@ -288,6 +288,8 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
     ...(bingObservation ? { bing: bingObservation } : {}),
     ...(editorialSourceScan ? { editorialSourceScan } : {}),
     ...(previous?.editorialTriage ? { editorialTriage: previous.editorialTriage } : {}),
+    ...(previous?.editorialReviewFeedback ? { editorialReviewFeedback: previous.editorialReviewFeedback } : {}),
+    measurementUnavailable: false,
     siteId: site.id,
     repository: site.repository,
     productionUrl: site.productionUrl,
@@ -332,9 +334,11 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   if (serializedBytes > 500_000) throw new Error(`SEO planning digest exceeds storage budget after pruning: ${serializedBytes} bytes`);
   (digest.policy as any).serializedBytes = serializedBytes;
 
-  await firestore(`/seoPlanningDigests/${site.id}`, {
+  const {editorialTriage: _triage, editorialReviewFeedback: _feedback, ...analyticsPatch}=digest as any;
+  const mask=Object.keys(analyticsPatch).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
+  await firestore(`/seoPlanningDigests/${site.id}?${mask}`, {
     method: 'PATCH',
-    body: JSON.stringify({ fields: encodeFields(digest) })
+    body: JSON.stringify({ fields: encodeFields(analyticsPatch) })
   });
   return { siteId: site.id, generatedAt: digest.generatedAt, inventoryCount: digest.inventoryCount, selectedCount: digest.selectedCount, editorialSourceScan: editorialSourceScan ? {status:editorialSourceScan.status, reason:editorialSourceScan.reason ?? null, sampledFiles:editorialSourceScan.sampledFiles, readFiles:editorialSourceScan.readFiles, flaggedFiles:editorialSourceScan.flagged.length} : null };
 }

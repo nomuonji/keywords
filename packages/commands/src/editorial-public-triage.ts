@@ -3,7 +3,46 @@ import { createHash } from 'node:crypto';
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;routeCursors?:{article:string|null;unknown:string|null}};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;feedbackSuppressed?:number;routeCursors?:{article:string|null;unknown:string|null}};
+
+export type EditorialFeedback={key:string;fullSha:string;excerptSha:string;outcome:'no_material_defect'|'deferred'|'task_created';reviewedAt:string;sourceSha?:string;sourcePath?:string;reason:string;taskId?:string};
+export const MAX_EDITORIAL_FEEDBACK=64;
+const DAY=86400000;
+export function currentFeedback(records:EditorialFeedback[],now:number):EditorialFeedback[]{
+  return records.filter(r=>Number.isFinite(Date.parse(r.reviewedAt))&&Date.parse(r.reviewedAt)<=now&&now-Date.parse(r.reviewedAt)<30*DAY)
+    .sort((a,b)=>b.reviewedAt.localeCompare(a.reviewedAt)).slice(0,MAX_EDITORIAL_FEEDBACK);
+}
+export function feedbackSuppresses(r:EditorialFeedback|undefined,fullSha:string|undefined,now:number){
+  if(!r||!fullSha||r.fullSha!==fullSha||r.outcome==='task_created')return false;
+  const age=now-Date.parse(r.reviewedAt);
+  return age>=0&&age<(r.outcome==='no_material_defect'?21:3)*DAY;
+}
+export function visibleEditorialQueue(triage:EditorialTriage,records:EditorialFeedback[],now:number){
+  const feedback=new Map(currentFeedback(records,now).map(r=>[r.key,r]));
+  const visits=new Map((triage.visits??[]).map(v=>[v.key,v]));
+  return triage.queue.filter(q=>{
+    const key=canonicalKey(q.url),v=visits.get(key),r=feedback.get(key);
+    return !v||v.excerptSha!==q.excerptSha||!feedbackSuppresses(r,v.fullSha,now);
+  });
+}
+export function buildFeedback(triage:EditorialTriage,records:EditorialFeedback[],args:{url:string;excerptSha:string;fullSha:string;outcome:EditorialFeedback['outcome'];sourceSha?:string;sourcePath?:string;reason:string;taskId?:string},now:number){
+  const key=canonicalKey(args.url),q=triage.queue.find(q=>canonicalKey(q.url)===key&&q.excerptSha===args.excerptSha);
+  const v=triage.visits?.find(v=>v.key===key);
+  if(!q||!v||v.fullSha!==args.fullSha||v.excerptSha!==q.excerptSha||v.at!==q.observedAt||v.unavailable)throw Error('Editorial candidate observation is stale or not versioned; refresh the digest');
+  const record:EditorialFeedback={key,fullSha:args.fullSha,excerptSha:args.excerptSha,outcome:args.outcome,reviewedAt:new Date(now).toISOString(),reason:args.reason,...(args.sourceSha?{sourceSha:args.sourceSha}:{}),...(args.sourcePath?{sourcePath:args.sourcePath}:{}),...(args.taskId?{taskId:args.taskId}:{})};
+  return [record,...currentFeedback(records,now).filter(r=>r.key!==key)].slice(0,MAX_EDITORIAL_FEEDBACK);
+}
+export function adaptiveScanLimit(n:number,backlog:number,feedback:EditorialFeedback[],ready:number){
+  const base=scanLimit(n);
+  if(backlog>=24)return 4;
+  if(backlog>=16)return Math.max(4,Math.floor(base/2/4)*4);
+  const resolved=feedback.filter(r=>r.outcome!=='deferred'),confirmed=resolved.filter(r=>r.outcome==='task_created').length;
+  // A small directional signal, not a calibrated precision estimate. Keep a
+  // floor for every site and avoid feeding sites already waiting for repair.
+  if(backlog<8&&ready===0&&resolved.length>=5&&confirmed>=3&&confirmed/resolved.length>=.6)return Math.min(20,base+4);
+  return base;
+}
+
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_QUEUE=24, MAX_VISITS=256, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -109,16 +148,18 @@ async function readBounded(res:Response) {
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
   let requests=0,bytes=0,halted=false;
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;feedback?:EditorialFeedback[];ready?:number}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
     const eligible=inventory.filter(u=>articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u)));
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u))&&(options.complete===false||valid.has(canonicalKey(u)));
-    const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&at-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
+    const records=currentFeedback(options.feedback??[],at), feedback=new Map(records.map(r=>[r.key,r]));
+    const rawQueue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&at-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
+    const queue=previous?visibleEditorialQueue({...previous,queue:rawQueue},records,at):rawQueue;
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&at-Date.parse(v.at)<45*86400000).slice(0,MAX_VISITS);
-    const limit=Math.max(1,Math.min(20,options.limit??scanLimit(eligible.length)));
-    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
+    const limit=Math.max(1,Math.min(20,options.limit??adaptiveScanLimit(eligible.length,queue.length,records,options.ready??0)));
+    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,feedbackSuppressed:rawQueue.length-queue.length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
     if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return {...base,reason:'run_budget_or_provider_stop'};
@@ -151,6 +192,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
         if(!s){remember(u,old?{...old,unavailable:true}:{unavailable:true});continue;}
+        if(feedbackSuppresses(feedback.get(canonicalKey(u)),s.fullSha,at)){
+          remember(u,{fullSha:s.fullSha,excerptSha:s.excerptSha,...(old?.scoredAt?{scoredAt:old.scoredAt,valueRisk:old.valueRisk,claimRisk:old.claimRisk}:{})});
+          qmap.delete(canonicalKey(u));base.feedbackSuppressed!++;continue;
+        }
         if(old?.fullSha===s.fullSha&&old.scoredAt&&at-Date.parse(old.scoredAt)<30*86400000&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
         }

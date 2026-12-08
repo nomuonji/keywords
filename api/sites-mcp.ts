@@ -35,7 +35,7 @@ import {
   siteDirectionGet, siteDirectionGetShape, siteDirectionCreate, siteDirectionCreateShape, siteDirectionList, siteDirectionListShape, siteDirectionUpdate, siteDirectionUpdateShape
 } from '../packages/commands/src/remote-site-operations.js';
 import {
-  seoPlanningDigestGet, seoPlanningDigestGetShape, seoPlanningDigestList, seoPlanningDigestListShape
+  seoPlanningDigestGet, seoPlanningDigestGetShape, seoPlanningDigestList, seoPlanningDigestListShape, seoEditorialCandidateReview, seoEditorialCandidateReviewShape
 } from '../packages/commands/src/seo-planning-digest.js';
 import {
   siteIndexationInspect, siteIndexationInspectShape,
@@ -228,6 +228,7 @@ function server() {
   })));
   mcp.registerTool('seo_planning_digest_get', { description: 'Read the latest compact 7d/28d/90d article-planning digest for one managed site. Analytics acquisition is externalized and this read never calls Google.', inputSchema: seoPlanningDigestGetShape, annotations: { readOnlyHint: true } }, async input => structured(await seoPlanningDigestGet(input)));
   mcp.registerTool('seo_planning_digest_list', { description: 'List freshness and coverage summaries for compact site planning digests without returning all article rows.', inputSchema: seoPlanningDigestListShape, annotations: { readOnlyHint: true } }, async input => structured(await seoPlanningDigestList(input)));
+  mcp.registerTool('seo_editorial_candidate_review', { description: 'Manager records evidence-backed review disposition of an exact current rendered candidate (full/excerpt hash and reviewed Git source), or a concrete temporary blocker. No publish approval. task_created requires a matching existing SEO Task. Version-specific bounded feedback; never suppress changed content indefinitely.', inputSchema: seoEditorialCandidateReviewShape, annotations: { readOnlyHint: false, destructiveHint: false } }, async input => structured(await seoEditorialCandidateReview(input)));
   mcp.registerTool('seo_task_get', { description: 'Read one persisted SEO task with implementation evidence, execution claim lease, separate deployment-verification state, and execution history. GitHub Issue links are optional historical references.', inputSchema: seoTaskGetShape, annotations: { readOnlyHint: true } }, async input => structured(await seoTaskGet(input)));
   mcp.registerTool('seo_task_create', { description: 'Create a deduplicated, evidence-backed ready SEO task directly in Sites Operator; optional evaluation provenance records the exact evaluator/version/source IDs used for the decision. No GitHub Issue is required.', inputSchema: seoTaskCreateShape, annotations: { readOnlyHint: false, destructiveHint: false } }, async input => structured(await seoTaskCreate(input)));
   mcp.registerTool('seo_task_list', { description: 'List SEO tasks by site/article/type/status and deploymentVerificationStatus, including executionClaim metadata for in-progress recovery.', inputSchema: seoTaskListShape, annotations: { readOnlyHint: true } }, async input => structured(await seoTaskList(input)));
