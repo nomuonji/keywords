@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import { createMonidSocialClient, explicitlyZeroPrice, isSocialReadEndpoint, nextReservation } from '../packages/research/src/monid-social.js';
+const zero = { type: 'PER_CALL', amount: 0, currency: 'USD' };
+assert.equal(explicitlyZeroPrice(zero), true);
+for (const bad of [null, {}, {...zero, amount: .001}, {...zero, amount: '0'}, {...zero, flatFee: .001}, {...zero, currency: 'EUR'}]) assert.equal(explicitlyZeroPrice(bad), false);
+assert.equal(isSocialReadEndpoint('reddit', '/search'), true);
+assert.equal(isSocialReadEndpoint('reddit', '/posts/delete'), false);
+assert.equal(isSocialReadEndpoint('x', '/search'), false);
+const now = Date.parse('2026-12-08T12:00:00Z');
+assert.throws(() => nextReservation(Array(45).fill(now - 1000), now), /quota/);
+assert.throws(() => nextReservation(Array(180).fill(now - 7200000), now), /quota/);
+assert.deepEqual(nextReservation([now - 86400000], now), [now]);
+let calls: string[] = [];
+let reservations = 0;
+let price = zero;
+const client = createMonidSocialClient({ key: 'mock', reserve: async () => { reservations++; }, fetcher: (async (url: string) => {
+  calls.push(url);
+  return Response.json(url.endsWith('/inspect') ? { provider: 'reddit', endpoint: '/search', price } : { status: 'COMPLETED', providerResponse: { httpStatus: 200 }, output: [{ title: 'fixture' }], billing: { actualCost: { value: 0 } } });
+}) as typeof fetch });
+price = {...zero, amount: .001};
+await assert.rejects(client.run('reddit', '/search', { q: 'test' }), /zero USD/);
+assert.equal(reservations, 0);
+assert.equal(calls.some(c => c.endsWith('/run')), false);
+price = zero; calls = [];
+assert.equal((await client.run('reddit', '/search', { q: 'test' })).observed, true);
+assert.equal(reservations, 1);
+assert.deepEqual(calls.map(c => c.split('/').at(-1)), ['inspect', 'run']);
+console.log('monid social safety smoke passed');
