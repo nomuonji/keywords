@@ -24,6 +24,8 @@ on:
       - '.github/workflows/site-measurement.yml'
       - 'packages/commands/src/bing-webmaster.ts'
       - 'packages/commands/src/bing-dns-proof.ts'
+      - 'packages/commands/src/editorial-source-scan.ts'
+      - 'packages/commands/src/seo-planning-digest-refresh.ts'
       - 'scripts/site-measurement-batch.ts'
   schedule:
     # Once per day, deliberately off the top of the hour: 17:23 UTC = 02:23 JST.
@@ -83,4 +85,6 @@ jobs:
         env:
           # Optional existing token; create-only Bing proof within Antonbase DNS.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          # Existing repo credential, used only for read-only Git source discovery.
+          SEO_DELIVERY_GITHUB_TOKEN: ${{ secrets.SEO_DELIVERY_GITHUB_TOKEN }}
         run: npx tsx scripts/site-measurement-batch.ts
