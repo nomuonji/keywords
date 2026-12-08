@@ -7,6 +7,7 @@ import { siteCommands } from '../packages/commands/src/site.js';
 import { blogCommands } from '../packages/commands/src/blog.js';
 import { metricsCommands } from '../packages/commands/src/metrics.js';
 import { captureProjectGa4Metrics } from '../packages/commands/src/ga4-metrics.js';
+import { createBingWebmasterCollector } from '../packages/commands/src/bing-webmaster.js';
 import { refreshSeoPlanningDigest } from '../packages/commands/src/seo-planning-digest-refresh.js';
 import { recoveryContext, recoveryDate, dateOffset } from '../packages/commands/src/recovery-context.js';
 import { siteRegistryResolve } from '../packages/commands/src/remote-site-operations.js';
@@ -36,6 +37,7 @@ import { siteIndexationInventorySave, siteIndexationInventorySyncGet, siteIndexa
 const manualJobs = process.env.SITE_JOBS_JSON ? JSON.parse(process.env.SITE_JOBS_JSON) as Array<MeasurementJob & { name?: string; domain?: string; gscProperty?: string }> : null;
 const ctx = { actor: 'system' as const, actorId: process.env.KEYWORDS_AGENT_ID ?? 'site-measurement-batch' };
 const { sqlite } = getDatabase();
+const collectBing = createBingWebmasterCollector();
 
 function capturedGscRowCounts(projectId: string, siteUrl: string, periods: Array<{ startDate: string; endDate: string }>) {
   const periodFilter = periods.map(() => '(start_date=? AND end_date=?)').join(' OR ');
@@ -294,7 +296,8 @@ async function main() {
         ga4 = { status: 'failed', reason: 'ga4_collection_failed' };
       }
       const capturedRows = capturedGscRowCounts(job.projectId, String(siteUrl ?? ''), periods);
-      const digest = await refreshSeoPlanningDigest(job.projectId, endDate);
+      const bing = await collectBing(job.productionUrl, Object.fromEntries(periods.map(p => [p.key, { start: p.startDate, end: p.endDate }])));
+      const digest = await refreshSeoPlanningDigest(job.projectId, endDate, bing);
       let indexationInventory: any = { status: 'skipped', reason: 'sitemap_unavailable' };
       if (sync) {
         try {
@@ -312,7 +315,7 @@ async function main() {
         siteId: job.siteId ?? null, projectId: label, ok: indexationOk,
         operationId: started.operation.id, projectReused: ensured.reused,
         sitemapUrls: sync?.discovered ?? null, sitemapError,
-        ga4: (ga4 as any)?.status, digest, localRows: capturedRows, indexationInventory
+        ga4: (ga4 as any)?.status, bing: bing.status, digest, localRows: capturedRows, indexationInventory
       });
     } catch (error) {
       summary.push({ siteId: job.siteId ?? null, projectId: label, ok: false, error: error instanceof Error ? error.message : String(error) });
