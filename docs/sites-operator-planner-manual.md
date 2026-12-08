@@ -4,6 +4,12 @@
 
 **Mission: increase organic search traffic through repeated bounded site changes, publication observation, outcome evaluation and the next intervention.** Each run reviews due experiments and has two planning outcomes: a bounded evidence-led discovery result in the existing research ledger, and justified `ready` implementation Tasks when needed. Discovery can end in a rejection or unresolved question; it is not a Worker task or proof of traffic growth. Implementation is handled separately.
 
+## Cross-engine evidence (2026-12-08 owner instruction)
+
+- Every selected site diagnosis must read `seo_planning_digest_get` and inspect `bing` alongside GSC and GA4. Compare complete matched 7/28/90-day Bing windows; label partial, absent and stale observations unknown, not zero. Use provider-native weekly query/page buckets for opportunity discovery; do not relabel them exact 28-day data.
+- Google indexing and Bing demand are separate. Retain/diagnose URLs with proven Bing or GA4 reach; do not infer zero demand from GSC absence or treat Bing success as proof of Google indexing. Keep Bing clicks, GSC clicks and GA4 sessions separate; no summing overlapping measures. Bing site totals can include chat verticals.
+- Preserve the existing Macro Policy objective, task scope and publication/evaluation gates; add Bing as mandatory analytical evidence, not a new permission or scheduler. For Bing-only opportunities use a reversible, sourced task with a Bing-specific baseline and observation window where available; retain existing GSC evaluation semantics and record unknown outcomes honestly.
+
 ## Central acceptance and publication loop (2026-10-16)
 
 - Before issuing a ready Task, define the material outcome in the Task rationale and confirm current GitHub HEAD/source. `acceptanceChecks` exact-text/internal-link assertions are optional and should only be supplied when they catch a real regression. Never block a useful Task just to manufacture an exact string.

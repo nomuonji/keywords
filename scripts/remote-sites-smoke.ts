@@ -26,7 +26,7 @@ docs.set(`${root}seoPlanningDigests/site-r`, {
   fields: {
     siteId: field('site-r'), repository: field('nomuonji/site-r'), productionUrl: field('https://example.com/'),
     generatedAt: field('2026-09-18T00:00:00.000Z'), measurementEnd: field('2026-09-15'), inventoryCount: field(7),
-    selectedCount: field(5), notObservedInComplete90dGscCount: field(2), statuses: field({ gsc90: 'complete' })
+    selectedCount: field(5), notObservedInComplete90dGscCount: field(2), statuses: field({ gsc90: 'complete' }), bing: field({status:'succeeded', capturedAt:'2026-09-18T00:00:00Z', rank:{data:{lastDate:'2026-09-15',windows:{current28:{status:'complete',start:'2026-08-19',end:'2026-09-15',observedDays:28,expectedDays:28,metrics:{clicks:42,impressions:300,ctr:.14}}}}},queries:{data:{rows:[{query:'private-query-sentinel'}]}}})
   },
   updateTime: 'seed-2',
 });
@@ -98,6 +98,9 @@ try {
   assert.equal(site.name, 'Site R');
   assert.equal((site.planningDigest as { inventoryCount: number }).inventoryCount, 7);
   assert.equal((site.planningDigest as { selectedCount: number }).selectedCount, 5);
+  assert.equal((site.planningDigest as any).bing.windows.current28.metrics.clicks, 42);
+  assert.doesNotMatch(JSON.stringify(site.planningDigest), /private-query-sentinel/);
+  assert.equal((site.planningDigest as any).bing.windows.current28.observedDays, 28);
   assert.deepEqual(
     Object.fromEntries(['status', 'indexableCount', 'inspectedCount', 'indexedObservedCount', 'notIndexedObservedCount']
       .map(key => [key, (site.indexation as Record<string, unknown>)[key]])),
