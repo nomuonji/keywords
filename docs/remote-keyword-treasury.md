@@ -40,6 +40,16 @@ The 1.4 remote contract keeps all previous tools and adds resumable research, qu
 
 Tool results include both legacy text JSON and MCP `structuredContent`, so older clients remain compatible while newer clients can consume objects directly.
 
+## Monid social research (free-price only)
+
+Configure `MONID_API_KEY` as a sensitive Vercel production environment variable. No additional scheduler or credential copy is needed. The existing MCP authentication applies.
+
+- `monid_social_catalog`: choose Reddit, TikTok or YouTube; discover with a query or inspect an exact endpoint. Metadata only, no provider execution.
+- `monid_social_research`: use the exact inspected endpoint and its input schema. One request, only if a fresh inspect explicitly quotes zero USD and no flat fee. Unknown or nonzero prices fail closed. No automatic paid fallback. Promotions whose catalog still quotes a nonzero price remain blocked.
+- The shared Firestore `monidUsage/social` document reserves attempted calls atomically before executing, allowing at most 45 per rolling hour and 180 per UTC day. This is intentionally below the advertised free social limits. No social content is cached or persisted by the adapter. An upstream quota or transport error stops the request without automatic retry.
+- Use as a supplemental observation to `market_intelligence_research` when direct content, comments or engagement are needed. Do not treat a catalog match, pending run, empty result, or provider error as market evidence. Keep existing evidence gates and providers unchanged. Verify source links and platform terms before saving or reusing content.
+- The live provider price contract and free-promotion behavior must be checked in production; a fresh zero-price quote is not an atomic price lock. Keep workspace spending controls at zero and automatic top-up off. No charged run is authorized.
+
 ## Firestore collections
 
 Firestore creates documents lazily; there is no destructive SQL-style migration. Existing documents remain valid.
