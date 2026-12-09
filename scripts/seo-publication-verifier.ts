@@ -46,10 +46,12 @@ const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
 const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
 const pagesApi = (path: string) => `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccountId}/pages${path}`;
 
-async function cloudflare<T>(path: string): Promise<T> {
+type PagesResultInfo = { page: number; per_page: number; count: number; total_count: number; total_pages: number };
+
+async function cloudflareResponse<T>(path: string): Promise<{ result: T; result_info?: PagesResultInfo }> {
   const response = await fetch(pagesApi(path), {
     headers: { authorization: `Bearer ${cloudflareApiToken}`, accept: 'application/json' },
-    signal: AbortSignal.timeout(12_000)
+    redirect: 'error', signal: AbortSignal.timeout(12_000)
   });
   if (!response.ok) {
     // Include only Cloudflare numeric error codes in Actions logs, never
@@ -58,21 +60,51 @@ async function cloudflare<T>(path: string): Promise<T> {
     const codes = (failure?.errors ?? []).map(error => error.code).filter(code => typeof code === 'number');
     throw Error(`Cloudflare Pages HTTP ${response.status}${codes.length ? ` codes=${codes.join(',')}` : ''}`);
   }
-  const data = await response.json() as { success: boolean; errors?: unknown; result?: T };
+  const data = await response.json() as { success: boolean; result: T; result_info?: PagesResultInfo };
   if (!data.success || data.result === undefined) throw Error('Cloudflare Pages reported an unsuccessful response');
-  return data.result;
+  return data;
 }
 
-let pagesProjects: Promise<PagesProject[]> | null = null;
-async function listPagesProjects(): Promise<PagesProject[]> {
-  if (!pagesProjects) {
-    pagesProjects = (async () => {
-      // Reuse the proven unpaged endpoint used by Sites Operator's
-      // cloudflare_pages_site_status. This Pages endpoint rejects our custom
-      // page/per_page options with API code 8000024.
-      return cloudflare<PagesProject[]>('/projects');
-    })();
+async function cloudflare<T>(path: string): Promise<T> {
+  return (await cloudflareResponse<T>(path)).result;
+}
+
+async function readPagesProjects(): Promise<PagesProject[]> {
+  const perPage = 10;
+  const maxPages = 10;
+  const projects = new Map<string, PagesProject>();
+  let total: number | undefined;
+  let pages = 1;
+  for (let page = 1; page <= pages; page++) {
+    const { result, result_info: info } = await cloudflareResponse<PagesProject[]>(`/projects?page=${page}&per_page=${perPage}`);
+    if (!Array.isArray(result) || !info || info.page !== page || info.per_page !== perPage
+        || !Number.isSafeInteger(info.total_count) || info.total_count < 0
+        || (total !== undefined && info.total_count !== total)
+        || (info.total_count === 0 ? ![0, 1].includes(info.total_pages) : info.total_pages !== Math.ceil(info.total_count / perPage))) {
+      throw Error('Cloudflare Pages project pagination is inconsistent');
+    }
+    if (info.total_pages > maxPages) throw Error('Cloudflare Pages project pagination exceeds the verification limit');
+    total = info.total_count;
+    pages = info.total_pages;
+    if (info.count !== result.length || result.length !== Math.min(perPage, total - (page - 1) * perPage)) {
+      throw Error('Cloudflare Pages project pagination is incomplete');
+    }
+    for (const project of result) {
+      if (!project || !/^[a-z0-9][a-z0-9-]*$/.test(project.name) || projects.has(project.name)) {
+        throw Error('Cloudflare Pages project listing has an invalid or duplicate project');
+      }
+      projects.set(project.name, project);
+    }
   }
+  return [...projects.values()];
+}
+
+let pagesProjects: Promise<PagesProject[]> | undefined;
+function listPagesProjects(): Promise<PagesProject[]> {
+  pagesProjects ??= readPagesProjects().catch(error => {
+    pagesProjects = undefined;
+    throw error;
+  });
   return pagesProjects;
 }
 
@@ -110,12 +142,15 @@ export async function productionDeployment(
         // Read the live project again on every poll: the cached project list can
         // predate the deployment that the immediate verification is waiting for.
         const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
-        if (boundGitHubPagesProject([current], repository, hostname)) {
-          return exactGitHubPagesProduction(current, task.resultCommitSha);
-        }
+        return current.name === candidate.name && boundGitHubPagesProject([current], repository, hostname)
+          ? exactGitHubPagesProduction(current, task.resultCommitSha) : null;
       }
     }
   } catch (error) {
+    if (site.deploymentProvider === 'other') {
+      console.warn(`${task.id}: Cloudflare evidence unavailable: ${String(error)}; keeping pending.`);
+      return null;
+    }
     console.warn(`${task.id}: Cloudflare evidence unavailable: ${String(error)}; trying GitHub deployments.`);
   }
   return successfulDeployment(task);
@@ -128,25 +163,57 @@ function canonical(html: string): string | null {
   return tag?.match(/\bhref=["']([^"']+)["']/i)?.[1] ?? null;
 }
 
-async function publicEvidence(task: SeoTaskRecord, productionUrl: string): Promise<string> {
+function withoutTrailingSlash(path: string): string {
+  return path.length > 1 && path.endsWith('/') && !path.endsWith('//') ? path.slice(0, -1) : path;
+}
+
+function exactQuery(url: URL): string {
+  return url.search || (url.href.endsWith('?') ? '?' : '');
+}
+
+async function fetchPublicTarget(target: URL): Promise<{ response: Response; finalUrl: URL }> {
+  const visited = new Set<string>();
+  const signal = AbortSignal.timeout(10_000);
+  const maxRedirects = 3;
+  let current = target;
+  for (let redirects = 0; ; redirects++) {
+    if (visited.has(current.href)) throw Error('public_redirect_loop');
+    visited.add(current.href);
+    const response = await fetch(current, { redirect: 'manual', signal });
+    if (![301, 302, 303, 307, 308].includes(response.status)) {
+      if (response.redirected || response.url !== current.href) throw Error('public_response_url_mismatch');
+      return { response, finalUrl: current };
+    }
+    const location = response.headers.get('location');
+    if (redirects === maxRedirects || !location) throw Error('public_redirect_limit_or_missing_location');
+    const next = new URL(location, current);
+    if (next.origin !== target.origin || next.username || next.password || next.href.includes('#')) {
+      throw Error('public_redirect_outside_site');
+    }
+    if (withoutTrailingSlash(next.pathname) !== withoutTrailingSlash(target.pathname) || exactQuery(next) !== exactQuery(target)) {
+      throw Error('public_redirect_target_mismatch');
+    }
+    current = next;
+  }
+}
+
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
   for (const raw of task.targetUrls) {
     const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.origin !== origin) throw Error('target_outside_registered_site');
+    if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password || url.href.includes('#')) {
+      throw Error('target_outside_registered_site');
+    }
     const accepted = checks.filter(check => check.url === raw);
     // Legacy tasks may have no Manager text assertions. Verify actual live HTML
     // and canonical anyway; optional text/link assertions run when provided.
-    const response = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(10_000) });
+    const { response, finalUrl } = await fetchPublicTarget(url);
     if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw Error(`public_http_${response.status}`);
-    const finalUrl = new URL(response.url);
-    if (finalUrl.origin !== origin) throw Error('public_redirect_outside_site');
     const html = (await response.text()).slice(0, 2_000_000);
     if (html.length < 300 || !/<(?:main|article|body)\b/i.test(html)) throw Error('public_body_missing');
     const actual = canonical(html);
-    // A slashless URL may legitimately redirect to its trailing-slash canonical.
-    // Validate the actual served route, not the pre-redirect request URL.
     if (!actual || new URL(actual, finalUrl).href !== finalUrl.href) throw Error('public_canonical_mismatch');
     for (const check of accepted) {
       if (!html.includes(check.containsText)) throw Error('public_acceptance_text_missing');

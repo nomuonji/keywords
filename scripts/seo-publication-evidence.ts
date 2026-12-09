@@ -41,8 +41,9 @@ export function completedProductionPagesDeployment(deploy: PagesDeployment): str
 export function boundGitHubPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
   const candidates = projects.filter(project =>
     project.domains?.some(domain => domain.toLowerCase() === hostname.toLowerCase()));
-  if (candidates.length !== 1) return null;
+  if (candidates.length > 1) throw Error('Cloudflare Pages production hostname is ambiguous');
   const [project] = candidates;
+  if (!project) return null;
   const [owner, name] = repository.toLowerCase().split('/');
   return project.source?.type === 'github'
     && project.source.config?.owner?.toLowerCase() === owner
