@@ -57,7 +57,7 @@ delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
 process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
 process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
 process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
-const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt } = await import('./seo-publication-verifier.js');
+const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt, comparePublicationCommits } = await import('./seo-publication-verifier.js');
 
 const finishedAt = '2026-01-03T00:00:00Z';
 const canonical = {
@@ -280,3 +280,37 @@ assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceip
 assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,{...receiptSite,status:'inactive'},'fixture-site','fixture-site',ancestry),false);
 assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,receiptSite,'fixture-site','fixture-site',async()=>{throw Error('compare unavailable')}),false);
 console.log('Selected receipts accept same SHA or proven descendant and reject unrelated SHA or changed task identity.');
+
+// Cross-repository Contents comparisons must use the existing repository
+// credential, not the central repo's deployment token. No retry with an
+// alternative credential after an access error; no secret on public requests.
+try {
+  let calls = 0;
+  let payload = {status:'ahead',ahead_by:34,behind_by:0};
+  let status = 200;
+  globalThis.fetch = async (input, init) => {
+    calls++;
+    assert.equal(String(input), `https://api.github.com/repos/example/private-repo/compare/${baseSha}...${childSha}`);
+    assert.equal(init?.method, 'GET');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-repository-token');
+    return Response.json(payload,{status});
+  };
+  const compare = () => comparePublicationCommits('example/private-repo',baseSha,childSha,'fixture-repository-token');
+  assert.deepEqual(await compare(), {status:'ahead'});
+  for (const bad of [
+    {status:'diverged',ahead_by:34,behind_by:1},
+    {status:'ahead',ahead_by:34,behind_by:1},
+    {status:'ahead',ahead_by:0,behind_by:0}
+  ]) {payload=bad;assert.deepEqual(await compare(),{status:'unproven'});}
+  status=404;
+  const before=calls;
+  await assert.rejects(compare(), /GitHub commit comparison HTTP 404/);
+  assert.equal(calls,before+1,'no retry with another credential');
+  for(const repository of ['example/..','example/private-repo?x=1','https://elsewhere.example/repo']){
+    await assert.rejects(comparePublicationCommits(repository,baseSha,childSha,'fixture-repository-token'),/Invalid publication comparison identity/);
+  }
+  await assert.rejects(comparePublicationCommits('example/private-repo','bad',childSha,'fixture-repository-token'),/Invalid publication comparison identity/);
+  assert.equal(calls,before+1);
+} finally { globalThis.fetch=existingFetch; }
+console.log('Private-repository ancestry proof uses the existing scoped Contents credential and fails closed.');

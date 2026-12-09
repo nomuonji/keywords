@@ -16,9 +16,36 @@ const api = (repo: string, path: string) => `https://api.github.com/repos/${repo
 const headers = { accept: 'application/vnd.github+json', authorization: `Bearer ${proofToken}`, 'x-github-api-version': '2022-11-28' };
 
 async function gh<T>(url: string): Promise<T> {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+  const response = await fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(10_000) });
   if (!response.ok) throw Error(`GitHub deployment evidence HTTP ${response.status}`);
   return response.json() as Promise<T>;
+}
+
+// GITHUB_TOKEN is scoped to the central repository, not managed private
+// repositories. The existing delivery credential already performs the same
+// GitHub Contents comparison for those repositories in the controller.
+// Use it only for this fixed read endpoint, never as a retry after a denial.
+export async function comparePublicationCommits(
+  repository: string, base: string, head: string,
+  repositoryToken: string = token || proofToken
+): Promise<{ status: string }> {
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)
+      || repository.split('/').some(part => part === '.' || part === '..')
+      || !/^[a-f0-9]{40}$/.test(base) || !/^[a-f0-9]{40}$/.test(head)) {
+    throw Error('Invalid publication comparison identity');
+  }
+  if (!repositoryToken) throw Error('Publication comparison credential is unavailable');
+  const response = await fetch(api(repository, `/compare/${base}...${head}`), {
+    method: 'GET', redirect: 'error', signal: AbortSignal.timeout(10_000),
+    headers: { ...headers, authorization: `Bearer ${repositoryToken}` }
+  });
+  if (!response.ok) throw Error(`GitHub commit comparison HTTP ${response.status}`);
+  const result = await response.json() as { status?: string; ahead_by?: number; behind_by?: number };
+  // An ancestry proof requires both relation and the expected numeric shape.
+  if (result.status === 'ahead' && Number.isSafeInteger(result.ahead_by)
+      && result.ahead_by! > 0 && result.behind_by === 0) return { status: 'ahead' };
+  if (result.status === 'identical' && result.ahead_by === 0 && result.behind_by === 0) return { status: 'identical' };
+  return { status: 'unproven' };
 }
 
 async function successfulDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>): Promise<{ sha: string; at: string } | null> {
@@ -29,7 +56,7 @@ async function successfulDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCo
   for (const item of deployments) {
     if (!/^[a-f0-9]{40}$/.test(item.sha)) continue;
     const relation = item.sha === task.resultCommitSha ? 'identical'
-      : (await gh<{ status: string }>(api(task.repo, `/compare/${task.resultCommitSha}...${item.sha}`))).status;
+      : (await comparePublicationCommits(task.repo, task.resultCommitSha, item.sha)).status;
     if (relation !== 'identical' && relation !== 'ahead') continue;
     const statuses = await gh<Array<{ state: string; created_at: string }>>(
       api(task.repo, `/deployments/${item.id}/statuses?per_page=1`)
@@ -120,7 +147,7 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
     const sha = completedProductionPagesDeployment(deployment);
     if (!sha) continue;
     const relation = sha === task.resultCommitSha ? 'identical'
-      : (await gh<{ status: string }>(api(task.repo, `/compare/${task.resultCommitSha}...${sha}`))).status;
+      : (await comparePublicationCommits(task.repo, task.resultCommitSha, sha)).status;
     if (relation === 'identical' || relation === 'ahead') {
       return { sha, at: deployment.created_on ?? new Date().toISOString() };
     }
@@ -205,8 +232,7 @@ export async function hasCompleteVerifiedReceipt(
   registeredSite: { status: string; repository: string; productionUrl: string },
   expectedSiteId: string,
   actualSiteId: string,
-  compareCommits = async (repository: string, base: string, head: string) =>
-    gh<{ status?: string }>(api(repository, `/compare/${base}...${head}`))
+  compareCommits: (repository: string, base: string, head: string) => Promise<{ status?: string }> = comparePublicationCommits
 ): Promise<boolean> {
   const receipt = task.deploymentVerification;
   if (task.id !== requestedId || task.status !== 'completed'
