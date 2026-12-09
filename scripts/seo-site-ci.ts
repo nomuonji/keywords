@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
@@ -93,19 +93,26 @@ function vinextProfile(raw: string | undefined): {repo: string; siteId: string; 
     return null; // Never print the runner's configured mapping.
   }
 }
-const VINEXT_OUTPUT = '.seo-vinext-html';
 const VINEXT_MAX_BYTES = 1024 * 1024;
+const VINEXT_MAX_TARGETS = 16;
+const VINEXT_MAX_URL_BYTES = 512;
+const VINEXT_FRAME_OVERHEAD = 1024;
 
-// This script is supplied by the central controller, not discovered in the
-// site checkout. It runs only inside the same credential-free Docker container
-// as the build and uses no deployed services, bindings or tokens.
+function vinextMediaType(value: unknown): value is string {
+  return typeof value === 'string' && value.length <= 256 &&
+    value.split(';', 1)[0].trim().toLowerCase() === 'text/html';
+}
+
+// Central-owned code; runs only in the second Docker container, with no
+// network, no host mounts, and no deployed services, bindings, or tokens.
+// Rendered pages travel as one bounded protocol frame, not filesystem paths.
 const VINEXT_RENDER = String.raw`
-import {mkdir, writeFile} from 'node:fs/promises';
 const targets = JSON.parse(process.argv[1]);
+console.log = console.info = console.debug = console.error.bind(console);
 const { default: worker } = await import('./dist/server/index.js');
 if (typeof worker?.fetch !== 'function') throw Error('Built Vinext Worker has no fetch handler');
-await mkdir('.seo-vinext-html');
-for (const [index, raw] of targets.entries()) {
+const results = [];
+for (const raw of targets) {
   const req = new Request(raw, {headers:{accept:'text/html'}});
   const pending = [];
   const res = await worker.fetch(req, {
@@ -114,8 +121,10 @@ for (const [index, raw] of targets.entries()) {
     waitUntil(promise) { pending.push(Promise.resolve(promise)); },
     passThroughOnException() {}
   });
-  if (res?.status !== 200 || !/^text\/html\b/i.test(res.headers.get('content-type') ?? '')) {
-    throw Error('Built Vinext target did not return HTTP 200 HTML: ' + new URL(raw).pathname);
+  const media = res?.headers?.get('content-type');
+  if (res?.status !== 200 || !media || media.length > 256 ||
+      media.split(';', 1)[0].trim().toLowerCase() !== 'text/html') {
+    throw Error('Built Vinext target did not return HTTP 200 HTML');
   }
   const reader = res.body?.getReader();
   if (!reader) throw Error('Built Vinext response has no body');
@@ -132,40 +141,110 @@ for (const [index, raw] of targets.entries()) {
     chunks.push(value);
   }
   await Promise.all(pending);
-  await writeFile('.seo-vinext-html/' + index + '.html', Buffer.concat(chunks), {flag:'wx'});
+  results.push({url:raw,status:res.status,media,body:Buffer.concat(chunks).toString('base64')});
 }
+process.stdout.write(JSON.stringify(results));
 `;
 
-export function vinextBuildCommand(
+type SiteBuildProfile = {generated: string; name: string; renderer: string[] | null};
+
+export function siteBuildProfile(
   task: Pick<SeoTaskRecord, 'repo' | 'siteId' | 'targetUrls'>,
   pkg: SiteBuildManifest,
   locked: boolean,
   configuredProfile?: string
-): string[] | null {
+): SiteBuildProfile {
+  if (!pkg.scripts?.build) throw Error('Approved site profile lacks a build script');
+  if (pkg.dependencies?.astro) return {generated:'dist',name:'Astro',renderer:null};
+  if (pkg.dependencies?.['@docusaurus/core']) return {generated:'build',name:'Docusaurus',renderer:null};
+  if (pkg.dependencies?.next) return {generated:'.next/server/app',name:'Next',renderer:null};
   const vinext = pkg.devDependencies?.vinext ?? pkg.dependencies?.vinext;
-  if (!vinext) return null;
+  if (!vinext) throw Error('No approved site build profile for this repository');
   const cloudflare = pkg.devDependencies?.['@cloudflare/vite-plugin'] ?? pkg.dependencies?.['@cloudflare/vite-plugin'];
   const profile = vinextProfile(configuredProfile);
   if (!profile || task.repo !== profile.repo || task.siteId !== profile.siteId || !cloudflare ||
-      pkg.scripts?.build !== 'npm run editorial:check && vinext build' ||
-      pkg.scripts?.['editorial:check'] !== 'node scripts/editorial-gate.mjs' || !locked) {
+      pkg.scripts.build !== 'npm run editorial:check && vinext build' ||
+      pkg.scripts['editorial:check'] !== 'node scripts/editorial-gate.mjs' || !locked) {
     throw Error('No approved locked Vinext Cloudflare profile for this repository');
   }
-  if (!task.targetUrls.length || task.targetUrls.length > 16) throw Error('Invalid Vinext target count');
+  if (!task.targetUrls.length || task.targetUrls.length > VINEXT_MAX_TARGETS ||
+      new Set(task.targetUrls).size !== task.targetUrls.length) throw Error('Invalid Vinext target count');
   for (const raw of task.targetUrls) {
+    if (!URL.canParse(raw)) throw Error('Invalid Vinext target URL');
     const url = new URL(raw);
-    if (url.origin !== profile.origin || url.username || url.password || url.search || url.hash) {
-      throw Error('Vinext target must use the registered production origin and a clean path');
+    // This narrowly scoped profile accepts root or plain, ASCII slug routes.
+    // Comparing before using WHATWG-normalized paths rejects encoded paths,
+    // dot traversal, backslashes, noncanonical authority and empty ?/# suffixes.
+    if (raw.length > VINEXT_MAX_URL_BYTES || raw !== profile.origin + url.pathname ||
+        url.origin !== profile.origin || !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?)?$/.test(url.pathname)) {
+      throw Error('Vinext target must be a canonical HTTPS URL on its registered origin');
     }
-    htmlPath('/work', url.pathname); // same path validation as the static output profiles
   }
-  // Pass code and URLs as separate argv entries; no URL or source is
-  // interpolated into the shell, and no credential flags are used.
-  return [
-    'sh', '-lc',
-    'npm ci --no-audit --no-fund && npm run build && node --input-type=module -e "$1" "$2"',
-    'seo-vinext-render', VINEXT_RENDER, JSON.stringify(task.targetUrls),
-  ];
+  return {generated:'',name:'Vinext Cloudflare',
+    renderer:['node','--input-type=module','-e',VINEXT_RENDER,JSON.stringify(task.targetUrls)]};
+}
+
+export async function readBoundedVinextCapture(stdout: AsyncIterable<Uint8Array>, targetCount: number): Promise<string> {
+  if (!Number.isInteger(targetCount) || targetCount < 1 || targetCount > VINEXT_MAX_TARGETS) {
+    throw Error('Invalid Vinext capture count');
+  }
+  const max = 2 + targetCount * (4 * Math.ceil(VINEXT_MAX_BYTES / 3) + VINEXT_FRAME_OVERHEAD);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of stdout) {
+    size += chunk.byteLength;
+    if (size > max) throw Error('Vinext capture exceeded its transport byte limit');
+    chunks.push(chunk);
+  }
+  return new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks));
+}
+
+export function verifyVinextCapture(
+  frame: string, targets: readonly string[],
+  checks: readonly {url: string; containsText: string; internalLinks: readonly string[]}[]
+): void {
+  let rows: unknown;
+  try { rows = JSON.parse(frame); }
+  catch { throw Error('Invalid Vinext capture frame'); }
+  if (!Array.isArray(rows) || rows.length !== targets.length || JSON.stringify(rows) !== frame) {
+    throw Error('Vinext capture did not contain exactly the requested targets');
+  }
+  targets.forEach((raw,index) => {
+    const row = rows[index];
+    if (!row || Object.keys(row).length !== 4 || row.url !== raw || row.status !== 200 ||
+        !vinextMediaType(row.media) || typeof row.body !== 'string' || !row.body ||
+        row.body.length > 4 * Math.ceil(VINEXT_MAX_BYTES / 3)) {
+      throw Error('Vinext capture contained an invalid target response');
+    }
+    const bytes = Buffer.from(row.body, 'base64');
+    if (bytes.length === 0 || bytes.length > VINEXT_MAX_BYTES || bytes.toString('base64') !== row.body) {
+      throw Error('Vinext capture contained invalid HTML bytes');
+    }
+    const html = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
+    if (canonicalOf(html) !== raw) throw Error('Vinext capture canonical did not exactly match the target');
+    try { verifyGeneratedPage(html, raw, checks.filter(check => check.url === raw)); }
+    catch { throw Error('Vinext target did not pass generated HTML checks'); }
+  });
+}
+
+async function runVinextCapture(containerId: string, cwd: string, targetCount: number): Promise<string> {
+  // Docker itself is the boundary: no controller env or files are passed to
+  // the renderer. Ignore untrusted stderr rather than putting it in CI logs.
+  const child = spawn('docker', ['start','-a',containerId], {cwd, shell:false, stdio:['ignore','pipe','ignore']});
+  const exited = new Promise<number | null>((fulfill,reject) => {
+    child.once('error',reject);
+    child.once('close',fulfill);
+  });
+  const timer = setTimeout(() => child.kill('SIGKILL'), 180_000);
+  try {
+    if (!child.stdout) throw Error('Isolated Vinext renderer stdout unavailable');
+    const [frame,exit] = await Promise.all([readBoundedVinextCapture(child.stdout,targetCount),exited]);
+    if (exit !== 0) throw Error('Isolated Vinext renderer failed or timed out');
+    return frame;
+  } finally {
+    clearTimeout(timer);
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+  }
 }
 
 export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combineMainSha?: string): Promise<string> {
@@ -207,19 +286,9 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
 
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as SiteBuildManifest;
     const locked = await exists(join(root, 'package-lock.json'));
-    // The runner-supplied mapping is trusted here and never forwarded into Docker.
-    const vinext = vinextBuildCommand(task, pkg, locked, process.env.SEO_VINEXT_BUILD_PROFILE);
-    const astro = Boolean(pkg.dependencies?.astro);
-    const docusaurus = Boolean(pkg.dependencies?.['@docusaurus/core']);
-    const next = Boolean(pkg.dependencies?.next);
-    if (!astro && !docusaurus && !next && !vinext) throw Error('No approved site build profile for this repository');
-    if (!pkg.scripts?.build) throw Error('Approved site profile lacks a build script');
-    // A committed npm lockfile gets reproducible npm ci. Several existing
-    // Astro repos legitimately use npm without a committed lockfile; run the
-    // real build with npm install instead of rejecting them before testing.
-    const installCommand = locked
-      ? 'npm ci --no-audit --no-fund'
-      : 'npm install --no-audit --no-fund --package-lock=false';
+    // The runner-supplied mapping is never forwarded into either container.
+    const profile = siteBuildProfile(task, pkg, locked, process.env.SEO_VINEXT_BUILD_PROFILE);
+    const installCommand = locked ? 'npm ci --no-audit --no-fund' : 'npm install --no-audit --no-fund --package-lock=false';
     // Build untrusted site source without forwarding controller credentials.
     // Docker daemons behind hosted Actions runners may not share the runner's
     // filesystem: docker cp streams the checkout instead of relying on a bind
@@ -230,52 +299,79 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
     await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const generated = vinext ? VINEXT_OUTPUT : astro ? 'dist' : docusaurus ? 'build' : '.next/server/app';
-    const output = join(root, generated);
-    let containerId = '';
+    const output = join(root, profile.generated);
+    let builder = '';
+    let renderer = '';
+    let snapshot = '';
+    const dockerOptions = [
+      '--security-opt=no-new-privileges', '--cap-drop=ALL',
+      '--pids-limit=256', '--memory=4g', '--cpus=2', '-w', '/work',
+    ];
+    const containerId = (v: string) => v.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
     try {
-      const createOutput = await command('docker', [
-        'create', '--security-opt=no-new-privileges', '--cap-drop=ALL',
-        '--pids-limit=256', '--memory=4g', '--cpus=2',
-        '-w', '/work', 'node:22-bookworm',
-        ...(vinext ?? ['sh', '-lc', `${installCommand} && npm run build`])
-      ], root, 120_000);
-      // docker create may emit image-pull logs before its 64-hex container ID.
-      containerId = createOutput.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
-      if (!containerId) throw Error(`Docker create returned no container ID: ${createOutput.slice(-400)}`);
-      // The '/.' copies the contents, not an extra nested source directory.
-      await command('docker', ['cp', `${root}/.`, `${containerId}:/work`], root, 120_000);
-      const buildLog = await command('docker', ['start', '-a', containerId], root, 780_000);
-      const exitCode = (await command('docker', ['inspect', '-f', '{{.State.ExitCode}}', containerId], root, 20_000)).trim();
-      if (exitCode !== '0') throw Error(`Isolated site build failed (${exitCode}): ${buildLog.slice(-3000)}`);
-      await mkdir(dirname(output), { recursive: true });
-      await command('docker', ['cp', `${containerId}:/work/${generated}`, output], root, 120_000);
+      builder = containerId(await command('docker', [
+        'create', ...dockerOptions, 'node:22-bookworm', 'sh', '-lc', `${installCommand} && npm run build`
+      ], root, 120_000));
+      if (!builder) throw Error('Docker create returned no build container ID');
+      if (profile.renderer) {
+        // docker commit would omit bind-mounted and volume-backed files. The
+        // build input is copied into the container layer, never mounted.
+        const mounts = (await command('docker', ['inspect','-f','{{json .Mounts}}',builder], root, 20_000)).trim();
+        if (mounts !== '[]' && mounts !== 'null') throw Error('Vinext build container must not use external mounts');
+      }
+      await command('docker', ['cp', `${root}/.`, `${builder}:/work`], root, 120_000);
+      try { await command('docker', ['start', '-a', builder], root, 780_000); }
+      catch (error) {
+        // A build error includes untrusted site output. On the opt-in SSR
+        // profile do not emit its private source or output to public CI logs.
+        if (profile.renderer) throw Error('Isolated locked Vinext build failed');
+        throw error;
+      }
+      const exitCode = (await command('docker', ['inspect', '-f', '{{.State.ExitCode}}', builder], root, 20_000)).trim();
+      if (exitCode !== '0') throw Error(`Isolated site build failed (${exitCode})`);
+      if (profile.renderer) {
+        // Retain the build and its locked dependencies entirely inside the
+        // daemon. No untrusted output tree is copied or extracted on the host.
+        const result = (await command('docker', ['commit', builder], root, 120_000)).trim();
+        if (!/^sha256:[a-f0-9]{64}$/.test(result)) throw Error('Docker commit returned no build snapshot ID');
+        snapshot = result;
+        renderer = containerId(await command('docker', [
+          'create', ...dockerOptions, '--network=none', '--read-only',
+          '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m', snapshot, ...profile.renderer
+        ], root, 120_000));
+        if (!renderer) throw Error('Docker create returned no render container ID');
+        const confinement = (await command('docker', ['inspect','-f','{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}',renderer], root, 20_000)).trim();
+        if (confinement !== 'none true') throw Error('Vinext renderer requires no network and a read-only filesystem');
+        const capture = await runVinextCapture(renderer, root, task.targetUrls.length);
+        verifyVinextCapture(capture, task.targetUrls, task.acceptanceChecks ?? []);
+      } else {
+        await mkdir(dirname(output), { recursive: true });
+        await command('docker', ['cp', `${builder}:/work/${profile.generated}`, output], root, 120_000);
+      }
     } finally {
-      if (containerId) {
-        try { await command('docker', ['rm', '-f', containerId], root, 20_000); }
+      for (const id of [renderer, builder].filter(Boolean)) {
+        try { await command('docker', ['rm', '-f', id], root, 20_000); }
         catch (error) { console.warn(`Docker container cleanup failed: ${String(error)}`); }
       }
-    }
-    if (!(await exists(output))) throw Error('Build succeeded without the expected generated HTML directory');
-
-    if (vinext && !(await lstat(output)).isDirectory()) throw Error('Vinext output is not a regular directory');
-    for (const [index, raw] of task.targetUrls.entries()) {
-      const url = new URL(raw);
-      if (url.protocol !== 'https:') throw Error('Target URL must use HTTPS');
-      const candidates = vinext ? [join(output, `${index}.html`)] : htmlPath(output, url.pathname);
-      const file = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
-      if (file < 0) throw Error(`No generated HTML for target ${url.pathname}`);
-      if (vinext) {
-        const info = await lstat(candidates[file]);
-        if (!info.isFile() || info.size === 0 || info.size > VINEXT_MAX_BYTES) {
-          throw Error(`Invalid Vinext HTML artifact for target ${url.pathname}`);
-        }
+      if (snapshot) {
+        try { await command('docker', ['image', 'rm', snapshot], root, 20_000); }
+        catch (error) { console.warn(`Docker snapshot cleanup failed: ${String(error)}`); }
       }
-      const html = await readFile(candidates[file], 'utf8');
-      // Optional text/link assertions supplement real build, route and canonical checks.
-      verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
     }
-    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${vinext ? 'Vinext Cloudflare' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target/canonical checks.`;
+    if (!profile.renderer) {
+      if (!(await exists(output))) throw Error('Build succeeded without the expected generated HTML directory');
+      for (const raw of task.targetUrls) {
+        const url = new URL(raw);
+        if (url.protocol !== 'https:') throw Error('Target URL must use HTTPS');
+        const candidates = htmlPath(output, url.pathname);
+        const file = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
+        if (file < 0) throw Error(`No generated HTML for target ${url.pathname}`);
+        const html = await readFile(candidates[file], 'utf8');
+        // Optional text/link assertions supplement real build, route and canonical checks.
+        verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+      }
+    }
+    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${profile.name} build and ${task.targetUrls.length} generated target/canonical checks.`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }
