@@ -244,25 +244,39 @@ try {
 console.log('Publication verifier checks every Pages project page and only follows the exact target with optional trailing slash.');
 
 const receiptSite = { status: 'active', repository: 'example/private-repo', productionUrl: 'https://docs.example.org/' };
+const baseSha = 'a'.repeat(40);
+const childSha = 'b'.repeat(40);
 const completeReceipt = {
-  id: 'fixture-task', status: 'completed', resultCommitSha: 'a'.repeat(40),
+  id: 'fixture-task', repo: receiptSite.repository, status: 'completed' as const, resultCommitSha: baseSha,
   deploymentVerification: {
-    status: 'verified', deployedCommitSha: 'b'.repeat(40), checkedAt: '2026-01-03T00:00:00.000Z',
-    productionUrl: receiptSite.productionUrl, detail: 'public page passed; deployment=' + 'b'.repeat(40)
+    status: 'verified' as const, deployedCommitSha: childSha, checkedAt: '2026-01-03T00:00:00.000Z',
+    productionUrl: receiptSite.productionUrl, detail: 'public page passed; deployment=' + childSha
   }
 };
-assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), true);
+const ancestry = async (repository: string, base: string, head: string) => {
+  assert.equal(repository, receiptSite.repository);
+  if (base === baseSha && head === childSha) return { status: 'ahead' };
+  return { status: 'diverged' };
+};
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', completeReceipt, receiptSite, 'fixture-site', 'fixture-site', ancestry), true);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt,
+  deploymentVerification:{...completeReceipt.deploymentVerification,deployedCommitSha:baseSha,detail:'deployment='+baseSha}},
+  receiptSite, 'fixture-site', 'fixture-site', ancestry), true);
+const unrelatedSha = 'c'.repeat(40);
+const unrelated = {...completeReceipt,deploymentVerification:{...completeReceipt.deploymentVerification,deployedCommitSha:unrelatedSha,detail:'deployment='+unrelatedSha}};
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', unrelated, receiptSite, 'fixture-site', 'fixture-site', ancestry), false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', completeReceipt, receiptSite, 'fixture-site', 'other-site', ancestry), false);
 for (const [field, value] of [
-  ['id', 'another-task'], ['resultCommitSha', 'bad'],
+  ['id', 'another-task'], ['repo', 'another/repository'], ['resultCommitSha', 'bad'],
   ['deployedCommitSha', 'bad'], ['checkedAt', 'yesterday'],
   ['productionUrl', 'https://elsewhere.example/'], ['detail', 'missing deployment sha']
 ] as const) {
   const candidate = field === 'deployedCommitSha' || field === 'checkedAt' || field === 'productionUrl' || field === 'detail'
-    ? { ...completeReceipt, deploymentVerification: { ...completeReceipt.deploymentVerification, [field]: value } }
-    : { ...completeReceipt, [field]: value };
-  assert.equal(hasCompleteVerifiedReceipt('fixture-task', candidate as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), false, field);
+    ? {...completeReceipt,deploymentVerification:{...completeReceipt.deploymentVerification,[field]:value}}
+    : {...completeReceipt,[field]:value};
+  assert.equal(await hasCompleteVerifiedReceipt('fixture-task', candidate as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, 'fixture-site', 'fixture-site', ancestry), false, field);
 }
-assert.equal(hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt, status:'in_progress'} as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), false);
-assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], {...receiptSite, status:'inactive'}, receiptSite.repository), false);
-assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, 'another/repository'), false);
-console.log('Selected verified receipts require matching task, site, result/deployed SHAs, timestamp and URL.');
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt,status:'in_progress'},receiptSite,'fixture-site','fixture-site',ancestry),false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,{...receiptSite,status:'inactive'},'fixture-site','fixture-site',ancestry),false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,receiptSite,'fixture-site','fixture-site',async()=>{throw Error('compare unavailable')}),false);
+console.log('Selected receipts accept same SHA or proven descendant and reject unrelated SHA or changed task identity.');

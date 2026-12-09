@@ -199,21 +199,32 @@ async function fetchPublicTarget(target: URL): Promise<{ response: Response; fin
   }
 }
 
-export function hasCompleteVerifiedReceipt(
+export async function hasCompleteVerifiedReceipt(
   requestedId: string,
-  task: Pick<SeoTaskRecord, 'id' | 'status' | 'resultCommitSha' | 'deploymentVerification'>,
+  task: Pick<SeoTaskRecord, 'id' | 'repo' | 'status' | 'resultCommitSha' | 'deploymentVerification'>,
   registeredSite: { status: string; repository: string; productionUrl: string },
-  expectedRepository: string
-): boolean {
+  expectedSiteId: string,
+  actualSiteId: string,
+  compareCommits = async (repository: string, base: string, head: string) =>
+    gh<{ status?: string }>(api(repository, `/compare/${base}...${head}`))
+): Promise<boolean> {
   const receipt = task.deploymentVerification;
-  return task.id === requestedId && task.status === 'completed'
-    && registeredSite.status === 'active' && registeredSite.repository === expectedRepository
-    && receipt.status === 'verified'
-    && /^[a-f0-9]{40}$/.test(task.resultCommitSha ?? '')
-    && /^[a-f0-9]{40}$/.test(receipt.deployedCommitSha ?? '')
-    && Boolean(receipt.checkedAt && Number.isFinite(Date.parse(receipt.checkedAt)))
-    && receipt.productionUrl === registeredSite.productionUrl
-    && receipt.detail.includes(`deployment=${receipt.deployedCommitSha}`);
+  if (task.id !== requestedId || task.status !== 'completed'
+      || task.repo !== registeredSite.repository
+      || registeredSite.status !== 'active' || actualSiteId !== expectedSiteId
+      || receipt.status !== 'verified'
+      || !/^[a-f0-9]{40}$/.test(task.resultCommitSha ?? '')
+      || !/^[a-f0-9]{40}$/.test(receipt.deployedCommitSha ?? '')
+      || !receipt.checkedAt || !Number.isFinite(Date.parse(receipt.checkedAt))
+      || receipt.productionUrl !== registeredSite.productionUrl
+      || !receipt.detail.includes(`deployment=${receipt.deployedCommitSha}`)) return false;
+  if (receipt.deployedCommitSha === task.resultCommitSha) return true;
+  try {
+    const relation = await compareCommits(task.repo, task.resultCommitSha!, receipt.deployedCommitSha!);
+    return relation.status === 'ahead';
+  } catch {
+    return false;
+  }
 }
 
 export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
@@ -353,14 +364,19 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if (process.env.GITHUB_ACTIONS === 'true') console.log(`::add-mask::${id}`);
   const task = await seoTaskGet({ id });
   if (task.status !== 'completed') throw Error('Selected SEO Task has not completed');
-  let current = task;
-  if (task.deploymentVerification.status !== 'verified') {
-    await verify(task, true);
-    current = await seoTaskGet({ id });
-  }
+  const initialIdentity = {
+    id: task.id,
+    repo: task.repo,
+    siteId: task.siteId,
+    resultCommitSha: task.resultCommitSha
+  };
+  if (task.deploymentVerification.status !== 'verified') await verify(task, true);
+  const current = await seoTaskGet({ id });
   const site = await siteRegistryGet({ id: current.siteId });
-  if (!hasCompleteVerifiedReceipt(id, current, site, current.repo)) {
-    throw Error('Selected SEO Task has an incomplete or mismatched verified publication receipt');
+  if (current.id !== initialIdentity.id || current.repo !== initialIdentity.repo
+      || current.siteId !== initialIdentity.siteId || current.resultCommitSha !== initialIdentity.resultCommitSha
+      || !await hasCompleteVerifiedReceipt(id, current, site, initialIdentity.siteId, current.siteId)) {
+    throw Error('Selected SEO Task has an incomplete, changed, or mismatched verified publication receipt');
   }
   console.log('Selected SEO Task has verified production evidence.');
 } else if (token) {
