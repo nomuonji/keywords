@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -32,6 +32,12 @@ assert.deepEqual(publicationTargetIds(undefined), []);
 assert.deepEqual(publicationTargetIds('task_1,task-2,task_1'), ['task_1', 'task-2']);
 assert.throws(() => publicationTargetIds('task_1,../main'), /Invalid immediate publication/);
 assert.throws(() => publicationTargetIds(Array.from({length:11}, (_, i) => 'task_'+i).join(',')), /Invalid immediate publication/);
+assert.equal(publicationDispatchTarget({ inputs: { verification_only: 'true', task_id: 'fixture-task' } }), 'fixture-task');
+for (const task_id of ['', ' ', 'task_1,task_2', 'task_1,task_1', '../main', 'task\n::warning::fixture']) {
+  assert.throws(() => publicationDispatchTarget({ inputs: { verification_only: 'true', task_id } }), /publication Task IDs|one SEO Task ID/);
+}
+assert.throws(() => publicationDispatchTarget({ inputs: { verification_only: 'false', task_id: 'fixture-task' } }), /verification-only/);
+assert.throws(() => publicationDispatchTarget({}), /verification-only/);
 assert.equal(publicationWaitBudget(undefined), 240_000);
 assert.equal(publicationWaitBudget('0'), 0);
 assert.equal(publicationWaitBudget('9999999'), 240_000);

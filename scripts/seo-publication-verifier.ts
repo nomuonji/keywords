@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
   optimizationEventList, optimizationEventUpdate
@@ -6,7 +7,7 @@ import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js
 import { firestoreRateLimited } from './seo-delivery-throughput.js';
 import {
   boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  matchingPagesProject, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
+  matchingPagesProject, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -329,7 +330,22 @@ async function verifyNewlyCompletedTasks(ids: string[]) {
   }
 }
 
-if (token) {
+if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
+  if (!token) throw Error('Publication verifier credentials are unavailable');
+  const id = publicationDispatchTarget(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf-8')));
+  if (process.env.GITHUB_ACTIONS === 'true') console.log(`::add-mask::${id}`);
+  const task = await seoTaskGet({ id });
+  if (task.status !== 'completed') throw Error('Selected SEO Task has not completed');
+  if (task.deploymentVerification.status !== 'verified') {
+    await verify(task, true);
+    const current = await seoTaskGet({ id });
+    if (current.status !== 'completed' || current.resultCommitSha !== task.resultCommitSha
+        || current.deploymentVerification.status !== 'verified') {
+      throw Error('Selected SEO Task still lacks verified production evidence');
+    }
+  }
+  console.log('Selected SEO Task has verified production evidence.');
+} else if (token) {
   if (!cloudflareAccountId || !cloudflareApiToken) {
     console.error('::error::Publication verifier is missing CLOUDFLARE_ACCOUNT_ID and/or CLOUDFLARE_API_TOKEN in the keywords Actions environment. Most sites publish via Cloudflare Pages; configure the repository variable and read-only repository secret to enable provider-specific production proof. GitHub deployments alone are not sufficient for these sites.');
     // Do not report a healthy green publication run when its provider cannot
