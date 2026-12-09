@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -297,3 +297,29 @@ assert.match(controller, /const current = await seoTaskGet\(\{ id: task\.id \}\)
 assert.match(controller, /if \(firestoreRateLimited\(error\)\)/);
 assert.match(controller, /Firestore quota exhausted/);
 console.log('SEO Firestore quota guard passed: one active-list read, revalidation by point reads, rate-limit circuit breaker');
+
+// A permanently waiting newest prefix must not starve the older candidates.
+// Exercise actual queue lengths, wraparound, input reordering, and budget.
+const sweepSlotMs = 2 * 60 * 60 * 1000;
+for (const count of [1, 2, 3, 5, 8, 9, 100]) {
+  const queue = Array.from({ length: count }, (_, i) => ({ id: `task-${String(i).padStart(3, '0')}` })).reverse();
+  const original = queue.map(t => t.id);
+  for (const budget of [1, 2, 3, 20]) {
+    const visited = new Set<string>();
+    for (let slot = 137; slot < 137 + Math.ceil(count / budget); slot++) {
+      const selected = recoverySweepCandidates(queue, budget, slot * sweepSlotMs);
+      assert.equal(selected.length, Math.min(count, budget));
+      assert.equal(new Set(selected.map(t => t.id)).size, selected.length);
+      assert.deepEqual(selected, recoverySweepCandidates([...queue].reverse(), budget, slot * sweepSlotMs));
+      assert.ok(selected.every(t => queue.includes(t)));
+      selected.forEach(t => visited.add(t.id));
+    }
+    assert.equal(visited.size, count, 'stable recovery queue must not starve older candidates');
+  }
+  assert.deepEqual(queue.map(t => t.id), original, 'selector must not mutate input');
+}
+assert.deepEqual(recoverySweepCandidates([], 2, 0), []);
+assert.deepEqual(recoverySweepCandidates([{id:'one'}], 0, 0), []);
+assert.deepEqual(recoverySweepCandidates([{id:'one'}], NaN, 0), []);
+assert.deepEqual(recoverySweepCandidates([{id:'one'}], 2, NaN), []);
+console.log('Recovery sweep fairness smoke passed (bounded, no starvation for stable queue)');

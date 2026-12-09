@@ -10,7 +10,7 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -965,8 +965,10 @@ async function main() {
     }
   }
 
-  const tasks = candidates.slice(0, maxTasks);
-  console.log(`SEO delivery controller found ${tasks.length} eligible task(s) after push reconciliation.`);
+  // Rotate the bounded sweep instead of retrying a blocked prefix forever.
+  // Exact dispatch above remains targeted and does not use this selector.
+  const tasks = recoverySweepCandidates(candidates, maxTasks);
+  console.log(`SEO delivery controller selected ${tasks.length}/${candidates.length} eligible task(s) after push reconciliation (rotating recovery sweep): ${tasks.map(task => task.id).join(', ')}`);
   for (const task of tasks) {
     try {
       // A Task could be cancelled or otherwise changed since the initial
