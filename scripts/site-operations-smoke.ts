@@ -971,12 +971,8 @@ try {
     return (await response.json() as any).result;
   };
   const listing = await call('tools/list', {});
-  assert.equal(listing.tools.length, 57);
-  const feedbackTool = listing.tools.find((tool: any) => tool.name === 'seo_editorial_candidate_review');
-  assert.ok(feedbackTool, 'MCP must expose version-bound editorial candidate feedback');
-  assert.deepEqual(feedbackTool.inputSchema.properties.outcome.enum, ['no_material_defect','deferred','task_created']);
-  assert.ok(feedbackTool.inputSchema.required.includes('fullSha'));
-  assert.ok(feedbackTool.inputSchema.required.includes('excerptSha'));
+  assert.equal(listing.tools.length, 56);
+  assert.ok(!listing.tools.some((tool: any) => tool.name === 'seo_editorial_candidate_review'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_agent_context'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_get'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_update'));
@@ -1146,8 +1142,56 @@ try {
   const body = Buffer.from(JSON.stringify({ kind: 'access', exp: Math.floor(Date.now() / 1000) + 300, clientId: 'smoke' })).toString('base64url');
   const signedAccess = `${body}.${createHmac('sha256', 'test-only-token').update(body).digest('base64url')}`;
   const oauthStatus = await call('tools/call', { name: 'remote_sites_status', arguments: {} }, signedAccess);
-  assert.equal(oauthStatus.structuredContent.serverVersion, '0.26.0');
+  assert.equal(oauthStatus.structuredContent.serverVersion, '0.25.0');
   assert.equal(oauthStatus.structuredContent.evaluationRegistry.version, '1.3.0');
+
+  // Neither common credential identifies a Manager. Keep the writer absent
+  // even when a completed but unrelated Task targets the same public URL.
+  const currentUrl = 'https://example.com/editorial-guard';
+  const observedAt = new Date().toISOString();
+  const digestKey = `${root}seoPlanningDigests/site-a`;
+  const completedTaskKey = `${root}seoTasks/unrelated-completed-editorial-guard`;
+  const completedFixture = { name: completedTaskKey, fields: {
+    siteId: field('site-a'), repo: field('nomuonji/site-a'), targetUrls: field([currentUrl]),
+    status: field('completed'), taskType: field('schema_expansion')
+  }};
+  docs.set(completedTaskKey, completedFixture);
+  const candidate = { url: currentUrl, observedAt, excerptSha: 'c'.repeat(64), valueRisk: .8, claimRisk: .3 };
+  const digestFixture = { name: digestKey, updateTime: 'editorial-guard', fields: {
+    siteId: field('site-a'), repository: field('nomuonji/site-a'), productionUrl: field('https://example.com'),
+    siteMetrics: field({ current7: { clicks: 11 } }),
+    editorialTriage: field({ status: 'sampled', capturedAt: observedAt, queue: [candidate] }),
+    editorialReviewFeedback: field([{ reason: 'synthetic private marker', sourcePath: 'synthetic/private.md' }])
+  }};
+  docs.set(digestKey, digestFixture);
+  const requestReview = async (bearer: string) => mcp.request('/sites-mcp', {
+    method: 'POST', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: {
+      name: 'seo_editorial_candidate_review', arguments: {
+        siteId: 'site-a', url: currentUrl, outcome: 'task_created', taskId: 'unrelated-completed-editorial-guard',
+        fullSha: 'd'.repeat(64), excerptSha: candidate.excerptSha, sourceSha: 'e'.repeat(40),
+        sourcePath: 'fixture.md', reason: 'Synthetic unrelated task, not evidence of this exact observation.'
+      }
+    }})
+  });
+  const beforeReviewReads = firestorePointReads.length;
+  for (const bearer of ['test-only-token', signedAccess]) {
+    const rejected = await requestReview(bearer);
+    assert.equal(rejected.status, 200);
+    const rejection: any = await rejected.json();
+    assert.ok(rejection.error || rejection.result?.isError, 'the review writer must not be reachable with a shared credential');
+  }
+  assert.equal((await requestReview('invalid-test-token')).status, 401);
+  assert.equal(firestorePointReads.length, beforeReviewReads, 'a rejected review must not look up a digest or a Task');
+  assert.deepEqual(docs.get(digestKey), digestFixture);
+  assert.deepEqual(docs.get(completedTaskKey), completedFixture);
+  const digestRead = await call('tools/call', { name: 'seo_planning_digest_get', arguments: { siteId: 'site-a' } }, signedAccess);
+  assert.equal(digestRead.structuredContent.editorialReviewFeedback, undefined);
+  assert.equal(JSON.stringify(digestRead).includes('synthetic private marker'), false);
+  assert.deepEqual(digestRead.structuredContent.editorialTriage.queue, [candidate], 'an unrelated Task does not dispose of the candidate');
+  assert.equal(digestRead.structuredContent.siteMetrics.current7.clicks, 11);
+  docs.delete(digestKey);
+  docs.delete(completedTaskKey);
 
   // An incapable Grok Git connector must not produce an hourly stream of
   // identical preflight history writes that churns Task revisions.

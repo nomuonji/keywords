@@ -4,7 +4,7 @@ import { remoteSitesStatus } from '../packages/commands/src/remote-site-operatio
 import { SITES_MCP_SERVER_VERSION, SITES_MCP_TOOL_NAMES } from '../api/sites-mcp-contract.js';
 
 const status: any = remoteSitesStatus();
-assert.equal(SITES_MCP_SERVER_VERSION, '0.26.0');
+assert.equal(SITES_MCP_SERVER_VERSION, '0.25.0');
 assert.equal(SITES_MCP_TOOL_NAMES.includes('site_metric_snapshot_save' as any), false, 'legacy metric snapshot writes must not be public MCP');
 assert.equal(SITES_MCP_TOOL_NAMES.includes('site_metric_snapshot_list' as any), true, 'legacy read compatibility remains available');
 assert.equal(status.analyticsStoragePolicy.durableAnalytics, 'seoPlanningDigests/{siteId}');
@@ -26,5 +26,19 @@ assert.match(remote, /digest\?\.generatedAt && digest\.siteMetrics\?\.current7/,
 const api = readFileSync(new URL('../api/sites-mcp.ts', import.meta.url), 'utf8');
 assert.doesNotMatch(api, /registerTool\('site_metric_snapshot_save'/);
 assert.match(api, /legacy historical GSC\/GA4 snapshots retained only for optimization-evidence compatibility/);
+
+// Independent writers must patch disjoint fields unless explicitly refreshing
+// a fresh source scan; both compare-and-set against the same digest revision.
+const refresh = readFileSync(new URL('../packages/commands/src/seo-planning-digest-refresh.ts', import.meta.url), 'utf8');
+const triageBatch = readFileSync(new URL('./editorial-public-triage-batch.ts', import.meta.url), 'utf8');
+for (const writer of [refresh, triageBatch]) {
+  assert.match(writer, /updateMask\.fieldPaths=/);
+  assert.match(writer, /currentDocument\.updateTime=/);
+  assert.match(writer, /currentDocument\.exists=false/);
+  assert.doesNotMatch(writer, /editorialReviewFeedback/);
+}
+assert.match(refresh, /editorialTriage: _triage, editorialSourceScan: _source, \.\.\.analyticsPatch/);
+assert.match(refresh, /scanEditorial && editorialSourceScan \? \{ editorialSourceScan \}/);
+assert.match(triageBatch, /const patch=doc\?\{editorialTriage:result,\.\.\.\(source\?\{editorialSourceScan:source\}:\{\}\)\}/);
 
 console.log('site analytics storage smoke passed: one durable site digest, no durable URL analytics, legacy snapshot reads only, indexation cache kept separate');

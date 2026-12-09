@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,rotateSites,selectEligible,buildFeedback,visibleEditorialQueue,adaptiveScanLimit} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -72,27 +72,10 @@ const beforeSensitive=calls;
 assert.equal((await scan('https://en.chon-mage.com',['https://en.chon-mage.com/blog/profile'])).reason,'local_or_sanitized_review_required');
 assert.equal(calls,beforeSensitive);
 
-const clock0=Date.parse('2026-12-09T00:00:00Z');let reviewNow=clock0,changedFeedback=false,reviewProvider=0;
-const feedbackFetch:typeof fetch=async(input,init)=>{
-  if(String(input).startsWith(origin))return new Response('<article>'+sample+(changedFeedback?' New material.':'')+'</article>',{headers:{'content-type':'text/html'}});
-  reviewProvider++;const body=JSON.parse(String(init?.body));return Response.json({mode:'advisory',advisoryOnly:true,results:body.excerpts.map(()=>({valueRisk:.8,claimRisk:.3})),inputTokens:100,estimatedNeurons:.3455});
-};
-const fscan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free'},feedbackFetch,()=>new Date(reviewNow));
-const one=await fscan(origin,[urls[0]]);
-const candidate=one.queue[0],visit=one.visits![0];
-const args={url:candidate.url,excerptSha:candidate.excerptSha,fullSha:visit.fullSha!,outcome:'no_material_defect' as const,sourceSha:'a'.repeat(40),sourcePath:'src/blog/a.md',reason:'Checked complete original article and its material claims against official sources.'};
-assert.throws(()=>buildFeedback(one,[],{...args,fullSha:'b'.repeat(64)},reviewNow),/stale/);
-const feedback=buildFeedback(one,[],args,reviewNow);
-assert.equal(visibleEditorialQueue(one,feedback,reviewNow).length,0);
-assert.equal(adaptiveScanLimit(400,24,feedback,0),4);
-assert.equal(adaptiveScanLimit(400,16,feedback,0),8);
-assert.equal(adaptiveScanLimit(400,0,feedback,0),20);
-reviewNow+=8*86400000;
-const same=await fscan(origin,[urls[0]],one,{feedback});
-assert.equal(same.queue.length,0);assert.equal(reviewProvider,1);assert.ok((same.feedbackSuppressed??0)>0);
-changedFeedback=true;reviewNow+=8*86400000;
-const newBody=await fscan(origin,[urls[0]],same,{feedback});
-assert.equal(newBody.queue.length,1);assert.equal(newBody.scored,1);
-assert.equal(visibleEditorialQueue(newBody,feedback,reviewNow).length,1);
-assert.equal(visibleEditorialQueue(one,feedback,clock0+22*86400000).length,1);
-console.log('Editorial review feedback: exact version, expiry, changed-body requeue and backlog budget tested');
+// Backpressure is determined by queue size, not an unverified review outcome.
+assert.equal(adaptiveScanLimit(400,0),20);
+assert.equal(adaptiveScanLimit(400,15),20);
+assert.equal(adaptiveScanLimit(400,16),8);
+assert.equal(adaptiveScanLimit(400,23),8);
+assert.equal(adaptiveScanLimit(400,24),4);
+assert.equal(adaptiveScanLimit(20,16),4);
