@@ -199,6 +199,23 @@ async function fetchPublicTarget(target: URL): Promise<{ response: Response; fin
   }
 }
 
+export function hasCompleteVerifiedReceipt(
+  requestedId: string,
+  task: Pick<SeoTaskRecord, 'id' | 'status' | 'resultCommitSha' | 'deploymentVerification'>,
+  registeredSite: { status: string; repository: string; productionUrl: string },
+  expectedRepository: string
+): boolean {
+  const receipt = task.deploymentVerification;
+  return task.id === requestedId && task.status === 'completed'
+    && registeredSite.status === 'active' && registeredSite.repository === expectedRepository
+    && receipt.status === 'verified'
+    && /^[a-f0-9]{40}$/.test(task.resultCommitSha ?? '')
+    && /^[a-f0-9]{40}$/.test(receipt.deployedCommitSha ?? '')
+    && Boolean(receipt.checkedAt && Number.isFinite(Date.parse(receipt.checkedAt)))
+    && receipt.productionUrl === registeredSite.productionUrl
+    && receipt.detail.includes(`deployment=${receipt.deployedCommitSha}`);
+}
+
 export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
@@ -336,13 +353,14 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if (process.env.GITHUB_ACTIONS === 'true') console.log(`::add-mask::${id}`);
   const task = await seoTaskGet({ id });
   if (task.status !== 'completed') throw Error('Selected SEO Task has not completed');
+  let current = task;
   if (task.deploymentVerification.status !== 'verified') {
     await verify(task, true);
-    const current = await seoTaskGet({ id });
-    if (current.status !== 'completed' || current.resultCommitSha !== task.resultCommitSha
-        || current.deploymentVerification.status !== 'verified') {
-      throw Error('Selected SEO Task still lacks verified production evidence');
-    }
+    current = await seoTaskGet({ id });
+  }
+  const site = await siteRegistryGet({ id: current.siteId });
+  if (!hasCompleteVerifiedReceipt(id, current, site, current.repo)) {
+    throw Error('Selected SEO Task has an incomplete or mismatched verified publication receipt');
   }
   console.log('Selected SEO Task has verified production evidence.');
 } else if (token) {

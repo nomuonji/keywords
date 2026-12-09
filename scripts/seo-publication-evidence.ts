@@ -87,6 +87,13 @@ export function publicationTargetIds(input: string | undefined, limit = 10): str
   return [...new Set(values)];
 }
 
+export function isExactPublicationDispatch(eventName: string, eventInputs: unknown): boolean {
+  const inputs = eventInputs as { verification_only?: unknown; task_id?: unknown } | null;
+  return eventName === 'workflow_dispatch'
+    && (inputs?.verification_only === true || inputs?.verification_only === 'true')
+    && typeof inputs.task_id === 'string' && inputs.task_id.trim() !== '';
+}
+
 /** Validate the workflow_dispatch payload before taking the one-Task path. */
 export function publicationDispatchTarget(event: unknown): string {
   const inputs = (event as { inputs?: { verification_only?: unknown; task_id?: unknown } } | null)?.inputs;

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -32,6 +32,11 @@ assert.deepEqual(publicationTargetIds(undefined), []);
 assert.deepEqual(publicationTargetIds('task_1,task-2,task_1'), ['task_1', 'task-2']);
 assert.throws(() => publicationTargetIds('task_1,../main'), /Invalid immediate publication/);
 assert.throws(() => publicationTargetIds(Array.from({length:11}, (_, i) => 'task_'+i).join(',')), /Invalid immediate publication/);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: true, task_id: 'fixture-task' }), true);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: 'true', task_id: 'fixture-task' }), true);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: true, task_id: '' }), false);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: false, task_id: 'fixture-task' }), false);
+assert.equal(isExactPublicationDispatch('schedule', { verification_only: true, task_id: 'fixture-task' }), false);
 assert.equal(publicationDispatchTarget({ inputs: { verification_only: 'true', task_id: 'fixture-task' } }), 'fixture-task');
 for (const task_id of ['', ' ', 'task_1,task_2', 'task_1,task_1', '../main', 'task\n::warning::fixture']) {
   assert.throws(() => publicationDispatchTarget({ inputs: { verification_only: 'true', task_id } }), /publication Task IDs|one SEO Task ID/);
@@ -52,7 +57,7 @@ delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
 process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
 process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
 process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
-const { productionDeployment, publicEvidence } = await import('./seo-publication-verifier.js');
+const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt } = await import('./seo-publication-verifier.js');
 
 const finishedAt = '2026-01-03T00:00:00Z';
 const canonical = {
@@ -237,3 +242,27 @@ try {
   globalThis.fetch = existingFetch;
 }
 console.log('Publication verifier checks every Pages project page and only follows the exact target with optional trailing slash.');
+
+const receiptSite = { status: 'active', repository: 'example/private-repo', productionUrl: 'https://docs.example.org/' };
+const completeReceipt = {
+  id: 'fixture-task', status: 'completed', resultCommitSha: 'a'.repeat(40),
+  deploymentVerification: {
+    status: 'verified', deployedCommitSha: 'b'.repeat(40), checkedAt: '2026-01-03T00:00:00.000Z',
+    productionUrl: receiptSite.productionUrl, detail: 'public page passed; deployment=' + 'b'.repeat(40)
+  }
+};
+assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), true);
+for (const [field, value] of [
+  ['id', 'another-task'], ['resultCommitSha', 'bad'],
+  ['deployedCommitSha', 'bad'], ['checkedAt', 'yesterday'],
+  ['productionUrl', 'https://elsewhere.example/'], ['detail', 'missing deployment sha']
+] as const) {
+  const candidate = field === 'deployedCommitSha' || field === 'checkedAt' || field === 'productionUrl' || field === 'detail'
+    ? { ...completeReceipt, deploymentVerification: { ...completeReceipt.deploymentVerification, [field]: value } }
+    : { ...completeReceipt, [field]: value };
+  assert.equal(hasCompleteVerifiedReceipt('fixture-task', candidate as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), false, field);
+}
+assert.equal(hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt, status:'in_progress'} as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, receiptSite.repository), false);
+assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], {...receiptSite, status:'inactive'}, receiptSite.repository), false);
+assert.equal(hasCompleteVerifiedReceipt('fixture-task', completeReceipt as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, 'another/repository'), false);
+console.log('Selected verified receipts require matching task, site, result/deployed SHAs, timestamp and URL.');

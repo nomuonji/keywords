@@ -83,9 +83,15 @@ jobs:
       - name: Check central delivery credentials
         id: config
         shell: bash
+        env:
+          SEO_EXACT_PUBLICATION_REQUEST: ${{ github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
         run: |
           if [ -z "$SEO_DELIVERY_GITHUB_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            if [ "$SEO_EXACT_PUBLICATION_REQUEST" = "true" ]; then
+              echo "::error::Selected publication verification cannot run because controller credentials are unavailable."
+              exit 1
+            fi
             echo "::notice::SEO_DELIVERY_GITHUB_TOKEN is not configured; controller remains idle."
           else
             echo "enabled=true" >> "$GITHUB_OUTPUT"
@@ -121,7 +127,7 @@ jobs:
         run: npx tsx scripts/seo-publication-verifier.ts
 
       - name: Verify selected published SEO Task
-        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
+        if: ${{ success() && steps.config.outputs.enabled == 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
         env:
           # The verifier reads and masks the exact ID from GITHUB_EVENT_PATH.
           SEO_PUBLICATION_EXACT_DISPATCH: '1'
