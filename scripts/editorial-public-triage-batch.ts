@@ -33,6 +33,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const path='/seoPlanningDigests/'+site.id;
       let doc:any=null;
       try{doc=await firestore(path);}catch(e:any){if(Number(e?.status)!==404)throw e;}
+      if(doc&&!doc.updateTime)throw Error('missing_digest_update_time');
       const previous=doc?.fields?.editorialTriage?value(doc.fields.editorialTriage) as EditorialTriage:undefined;
       const previousSource=doc?.fields?.editorialSourceScan?value(doc.fields.editorialSourceScan) as EditorialSourceScan:undefined;
       let urls:string[]=[],complete=false,inventoryReason:string|undefined;
