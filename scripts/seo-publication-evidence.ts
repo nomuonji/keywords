@@ -1,15 +1,21 @@
 export type PagesProject = {
   name: string;
   domains?: string[];
-  source?: { config?: { owner?: string; repo_name?: string } };
+  source?: { type?: string; config?: { owner?: string; repo_name?: string } };
+  production_branch?: string;
+  canonical_deployment?: PagesDeployment | null;
 };
 
 export type PagesDeployment = {
   environment?: string;
   skipped?: boolean;
+  is_skipped?: boolean;
   created_on?: string;
-  latest_stage?: { name?: string; status?: string };
-  deployment_trigger?: { metadata?: { commit_hash?: string } };
+  latest_stage?: { name?: string; status?: string; ended_on?: string };
+  deployment_trigger?: {
+    type?: string;
+    metadata?: { commit_hash?: string; branch?: string; commit_dirty?: boolean };
+  };
 };
 
 export function matchingPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
@@ -25,11 +31,33 @@ export function matchingPagesProject(projects: PagesProject[], repository: strin
 }
 
 export function completedProductionPagesDeployment(deploy: PagesDeployment): string | null {
-  if (deploy.environment !== 'production' || deploy.skipped
+  if (deploy.environment !== 'production' || deploy.is_skipped || deploy.skipped
       || deploy.latest_stage?.name !== 'deploy'
       || deploy.latest_stage.status !== 'success') return null;
   const sha = deploy.deployment_trigger?.metadata?.commit_hash ?? '';
   return /^[a-f0-9]{40}$/.test(sha) ? sha : null;
+}
+
+export function boundGitHubPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
+  const candidates = projects.filter(project =>
+    project.domains?.some(domain => domain.toLowerCase() === hostname.toLowerCase()));
+  if (candidates.length !== 1) return null;
+  const [project] = candidates;
+  const [owner, name] = repository.toLowerCase().split('/');
+  return project.source?.type === 'github'
+    && project.source.config?.owner?.toLowerCase() === owner
+    && project.source.config?.repo_name?.toLowerCase() === name ? project : null;
+}
+
+export function exactGitHubPagesProduction(project: PagesProject, expectedSha: string): { sha: string; at: string } | null {
+  const deployment = project.canonical_deployment;
+  if (!deployment || completedProductionPagesDeployment(deployment) !== expectedSha) return null;
+  const trigger = deployment.deployment_trigger;
+  const at = deployment.latest_stage?.ended_on ?? deployment.created_on;
+  if (trigger?.type !== 'github:push' || trigger.metadata?.commit_dirty === true
+      || !project.production_branch || trigger.metadata?.branch !== project.production_branch
+      || !at || !Number.isFinite(Date.parse(at))) return null;
+  return { sha: expectedSha, at };
 }
 
 // Rotate across the same durable pending/failed queue rather than repeatedly

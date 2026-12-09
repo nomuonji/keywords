@@ -37,3 +37,86 @@ assert.equal(publicationWaitBudget('0'), 0);
 assert.equal(publicationWaitBudget('9999999'), 240_000);
 assert.throws(() => publicationWaitBudget('-1'), /Invalid publication wait/);
 console.log('Immediate publication handoff accepts exact deduped IDs and bounds polling.');
+
+assert.equal(completedProductionPagesDeployment({ ...production, is_skipped: true }), null);
+
+// Use the same provider-routing entry point as the publication verifier.
+// Values are synthetic, and no request can leave the fixture.
+delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
+process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
+process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
+process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
+const { productionDeployment } = await import('./seo-publication-verifier.js');
+
+const finishedAt = '2026-01-03T00:00:00Z';
+const canonical = {
+  ...production,
+  is_skipped: false,
+  latest_stage: { ...production.latest_stage, ended_on: finishedAt },
+  deployment_trigger: { type: 'github:push', metadata: { branch: 'main', commit_hash: sha, commit_dirty: false } }
+};
+const project = {
+  name: 'docs-site',
+  source: { type: 'github', config: { owner: 'example', repo_name: 'private-repo' } },
+  domains: ['docs.example.org'],
+  production_branch: 'main',
+  canonical_deployment: canonical
+};
+let current: import('./seo-publication-evidence.js').PagesProject = project;
+const task = { id: 'fixture', repo: 'example/private-repo', resultCommitSha: sha };
+const site = { deploymentProvider: 'other', productionUrl: 'https://docs.example.org/' };
+const requests: string[] = [];
+const githubDeployments = 'https://api.github.com/repos/example/private-repo/deployments?environment=production&per_page=20';
+const projects = 'https://api.cloudflare.com/client/v4/accounts/fixture-account/pages/projects';
+const existingFetch = globalThis.fetch;
+globalThis.fetch = async input => {
+  const url = String(input);
+  requests.push(url);
+  if (url === projects) return Response.json({ success: true, result: [{ ...project, canonical_deployment: null }] });
+  if (url === projects + '/docs-site') return Response.json({ success: true, result: current });
+  if (url === githubDeployments) return new Response(null, { status: 404 });
+  assert.fail('Unexpected request to ' + url);
+};
+try {
+  assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
+  assert.deepEqual(requests, [projects, projects + '/docs-site']);
+
+  // A bound project waiting for a production deployment must stay eligible for
+  // polling, even when the workflow's GitHub token would get a 404.
+  current = { ...project, canonical_deployment: null };
+  assert.equal(await productionDeployment(task, site), null);
+  for (const invalid of [
+    { ...canonical, environment: 'preview' },
+    { ...canonical, is_skipped: true },
+    { ...canonical, latest_stage: { name: 'deploy', status: 'active' } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger, type: 'ad_hoc' } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, branch: 'preview' } } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, commit_dirty: true } } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, commit_hash: 'b'.repeat(40) } } }
+  ]) {
+    current = { ...project, canonical_deployment: invalid };
+    assert.equal(await productionDeployment(task, site), null);
+  }
+  current = project;
+  assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
+  assert.ok(requests.every(url => url === projects || url === projects + '/docs-site'));
+
+  requests.length = 0;
+  await assert.rejects(productionDeployment(task, { ...site, productionUrl: 'https://elsewhere.example.org/' }),
+    /GitHub deployment evidence HTTP 404/);
+  assert.deepEqual(requests, [githubDeployments]);
+  requests.length = 0;
+  current = { ...project, source: { type: 'github', config: { owner: 'another', repo_name: 'private-repo' } } };
+  await assert.rejects(productionDeployment(task, site), /GitHub deployment evidence HTTP 404/);
+  assert.deepEqual(requests, [projects + '/docs-site', githubDeployments]);
+  requests.length = 0;
+  await assert.rejects(productionDeployment(task, { ...site, deploymentProvider: 'vercel' }),
+    /GitHub deployment evidence HTTP 404/);
+  assert.deepEqual(requests, [githubDeployments]);
+} finally {
+  globalThis.fetch = existingFetch;
+}
+console.log('An unclassified GitHub Pages integration proves the exact deployed commit and keeps polling a bound project.');

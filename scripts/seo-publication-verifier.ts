@@ -4,7 +4,10 @@ import {
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestoreRateLimited } from './seo-delivery-throughput.js';
-import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment } from './seo-publication-evidence.js';
+import {
+  boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  matchingPagesProject, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
+} from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
 const proofToken = process.env.SEO_PUBLICATION_GITHUB_TOKEN?.trim() || token;
@@ -17,7 +20,7 @@ async function gh<T>(url: string): Promise<T> {
   return response.json() as Promise<T>;
 }
 
-async function successfulDeployment(task: SeoTaskRecord): Promise<{ sha: string; at: string } | null> {
+async function successfulDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>): Promise<{ sha: string; at: string } | null> {
   if (!task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
   const deployments = await gh<Array<{ id: number; sha: string; environment: string; created_at: string }>>(
     api(task.repo, '/deployments?environment=production&per_page=20')
@@ -73,7 +76,7 @@ async function listPagesProjects(): Promise<PagesProject[]> {
   return pagesProjects;
 }
 
-async function successfulPagesDeployment(task: SeoTaskRecord, productionUrl: string): Promise<{ sha: string; at: string } | null> {
+async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<{ sha: string; at: string } | null> {
   if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha) return null;
   const project = matchingPagesProject(await listPagesProjects(), task.repo, new URL(productionUrl).hostname);
   if (!project) return null;
@@ -89,6 +92,33 @@ async function successfulPagesDeployment(task: SeoTaskRecord, productionUrl: str
     }
   }
   return null;
+}
+
+export async function productionDeployment(
+  task: Pick<SeoTaskRecord, 'id' | 'repo' | 'resultCommitSha'>,
+  site: { deploymentProvider: string; productionUrl: string }
+): Promise<{ sha: string; at: string } | null> {
+  try {
+    if (site.deploymentProvider === 'cloudflare_pages') {
+      const deployed = await successfulPagesDeployment(task, site.productionUrl);
+      if (deployed) return deployed;
+    } else if (site.deploymentProvider === 'other' && task.resultCommitSha && cloudflareAccountId && cloudflareApiToken) {
+      const hostname = new URL(site.productionUrl).hostname;
+      const repository = task.repo;
+      const candidate = boundGitHubPagesProject(await listPagesProjects(), repository, hostname);
+      if (candidate) {
+        // Read the live project again on every poll: the cached project list can
+        // predate the deployment that the immediate verification is waiting for.
+        const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
+        if (boundGitHubPagesProject([current], repository, hostname)) {
+          return exactGitHubPagesProduction(current, task.resultCommitSha);
+        }
+      }
+    }
+  } catch (error) {
+    console.warn(`${task.id}: Cloudflare evidence unavailable: ${String(error)}; trying GitHub deployments.`);
+  }
+  return successfulDeployment(task);
 }
 
 function canonical(html: string): string | null {
@@ -151,16 +181,7 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
     console.log(`${task.id}: inactive site or repository mismatch; pending.`);
     return 'pending';
   }
-  let deployed: { sha: string; at: string } | null = null;
-  if (site.deploymentProvider === 'cloudflare_pages') {
-    try {
-      deployed = await successfulPagesDeployment(task, site.productionUrl);
-    } catch (error) {
-      // A broken Pages API must not hide existing successful GitHub evidence.
-      console.warn(`${task.id}: Cloudflare evidence unavailable: ${String(error)}; trying GitHub deployments.`);
-    }
-  }
-  deployed ??= await successfulDeployment(task);
+  const deployed = await productionDeployment(task, site);
   if (!deployed) {
     console.log(`${task.id}: no successful production deployment with matching/descendant SHA; pending.`);
     return 'pending';
