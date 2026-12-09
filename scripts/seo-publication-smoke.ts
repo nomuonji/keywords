@@ -74,7 +74,7 @@ const duplicateDomainSite = { ...site, productionUrl: `https://${duplicateDomain
 const duplicate = { ...project, name: 'claimed-first', domains: [duplicateDomain] };
 const firstPage = [duplicate, ...Array.from({ length: 9 }, (_, i) => ({ name: `unrelated-${i}` }))];
 const secondPage = [{ ...project, canonical_deployment: null }, { ...duplicate, name: 'claimed-later' }];
-let listing: 'http-error' | 'missing-info' | 'inconsistent' | 'short-page' | 'repeated-project' | 'over-limit' | 'complete' = 'http-error';
+let listing: 'http-error' | 'missing-info' | 'inconsistent' | 'short-page' | 'invalid-project' | 'repeated-project' | 'over-limit' | 'complete' = 'http-error';
 const existingFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -91,7 +91,8 @@ globalThis.fetch = async (input, init) => {
     const resultInfo = { page, per_page: 10, count: result.length, total_count: total, total_pages: Math.ceil(total / 10) };
     return Response.json({
       success: true,
-      result: listing === 'short-page' ? result.slice(1) : result,
+      result: listing === 'short-page' ? result.slice(1)
+        : listing === 'invalid-project' && page === 2 ? [project, {}] : result,
       result_info: listing === 'missing-info' ? undefined : resultInfo
     });
   }
@@ -105,7 +106,7 @@ globalThis.fetch = async (input, init) => {
 try {
   for (const [condition, pages] of [
     ['http-error', 2], ['missing-info', 1], ['inconsistent', 2], ['short-page', 1],
-    ['repeated-project', 2], ['over-limit', 1]
+    ['invalid-project', 2], ['repeated-project', 2], ['over-limit', 1]
   ] as const) {
     listing = condition;
     requests.length = 0;

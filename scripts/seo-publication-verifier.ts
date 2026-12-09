@@ -90,7 +90,8 @@ async function readPagesProjects(): Promise<PagesProject[]> {
       throw Error('Cloudflare Pages project pagination is incomplete');
     }
     for (const project of result) {
-      if (!project || !/^[a-z0-9][a-z0-9-]*$/.test(project.name) || projects.has(project.name)) {
+      if (!project || typeof project.name !== 'string'
+          || !/^[a-z0-9][a-z0-9-]*$/.test(project.name) || projects.has(project.name)) {
         throw Error('Cloudflare Pages project listing has an invalid or duplicate project');
       }
       projects.set(project.name, project);
