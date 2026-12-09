@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -32,6 +32,17 @@ assert.deepEqual(publicationTargetIds(undefined), []);
 assert.deepEqual(publicationTargetIds('task_1,task-2,task_1'), ['task_1', 'task-2']);
 assert.throws(() => publicationTargetIds('task_1,../main'), /Invalid immediate publication/);
 assert.throws(() => publicationTargetIds(Array.from({length:11}, (_, i) => 'task_'+i).join(',')), /Invalid immediate publication/);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: true, task_id: 'fixture-task' }), true);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: 'true', task_id: 'fixture-task' }), true);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: true, task_id: '' }), false);
+assert.equal(isExactPublicationDispatch('workflow_dispatch', { verification_only: false, task_id: 'fixture-task' }), false);
+assert.equal(isExactPublicationDispatch('schedule', { verification_only: true, task_id: 'fixture-task' }), false);
+assert.equal(publicationDispatchTarget({ inputs: { verification_only: 'true', task_id: 'fixture-task' } }), 'fixture-task');
+for (const task_id of ['', ' ', 'task_1,task_2', 'task_1,task_1', '../main', 'task\n::warning::fixture']) {
+  assert.throws(() => publicationDispatchTarget({ inputs: { verification_only: 'true', task_id } }), /publication Task IDs|one SEO Task ID/);
+}
+assert.throws(() => publicationDispatchTarget({ inputs: { verification_only: 'false', task_id: 'fixture-task' } }), /verification-only/);
+assert.throws(() => publicationDispatchTarget({}), /verification-only/);
 assert.equal(publicationWaitBudget(undefined), 240_000);
 assert.equal(publicationWaitBudget('0'), 0);
 assert.equal(publicationWaitBudget('9999999'), 240_000);
@@ -46,7 +57,7 @@ delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
 process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
 process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
 process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
-const { productionDeployment, publicEvidence } = await import('./seo-publication-verifier.js');
+const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt } = await import('./seo-publication-verifier.js');
 
 const finishedAt = '2026-01-03T00:00:00Z';
 const canonical = {
@@ -231,3 +242,41 @@ try {
   globalThis.fetch = existingFetch;
 }
 console.log('Publication verifier checks every Pages project page and only follows the exact target with optional trailing slash.');
+
+const receiptSite = { status: 'active', repository: 'example/private-repo', productionUrl: 'https://docs.example.org/' };
+const baseSha = 'a'.repeat(40);
+const childSha = 'b'.repeat(40);
+const completeReceipt = {
+  id: 'fixture-task', repo: receiptSite.repository, status: 'completed' as const, resultCommitSha: baseSha,
+  deploymentVerification: {
+    status: 'verified' as const, deployedCommitSha: childSha, checkedAt: '2026-01-03T00:00:00.000Z',
+    productionUrl: receiptSite.productionUrl, detail: 'public page passed; deployment=' + childSha
+  }
+};
+const ancestry = async (repository: string, base: string, head: string) => {
+  assert.equal(repository, receiptSite.repository);
+  if (base === baseSha && head === childSha) return { status: 'ahead' };
+  return { status: 'diverged' };
+};
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', completeReceipt, receiptSite, 'fixture-site', 'fixture-site', ancestry), true);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt,
+  deploymentVerification:{...completeReceipt.deploymentVerification,deployedCommitSha:baseSha,detail:'deployment='+baseSha}},
+  receiptSite, 'fixture-site', 'fixture-site', ancestry), true);
+const unrelatedSha = 'c'.repeat(40);
+const unrelated = {...completeReceipt,deploymentVerification:{...completeReceipt.deploymentVerification,deployedCommitSha:unrelatedSha,detail:'deployment='+unrelatedSha}};
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', unrelated, receiptSite, 'fixture-site', 'fixture-site', ancestry), false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', completeReceipt, receiptSite, 'fixture-site', 'other-site', ancestry), false);
+for (const [field, value] of [
+  ['id', 'another-task'], ['repo', 'another/repository'], ['resultCommitSha', 'bad'],
+  ['deployedCommitSha', 'bad'], ['checkedAt', 'yesterday'],
+  ['productionUrl', 'https://elsewhere.example/'], ['detail', 'missing deployment sha']
+] as const) {
+  const candidate = field === 'deployedCommitSha' || field === 'checkedAt' || field === 'productionUrl' || field === 'detail'
+    ? {...completeReceipt,deploymentVerification:{...completeReceipt.deploymentVerification,[field]:value}}
+    : {...completeReceipt,[field]:value};
+  assert.equal(await hasCompleteVerifiedReceipt('fixture-task', candidate as Parameters<typeof hasCompleteVerifiedReceipt>[1], receiptSite, 'fixture-site', 'fixture-site', ancestry), false, field);
+}
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceipt,status:'in_progress'},receiptSite,'fixture-site','fixture-site',ancestry),false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,{...receiptSite,status:'inactive'},'fixture-site','fixture-site',ancestry),false);
+assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,receiptSite,'fixture-site','fixture-site',async()=>{throw Error('compare unavailable')}),false);
+console.log('Selected receipts accept same SHA or proven descendant and reject unrelated SHA or changed task identity.');

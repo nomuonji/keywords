@@ -87,6 +87,24 @@ export function publicationTargetIds(input: string | undefined, limit = 10): str
   return [...new Set(values)];
 }
 
+export function isExactPublicationDispatch(eventName: string, eventInputs: unknown): boolean {
+  const inputs = eventInputs as { verification_only?: unknown; task_id?: unknown } | null;
+  return eventName === 'workflow_dispatch'
+    && (inputs?.verification_only === true || inputs?.verification_only === 'true')
+    && typeof inputs.task_id === 'string' && inputs.task_id.trim() !== '';
+}
+
+/** Validate the workflow_dispatch payload before taking the one-Task path. */
+export function publicationDispatchTarget(event: unknown): string {
+  const inputs = (event as { inputs?: { verification_only?: unknown; task_id?: unknown } } | null)?.inputs;
+  if ((inputs?.verification_only !== 'true' && inputs?.verification_only !== true) || typeof inputs.task_id !== 'string') {
+    throw Error('Expected a verification-only dispatch with one SEO Task ID');
+  }
+  const [id] = publicationTargetIds(inputs.task_id, 1);
+  if (!id) throw Error('Expected a verification-only dispatch with one SEO Task ID');
+  return id;
+}
+
 /** A bounded wait; even an accidentally huge configuration cannot hold Actions indefinitely. */
 export function publicationWaitBudget(value: string | undefined): number {
   const duration = Number(value ?? '240000');

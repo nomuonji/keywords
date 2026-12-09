@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
   optimizationEventList, optimizationEventUpdate
@@ -6,7 +7,7 @@ import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js
 import { firestoreRateLimited } from './seo-delivery-throughput.js';
 import {
   boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  matchingPagesProject, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
+  matchingPagesProject, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -198,6 +199,34 @@ async function fetchPublicTarget(target: URL): Promise<{ response: Response; fin
   }
 }
 
+export async function hasCompleteVerifiedReceipt(
+  requestedId: string,
+  task: Pick<SeoTaskRecord, 'id' | 'repo' | 'status' | 'resultCommitSha' | 'deploymentVerification'>,
+  registeredSite: { status: string; repository: string; productionUrl: string },
+  expectedSiteId: string,
+  actualSiteId: string,
+  compareCommits = async (repository: string, base: string, head: string) =>
+    gh<{ status?: string }>(api(repository, `/compare/${base}...${head}`))
+): Promise<boolean> {
+  const receipt = task.deploymentVerification;
+  if (task.id !== requestedId || task.status !== 'completed'
+      || task.repo !== registeredSite.repository
+      || registeredSite.status !== 'active' || actualSiteId !== expectedSiteId
+      || receipt.status !== 'verified'
+      || !/^[a-f0-9]{40}$/.test(task.resultCommitSha ?? '')
+      || !/^[a-f0-9]{40}$/.test(receipt.deployedCommitSha ?? '')
+      || !receipt.checkedAt || !Number.isFinite(Date.parse(receipt.checkedAt))
+      || receipt.productionUrl !== registeredSite.productionUrl
+      || !receipt.detail.includes(`deployment=${receipt.deployedCommitSha}`)) return false;
+  if (receipt.deployedCommitSha === task.resultCommitSha) return true;
+  try {
+    const relation = await compareCommits(task.repo, task.resultCommitSha!, receipt.deployedCommitSha!);
+    return relation.status === 'ahead';
+  } catch {
+    return false;
+  }
+}
+
 export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
@@ -329,7 +358,28 @@ async function verifyNewlyCompletedTasks(ids: string[]) {
   }
 }
 
-if (token) {
+if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
+  if (!token) throw Error('Publication verifier credentials are unavailable');
+  const id = publicationDispatchTarget(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf-8')));
+  if (process.env.GITHUB_ACTIONS === 'true') console.log(`::add-mask::${id}`);
+  const task = await seoTaskGet({ id });
+  if (task.status !== 'completed') throw Error('Selected SEO Task has not completed');
+  const initialIdentity = {
+    id: task.id,
+    repo: task.repo,
+    siteId: task.siteId,
+    resultCommitSha: task.resultCommitSha
+  };
+  if (task.deploymentVerification.status !== 'verified') await verify(task, true);
+  const current = await seoTaskGet({ id });
+  const site = await siteRegistryGet({ id: current.siteId });
+  if (current.id !== initialIdentity.id || current.repo !== initialIdentity.repo
+      || current.siteId !== initialIdentity.siteId || current.resultCommitSha !== initialIdentity.resultCommitSha
+      || !await hasCompleteVerifiedReceipt(id, current, site, initialIdentity.siteId, current.siteId)) {
+    throw Error('Selected SEO Task has an incomplete, changed, or mismatched verified publication receipt');
+  }
+  console.log('Selected SEO Task has verified production evidence.');
+} else if (token) {
   if (!cloudflareAccountId || !cloudflareApiToken) {
     console.error('::error::Publication verifier is missing CLOUDFLARE_ACCOUNT_ID and/or CLOUDFLARE_API_TOKEN in the keywords Actions environment. Most sites publish via Cloudflare Pages; configure the repository variable and read-only repository secret to enable provider-specific production proof. GitHub deployments alone are not sufficient for these sites.');
     // Do not report a healthy green publication run when its provider cannot
