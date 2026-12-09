@@ -37,3 +37,197 @@ assert.equal(publicationWaitBudget('0'), 0);
 assert.equal(publicationWaitBudget('9999999'), 240_000);
 assert.throws(() => publicationWaitBudget('-1'), /Invalid publication wait/);
 console.log('Immediate publication handoff accepts exact deduped IDs and bounds polling.');
+
+assert.equal(completedProductionPagesDeployment({ ...production, is_skipped: true }), null);
+
+// Use the same provider-routing entry point as the publication verifier.
+// Values are synthetic, and no request can leave the fixture.
+delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
+process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
+process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
+process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
+const { productionDeployment, publicEvidence } = await import('./seo-publication-verifier.js');
+
+const finishedAt = '2026-01-03T00:00:00Z';
+const canonical = {
+  ...production,
+  is_skipped: false,
+  latest_stage: { ...production.latest_stage, ended_on: finishedAt },
+  deployment_trigger: { type: 'github:push', metadata: { branch: 'main', commit_hash: sha, commit_dirty: false } }
+};
+const project = {
+  name: 'docs-site',
+  source: { type: 'github', config: { owner: 'example', repo_name: 'private-repo' } },
+  domains: ['docs.example.org'],
+  production_branch: 'main',
+  canonical_deployment: canonical
+};
+let current: import('./seo-publication-evidence.js').PagesProject = project;
+const task = { id: 'fixture', repo: 'example/private-repo', resultCommitSha: sha };
+const site = { deploymentProvider: 'other', productionUrl: 'https://docs.example.org/' };
+const requests: string[] = [];
+const githubDeployments = 'https://api.github.com/repos/example/private-repo/deployments?environment=production&per_page=20';
+const projects = 'https://api.cloudflare.com/client/v4/accounts/fixture-account/pages/projects';
+const pageUrl = (page: number) => `${projects}?page=${page}&per_page=10`;
+const duplicateDomain = 'duplicate.example.org';
+const duplicateDomainSite = { ...site, productionUrl: `https://${duplicateDomain}/` };
+const duplicate = { ...project, name: 'claimed-first', domains: [duplicateDomain] };
+const firstPage = [duplicate, ...Array.from({ length: 9 }, (_, i) => ({ name: `unrelated-${i}` }))];
+const secondPage = [{ ...project, canonical_deployment: null }, { ...duplicate, name: 'claimed-later' }];
+let listing: 'http-error' | 'missing-info' | 'inconsistent' | 'short-page' | 'invalid-project' | 'repeated-project' | 'over-limit' | 'complete' = 'http-error';
+const existingFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = String(input);
+  requests.push(url);
+  if (url.startsWith(projects)) {
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-pages-token');
+    assert.equal(init?.redirect, 'error');
+  }
+  if (url === pageUrl(1) || url === pageUrl(2)) {
+    const page = url === pageUrl(1) ? 1 : 2;
+    if (listing === 'http-error' && page === 2) return new Response(null, { status: 503 });
+    const result = page === 1 ? firstPage : listing === 'repeated-project' ? [project, duplicate] : secondPage;
+    const total = listing === 'over-limit' ? 101 : listing === 'inconsistent' && page === 2 ? 13 : 12;
+    const resultInfo = { page, per_page: 10, count: result.length, total_count: total, total_pages: Math.ceil(total / 10) };
+    return Response.json({
+      success: true,
+      result: listing === 'short-page' ? result.slice(1)
+        : listing === 'invalid-project' && page === 2 ? [project, {}] : result,
+      result_info: listing === 'missing-info' ? undefined : resultInfo
+    });
+  }
+  if (url === projects + '/docs-site') return Response.json({ success: true, result: current });
+  if (url === githubDeployments) {
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-github-token');
+    return new Response(null, { status: 404 });
+  }
+  assert.fail('Unexpected request to ' + url);
+};
+try {
+  for (const [condition, pages] of [
+    ['http-error', 2], ['missing-info', 1], ['inconsistent', 2], ['short-page', 1],
+    ['invalid-project', 2], ['repeated-project', 2], ['over-limit', 1]
+  ] as const) {
+    listing = condition;
+    requests.length = 0;
+    assert.equal(await productionDeployment(task, site), null, condition);
+    assert.deepEqual(requests, Array.from({ length: pages }, (_, i) => pageUrl(i + 1)));
+  }
+  listing = 'complete';
+  requests.length = 0;
+  assert.equal(await productionDeployment(task, duplicateDomainSite), null);
+  assert.deepEqual(requests, [pageUrl(1), pageUrl(2)]);
+  assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
+  assert.deepEqual(requests, [pageUrl(1), pageUrl(2), projects + '/docs-site']);
+
+  // A bound project waiting for a production deployment must stay eligible for
+  // polling, even when the workflow's GitHub token would get a 404.
+  current = { ...project, canonical_deployment: null };
+  assert.equal(await productionDeployment(task, site), null);
+  for (const invalid of [
+    { ...canonical, environment: 'preview' },
+    { ...canonical, is_skipped: true },
+    { ...canonical, latest_stage: { name: 'deploy', status: 'active' } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger, type: 'ad_hoc' } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, branch: 'preview' } } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, commit_dirty: true } } },
+    { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+      metadata: { ...canonical.deployment_trigger.metadata, commit_hash: 'b'.repeat(40) } } }
+  ]) {
+    current = { ...project, canonical_deployment: invalid };
+    assert.equal(await productionDeployment(task, site), null);
+  }
+  current = project;
+  assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
+  assert.ok(requests.every(url => [pageUrl(1), pageUrl(2), projects + '/docs-site'].includes(url)));
+
+  requests.length = 0;
+  await assert.rejects(productionDeployment(task, { ...site, productionUrl: 'https://elsewhere.example.org/' }),
+    /GitHub deployment evidence HTTP 404/);
+  assert.deepEqual(requests, [githubDeployments]);
+  requests.length = 0;
+  current = { ...project, source: { type: 'github', config: { owner: 'another', repo_name: 'private-repo' } } };
+  assert.equal(await productionDeployment(task, site), null);
+  assert.deepEqual(requests, [projects + '/docs-site']);
+  requests.length = 0;
+  await assert.rejects(productionDeployment(task, { ...site, deploymentProvider: 'vercel' }),
+    /GitHub deployment evidence HTTP 404/);
+  assert.deepEqual(requests, [githubDeployments]);
+} finally {
+  globalThis.fetch = existingFetch;
+}
+console.log('An unclassified GitHub Pages integration proves the exact deployed commit and keeps polling a bound project.');
+
+const query = '?lang=ja%2Bfoo&version=1';
+const target = 'https://docs.example.org/article' + query;
+const slashTarget = 'https://docs.example.org/article/' + query;
+const publicTask = { targetUrls: [target], acceptanceChecks: [] };
+const otherArticle = 'https://docs.example.org/different' + query;
+function htmlAt(url: string): Response {
+  const response = new Response(`<link rel="canonical" href="${url}"><main>${'text '.repeat(100)}</main>`, {
+    headers: { 'content-type': 'text/html' }
+  });
+  Object.defineProperty(response, 'url', { value: url });
+  return response;
+}
+
+try {
+  for (const [destination, error] of [
+    [otherArticle, /public_redirect_target_mismatch/],
+    ['https://docs.example.org/' + query, /public_redirect_target_mismatch/],
+    ['https://docs.example.org/article/?version=1&lang=ja%2Bfoo', /public_redirect_target_mismatch/],
+    ['https://docs.example.org/article/', /public_redirect_target_mismatch/],
+    ['https://redirect.example.org/article' + query, /public_redirect_outside_site/],
+    ['https://preview.docs-site.pages.dev/article' + query, /public_redirect_outside_site/],
+    ['https://user@docs.example.org/article' + query, /public_redirect_outside_site/]
+  ] as const) {
+    requests.length = 0;
+    globalThis.fetch = async (input, init) => {
+      assert.equal(init?.redirect, 'manual');
+      assert.equal(init?.headers, undefined);
+      const url = String(input);
+      requests.push(url);
+      // The wrong page would have returned a valid 200 plus matching canonical.
+      return url === target ? Response.redirect(destination, 302) : htmlAt(url);
+    };
+    await assert.rejects(publicEvidence(publicTask, site.productionUrl), error);
+    assert.deepEqual(requests, [target]);
+  }
+
+  requests.length = 0;
+  globalThis.fetch = async input => {
+    requests.push(String(input));
+    return htmlAt(otherArticle);
+  };
+  await assert.rejects(publicEvidence(publicTask, site.productionUrl), /public_response_url_mismatch/);
+  assert.deepEqual(requests, [target]);
+
+  requests.length = 0;
+  globalThis.fetch = async (input, init) => {
+    const url = String(input);
+    requests.push(url);
+    assert.equal(init?.redirect, 'manual');
+    return url === target ? Response.redirect(slashTarget, 308) : htmlAt(slashTarget);
+  };
+  assert.match(await publicEvidence(publicTask, site.productionUrl), /HTTP\/body\/canonical passed/);
+  assert.deepEqual(requests, [target, slashTarget]);
+
+  requests.length = 0;
+  globalThis.fetch = async input => {
+    const url = String(input);
+    requests.push(url);
+    return Response.redirect(url === target ? slashTarget : target, 308);
+  };
+  await assert.rejects(publicEvidence(publicTask, site.productionUrl), /public_redirect_loop/);
+  assert.deepEqual(requests, [target, slashTarget]);
+
+  requests.length = 0;
+  await assert.rejects(publicEvidence({ ...publicTask, targetUrls: ['https://preview.docs-site.pages.dev/article'] }, site.productionUrl),
+    /target_outside_registered_site/);
+  assert.deepEqual(requests, []);
+} finally {
+  globalThis.fetch = existingFetch;
+}
+console.log('Publication verifier checks every Pages project page and only follows the exact target with optional trailing slash.');
