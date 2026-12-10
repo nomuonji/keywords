@@ -13,6 +13,8 @@ import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, 
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
+import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
+
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
 const ACTIONS_MARKER = 'Action-Ref-Handoff: v1\n';
 const isBranchFallback = (task: SeoTaskRecord) => task.deliveryHandoff?.validationSummary.startsWith(BRANCH_HANDOFF_MARKER) === true;
@@ -356,8 +358,10 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   const commit = await gh<{ message: string; parents: { sha: string }[] }>(
     api(task.repo, `/git/commits/${h.headSha}`)
   );
-  if (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
-      || commit.parents[0].sha !== h.baseSha) throw Error(`Invalid prepared commit ${task.id}`);
+  const misplacedMarker = recoverablePreparedSubjectError(task, existingSha, defaultHead, commit);
+  if (h.lastError && !misplacedMarker) return existingSha;
+  if (!misplacedMarker && (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
+      || commit.parents[0].sha !== h.baseSha)) throw Error(`Invalid prepared commit ${task.id}`);
   const compare = await gh<{
     status: string; ahead_by: number; behind_by: number;
     merge_base_commit: { sha: string }; files: { filename: string }[];
@@ -378,6 +382,33 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
       || current.deliveryHandoff.headSha !== h.headSha
       || current.deliveryHandoff.baseSha !== h.baseSha) {
     console.log(`Waiting: ${task.id} checkpoint changed`);
+    return existingSha;
+  }
+  if (misplacedMarker) {
+    // This path NEVER writes a Git ref. Preserve the rejected SHA/checkpoint;
+    // only the central owner may release the Worker for a new verified receipt.
+    if (current.deliveryHandoff.branch !== h.branch ||
+        !recoverablePreparedSubjectError(current, existingSha, defaultHead, commit)) return existingSha;
+    let latestBranch: string | null;
+    try { latestBranch = await branchSha(task.repo, h.branch); }
+    catch (error) {
+      if (!/GitHub 404 Not Found/.test(String(error))) throw error;
+      latestBranch = null;
+    }
+    const latestMain = await branchSha(task.repo, repository.default_branch);
+    if (!recoverablePreparedSubjectError(current, latestBranch, latestMain, commit)) return existingSha;
+    const message = `Invalid prepared subject for ${task.id}: [CF-Pages-Skip] must be the prefix. No branch exists; original commit ${h.headSha} preserved for Worker correction.`;
+    if (dryRun) {
+      console.log(`[dry-run] would mark ${task.id} ci_failed: ${message}`);
+      return existingSha;
+    }
+    await seoTaskUpdate({
+      id: current.id,
+      expectedRevision: current.revision,
+      claimRunId: current.executionClaim?.runId,
+      deliveryHandoff: nextHandoff(current.deliveryHandoff, { state: 'ci_failed', lastError: message }),
+      appendHistory: { actor: 'seo_delivery_controller', event: 'delivery_failed', detail: message }
+    });
     return existingSha;
   }
   if (dryRun) {
@@ -471,8 +502,14 @@ async function reconcilePushPending(task: SeoTaskRecord, activeSites: Awaited<Re
     return task;
   }
   if (isPreparedRefHandoff(task)) {
+    // A recorded generic commit error may be inspected only to confirm a
+    // deterministic misplaced-marker failure; pushPreparedRef cannot write
+    // refs from a checkpoint with lastError. All other preflight checks stay.
+    const probeTask = recordedPreparedSubjectProbe(task)
+      ? { ...task, deliveryHandoff: { ...handoff, lastError: '' } }
+      : task;
     const gateError = preparedRefHandoffPreflight(
-      task, activeSites,
+      probeTask, activeSites,
       process.env.SEO_PREPARED_REF_HANDOFF_ENABLED,
       process.env.SEO_PREPARED_REF_HANDOFF_NOT_BEFORE
     );

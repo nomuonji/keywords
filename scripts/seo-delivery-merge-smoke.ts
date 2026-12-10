@@ -5,6 +5,8 @@ import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestore
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
+import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
+
 const sample={id:'task-123',title:'[CF-Pages-Skip] Fix real content',siteId:'wiki-shikaku-wiki'};
 for(const method of ['squash','merge'] as const){
   const payload=seoDeliveryMergePayload(sample,'abc123',method);
@@ -362,3 +364,38 @@ assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')>controller.indexOf('c
 assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')<controller.indexOf('const summary = await verifySeoSiteBuild'));
 assert.match(controller,/recoverySweepCandidates\(candidates, recoveryBudget\.probeLimit\)/);
 console.log('Recovery probe/build budget regression passed: skip waiting tasks, cap costly attempts, respect start window');
+
+const subjectFixture = {
+  ...checkedFixture,
+  gitOperationCheckpointRequired: true,
+  gitOperationCheckpoint: { ...checkedFixture.gitOperationCheckpoint!, transport: 'prepared' }
+} as SeoTaskRecord;
+const subjectBase = subjectFixture.deliveryHandoff.baseSha!;
+const misplaced = { message: 'Improve existing article [CF-Pages-Skip]', parents: [{ sha: subjectBase }] };
+assert.equal(recoverablePreparedSubjectError(subjectFixture, null, subjectBase, misplaced), true);
+for (const commit of [
+  { ...misplaced, message: '[CF-Pages-Skip] Improve existing article' },
+  { ...misplaced, message: 'Improve existing article' },
+  { ...misplaced, parents: [{ sha: 'f'.repeat(40) }] },
+  { ...misplaced, parents: [ {sha: subjectBase}, {sha: 'f'.repeat(40)} ] }
+]) assert.equal(recoverablePreparedSubjectError(subjectFixture, null, subjectBase, commit), false);
+assert.equal(recoverablePreparedSubjectError(subjectFixture, subjectBase, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError(subjectFixture, null, 'f'.repeat(40), misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, history: [{ actor:'worker', event:'safety_write_rejected_task_cancelled', at:rollout, detail:'Rejected' }] }, null, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, deliveryHandoff: { ...subjectFixture.deliveryHandoff, lastError: 'permission denied' } }, null, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, gitOperationCheckpoint: { ...subjectFixture.gitOperationCheckpoint!, headSha: 'f'.repeat(40) } }, null, subjectBase, misplaced), false);
+assert.ok(controller.indexOf('if (misplacedMarker) {') < controller.indexOf('const refPath = `/git/refs/heads/'));
+assert.match(controller, /if \(misplacedMarker\) \{[\s\S]*?state: 'ci_failed',[\s\S]*?return existingSha;/);
+console.log('Prepared subject recovery regression: correctable pre-ref validation failure only; never push malformed commit');
+
+const priorDetail = `Invalid prepared commit ${subjectFixture.id}`;
+const recordedFixture = { ...subjectFixture,
+  deliveryHandoff: { ...subjectFixture.deliveryHandoff, lastError: priorDetail },
+  history: [{ actor: 'seo_delivery_controller', event: 'delivery_controller_error', detail: priorDetail, at: rollout }]
+} as SeoTaskRecord;
+assert.equal(recordedPreparedSubjectProbe(recordedFixture), true);
+assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase, misplaced), true);
+assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase, { ...misplaced, message: '[CF-Pages-Skip] Valid' }), false);
+assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [] }), false);
+assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [...recordedFixture.history, { actor: 'worker', event: 'safety_write_rejected_task_cancelled', detail: 'Denied', at: rollout }] }), false);
+assert.match(controller, /if \(h\.lastError && !misplacedMarker\) return existingSha;/);
