@@ -430,6 +430,8 @@ try {
   assert.equal(batchCompleted.gitOperationCheckpoint?.phase,'handed_off');
   assert.equal(batchCompleted.executionClaim,null);
   assert.equal(batchCompleted.deploymentVerification.status,'pending');
+  // Isolate this synthetic completed Task from the subsequent query-volume fixture.
+  docs.delete(`${root}seoTasks/${batchReady.id}`);
 
   const interruptedReady = await seoTaskCreate({
     id: 'seo-unresolved-write-test', siteId: 'site-a',
