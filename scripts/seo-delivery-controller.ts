@@ -10,7 +10,7 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -109,7 +109,7 @@ async function createPull(task: SeoTaskRecord, base: string, handoff: SeoTaskDel
         `Validation: ${handoff.validationSummary || 'No additional summary recorded.'}`,
         '',
         'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.',
-        'Content-bearing changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner before merge. See the current Planner Manual.'
+        'Major/high-risk content changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner. Bounded existing-content maintenance may use central CI without a separate positive receipt; explicit review objections remain binding.'
       ].join('\n')
     })
   });
@@ -582,7 +582,7 @@ async function reconcilePushPending(task: SeoTaskRecord, activeSites: Awaited<Re
   return promoted;
 }
 
-async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<typeof siteRegistryList>>['items']) {
+async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<typeof siteRegistryList>>['items'], takeDeliveryAttempt:()=>boolean=()=>true) {
   const handoff = task.deliveryHandoff;
   if (!handoff || !['branch_ready', 'pr_open'].includes(handoff.state)) return;
   // Post-cutover must use either the validated prepared ref or the task-bound
@@ -776,7 +776,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   if(!reviewFiles.length || reviewFiles.length>=1000 || (typeof freshPr.changed_files==='number'&&reviewFiles.length!==freshPr.changed_files)) {
     console.log(`Waiting: ${task.id} complete editorial diff scope unavailable.`);return;
   }
-  const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles);
+  const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles,task.repo);
   const checkEditorial=async()=>{
     const reviews: EditorialReview[]=[];
     for(let page=1;page<=10;page++) {
@@ -784,14 +784,18 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       reviews.push(...rows);if(rows.length<100)break;
     }
     if(reviews.length>=1000)return {status:'wait' as const,reason:'review pagination limit'};
-    return editorialMergeDecision({headSha:handoff.headSha!,baseSha:currentMainSha,files:reviewFiles,reviews,owner:ownerOf(task.repo)});
+    return editorialMergeDecision({headSha:handoff.headSha!,baseSha:currentMainSha,files:reviewFiles,reviews,owner:ownerOf(task.repo),allowMissingReview:!editorialRequired});
   };
-  if(editorialRequired){
+  {
     const decision=await checkEditorial();
     if(decision.status==='revise'){if(!dryRun)await markFailed(task,`Editorial review #${decision.reviewId}: ${decision.reason}`);return;}
     if(decision.status!=='pass'){console.log(`Waiting: ${task.id} PR #${pr.number}: ${decision.reason}`);return;}
-    console.log(`Editorial gate passed for ${task.id} review #${decision.reviewId}`);
+    console.log(`Editorial release gate for ${task.id}: ${decision.reason}${decision.reviewId ? ' review #'+decision.reviewId : ''}`);
   }
+
+  // Only candidates that reached the actual build/merge lane consume the
+  // expensive recovery allowance. Exact dispatch is unaffected.
+  if(!takeDeliveryAttempt()){console.log(`Waiting: ${task.id} recovery build/merge budget exhausted.`);return;}
 
   // GitHub mergeability only proves that git can merge. Build the exact
   // immutable PR head and inspect generated target HTML before merge.
@@ -841,7 +845,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     return;
   }
   // A review can be withdrawn or superseded while the build runs.
-  if(editorialRequired){const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
+  {const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
   let mergeResult: { sha?: string; merged: boolean; message?: string };
   try {
     mergeResult = await mergePull(task, pr.number, handoff.headSha, mergeMethod(info));
@@ -906,6 +910,7 @@ async function main() {
 
   // Query the small delivery queue before reading the site registry. A routine
   // idle cron now performs one status query rather than scanning every site.
+  const recoveryBudget = recoveryAttemptBudget(maxTasks,Date.now());
   const initialInProgress = (await seoTaskList({ status: 'in_progress', limit: 100 })).items;
 
   // Keep the exact Task records returned by the initial read. Reusing the
@@ -965,9 +970,12 @@ async function main() {
     }
   }
 
-  const tasks = candidates.slice(0, maxTasks);
-  console.log(`SEO delivery controller found ${tasks.length} eligible task(s) after push reconciliation.`);
+  // Rotate the bounded sweep instead of retrying a blocked prefix forever.
+  // Exact dispatch above remains targeted and does not use this selector.
+  const tasks = recoverySweepCandidates(candidates, recoveryBudget.probeLimit);
+  console.log(`SEO delivery controller selected ${tasks.length}/${candidates.length} eligible task(s) after push reconciliation (rotating recovery sweep): ${tasks.map(task => task.id).join(', ')}`);
   for (const task of tasks) {
+    if(!recoveryBudget.canProbe(Date.now()))break;
     try {
       // A Task could be cancelled or otherwise changed since the initial
       // list; never create a PR from a stale in-memory snapshot.
@@ -980,7 +988,7 @@ async function main() {
       }
       const site = await siteRegistryGet({ id: current.siteId });
       if (site.status !== 'active' || site.repository !== current.repo) continue;
-      await processTask(current, [site]);
+      await processTask(current, [site],()=>recoveryBudget.take(Date.now()));
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       console.error(`Task ${task.id} controller error: ${message}`);
@@ -993,6 +1001,8 @@ async function main() {
       }
     }
   }
+
+  console.log(`Recovery build/merge attempts: ${recoveryBudget.used()}/${maxTasks}; bounded probe limit ${recoveryBudget.probeLimit}.`);
 
   // Already cleaned at markCompleted(). A broad completed-task sweep on
   // every run wastes GitHub API calls and slows down real deliveries.

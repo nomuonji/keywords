@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
+import { approvedStaticNodeProfile } from './seo-static-node-profile.js';
 
 const SAFE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -109,12 +110,15 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     }
 
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as {
-      dependencies?: Record<string, string>; scripts?: Record<string, string>;
+      name?: string; dependencies?: Record<string, string>; scripts?: Record<string, string>;
+      devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string>;
+      peerDependencies?: Record<string, string>; workspaces?: unknown;
     };
     const astro = Boolean(pkg.dependencies?.astro);
     const docusaurus = Boolean(pkg.dependencies?.['@docusaurus/core']);
     const next = Boolean(pkg.dependencies?.next);
-    if (!astro && !docusaurus && !next) throw Error('No approved site build profile for this repository');
+    const staticNode = !astro && !docusaurus && !next && approvedStaticNodeProfile(task, pkg);
+    if (!astro && !docusaurus && !next && !staticNode) throw Error('No approved site build profile for this repository');
     if (!pkg.scripts?.build) throw Error('Approved site profile lacks a build script');
     // A committed npm lockfile gets reproducible npm ci. Several existing
     // Astro repos legitimately use npm without a committed lockfile; run the
@@ -132,7 +136,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
     await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const generated = astro ? 'dist' : docusaurus ? 'build' : '.next/server/app';
+    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : '.next/server/app';
     const output = join(root, generated);
     let containerId = '';
     try {
@@ -140,7 +144,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
         'create', '--security-opt=no-new-privileges', '--cap-drop=ALL',
         '--pids-limit=256', '--memory=4g', '--cpus=2',
         '-w', '/work', 'node:22-bookworm',
-        'sh', '-lc', `${installCommand} && npm run build`
+        'sh', '-lc', staticNode ? 'npm run build' : `${installCommand} && npm run build`
       ], root, 120_000);
       // docker create may emit image-pull logs before its 64-hex container ID.
       containerId = createOutput.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
@@ -170,7 +174,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
       // Optional text/link assertions supplement real build, route and canonical checks.
       verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
     }
-    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target/canonical checks.`;
+    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'Yohaku static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target/canonical checks.`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { verifyGeneratedPage } from './seo-site-ci.js';
+import { approvedStaticNodeProfile, YOHaku_BUILD } from './seo-static-node-profile.js';
 
 const url = 'https://example.com/guides/a/';
 const check = [{ url, containsText: 'Evidence-based article correction', internalLinks: ['https://example.com/guides/b/'] }];
@@ -15,3 +16,28 @@ assert.throws(() => verifyGeneratedPage(page, 'https://another.example/guides/a'
 assert.throws(() => verifyGeneratedPage(page.replace(url, 'https://example.com/other/'), url, []), /Canonical mismatch/);
 assert.throws(() => verifyGeneratedPage('<html><head></head></html>', url, []), /body missing/);
 console.log('Central generated-page route/canonical smoke passed (optional assertions)');
+
+const yohakuTask = { repo: 'nomuonji/yohaku-blog', siteId: 'yohaku', targetUrls: ['https://yohaku.antonbase.com/c/work/'] };
+const yohakuPkg = { name: 'yohaku', scripts: { build: 'node scripts/check-content-scope.mjs && node scripts/prepare-og-photos.mjs && node build.mjs && node scripts/check-landing-focus.mjs' } };
+assert.equal(YOHaku_BUILD, yohakuPkg.scripts.build);
+assert.equal(approvedStaticNodeProfile(yohakuTask, yohakuPkg), true);
+for (const task of [
+  { ...yohakuTask, repo: 'other/yohaku-blog' },
+  { ...yohakuTask, siteId: 'other' },
+  { ...yohakuTask, targetUrls: [] },
+  ...['http://yohaku.antonbase.com/', 'https://yohaku.antonbase.com.evil.example/', 'https://user@yohaku.antonbase.com/', 'https://yohaku.antonbase.com/?x=1', 'https://yohaku.antonbase.com/#x', 'bad'].map(url => ({ ...yohakuTask, targetUrls: [url] })),
+]) assert.equal(approvedStaticNodeProfile(task, yohakuPkg), false);
+for (const pkg of [
+  { ...yohakuPkg, name: 'other' },
+  { ...yohakuPkg, scripts: { build: 'node build.mjs' } },
+  { ...yohakuPkg, scripts: { ...yohakuPkg.scripts, prebuild: 'node extra.js' } },
+  { ...yohakuPkg, scripts: { ...yohakuPkg.scripts, postbuild: 'node extra.js' } },
+  { ...yohakuPkg, dependencies: { x: '1' } },
+  { ...yohakuPkg, devDependencies: { x: '1' } },
+  { ...yohakuPkg, optionalDependencies: { x: '1' } },
+  { ...yohakuPkg, peerDependencies: { x: '1' } },
+  { ...yohakuPkg, workspaces: [] },
+]) assert.equal(approvedStaticNodeProfile(yohakuTask, pkg), false);
+assert.doesNotThrow(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/c/work/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []));
+assert.throws(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []), /Canonical mismatch/);
+console.log('Yohaku static Node allowlist and canonical rejection smoke passed');
