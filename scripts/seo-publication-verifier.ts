@@ -1,10 +1,14 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
   optimizationEventList, optimizationEventUpdate
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
-import { firestoreRateLimited } from './seo-delivery-throughput.js';
+import { reportFirestoreQuota } from './seo-delivery-throughput.js';
+
+const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, line => {
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
+});
 import {
   boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
   matchingPagesProject, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
@@ -336,7 +340,7 @@ async function verifyNewlyCompletedTasks(ids: string[]) {
         const result = await verify(task, true);
         if (result === 'verified' || result === 'skipped' || result === 'failed') outstanding.delete(id);
       } catch (error) {
-        if (firestoreRateLimited(error)) {
+        if (publicationQuotaBlocked(error)) {
           console.warn('Firestore 429: defer immediate publication checks to scheduled recovery.');
           return;
         }
@@ -391,10 +395,9 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     if (immediateIds.length) {
       await verifyNewlyCompletedTasks(immediateIds);
     } else {
-    const [pending, failed] = await Promise.all([
-      seoTaskList({ status: 'completed', deploymentVerificationStatus: 'pending', limit: 100 }),
-      seoTaskList({ status: 'completed', deploymentVerificationStatus: 'failed', limit: 100 })
-    ]);
+    // Do not start the second query while the first may be quota-blocked.
+    const pending = await seoTaskList({ status: 'completed', deploymentVerificationStatus: 'pending', limit: 100 });
+    const failed = await seoTaskList({ status: 'completed', deploymentVerificationStatus: 'failed', limit: 100 });
     // Sweep different due Tasks every 2h even when a blocked Task cannot
     // produce fresh evidence (and therefore must not be rewritten to Firestore).
     const due = duePublicationBatch([...pending.items, ...failed.items], Date.now(), 12);
@@ -402,7 +405,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     for (const task of due) {
       try { await verify(task); }
       catch (error) {
-        if (firestoreRateLimited(error)) { console.warn('Firestore 429: publication batch stopped.'); quotaStopped = true; break; }
+        if (publicationQuotaBlocked(error)) { console.warn('Firestore 429: publication batch stopped.'); quotaStopped = true; break; }
         console.error(`${task.id}: publication evidence unavailable: ${String(error)}`);
       }
     }
@@ -417,7 +420,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
       .slice(0, 4)) {
       try { await connectEvent(task, task.deploymentVerification.checkedAt!); }
       catch (error) {
-        if (firestoreRateLimited(error)) { console.warn('Firestore 429: event reconciliation stopped.'); break; }
+        if (publicationQuotaBlocked(error)) { console.warn('Firestore 429: event reconciliation stopped.'); break; }
         console.error(`${task.id}: event reconciliation unavailable: ${String(error)}`);
       }
     }
@@ -425,7 +428,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     console.log(`Publication verifier considered ${due.length} due Task(s).`);
     }
   } catch (error) {
-    if (firestoreRateLimited(error)) console.warn('Firestore 429: publication batch skipped.');
+    if (publicationQuotaBlocked(error)) console.warn('Firestore 429: publication batch skipped.');
     else throw error;
   }
 } else {
