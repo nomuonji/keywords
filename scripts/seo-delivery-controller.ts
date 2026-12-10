@@ -109,7 +109,7 @@ async function createPull(task: SeoTaskRecord, base: string, handoff: SeoTaskDel
         `Validation: ${handoff.validationSummary || 'No additional summary recorded.'}`,
         '',
         'The Worker did not create or merge this PR; this controller owns PR/CI/merge delivery.',
-        'Content-bearing changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner before merge. See the current Planner Manual.'
+        'Major/high-risk content changes require a separate exact-head/base Editorial-Review: v1 by the Manager or owner. Bounded existing-content maintenance may use central CI without a separate positive receipt; explicit review objections remain binding.'
       ].join('\n')
     })
   });
@@ -776,7 +776,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   if(!reviewFiles.length || reviewFiles.length>=1000 || (typeof freshPr.changed_files==='number'&&reviewFiles.length!==freshPr.changed_files)) {
     console.log(`Waiting: ${task.id} complete editorial diff scope unavailable.`);return;
   }
-  const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles);
+  const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles,task.repo);
   const checkEditorial=async()=>{
     const reviews: EditorialReview[]=[];
     for(let page=1;page<=10;page++) {
@@ -784,13 +784,13 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       reviews.push(...rows);if(rows.length<100)break;
     }
     if(reviews.length>=1000)return {status:'wait' as const,reason:'review pagination limit'};
-    return editorialMergeDecision({headSha:handoff.headSha!,baseSha:currentMainSha,files:reviewFiles,reviews,owner:ownerOf(task.repo)});
+    return editorialMergeDecision({headSha:handoff.headSha!,baseSha:currentMainSha,files:reviewFiles,reviews,owner:ownerOf(task.repo),allowMissingReview:!editorialRequired});
   };
-  if(editorialRequired){
+  {
     const decision=await checkEditorial();
     if(decision.status==='revise'){if(!dryRun)await markFailed(task,`Editorial review #${decision.reviewId}: ${decision.reason}`);return;}
     if(decision.status!=='pass'){console.log(`Waiting: ${task.id} PR #${pr.number}: ${decision.reason}`);return;}
-    console.log(`Editorial gate passed for ${task.id} review #${decision.reviewId}`);
+    console.log(`Editorial release gate for ${task.id}: ${decision.reason}${decision.reviewId ? ' review #'+decision.reviewId : ''}`);
   }
 
   // GitHub mergeability only proves that git can merge. Build the exact
@@ -841,7 +841,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     return;
   }
   // A review can be withdrawn or superseded while the build runs.
-  if(editorialRequired){const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
+  {const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
   let mergeResult: { sha?: string; merged: boolean; message?: string };
   try {
     mergeResult = await mergePull(task, pr.number, handoff.headSha, mergeMethod(info));
