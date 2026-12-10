@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-09",
-  "generatedAt": "2026-12-09T04:21:20.638Z",
+  "date": "2026-12-10",
+  "generatedAt": "2026-12-10T08:36:31.759Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,27 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 188
+    "historicObservations": 195
   },
   "warnings": [
     {
-      "genreId": "210908",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "111427",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "112919",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "101114",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "100001",
+      "genreId": "100002",
       "reason": "unsupported_subgenre"
     },
     {
@@ -42,8 +26,20 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "568693",
+      "genreId": "567846",
       "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "111427",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "101115",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "101114",
+      "reason": "Rakuten upstream HTTP 400"
     }
   ],
   "observations": [
@@ -12101,6 +12097,437 @@
         "previousDate": "2026-12-08",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "558929",
+      "rootName": "腕時計",
+      "genreId": "302178",
+      "genreName": "腕時計用アクセサリー",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "annnara:10000108",
+          "rank": 1
+        },
+        {
+          "itemCode": "abcstore:10000049",
+          "rank": 2
+        },
+        {
+          "itemCode": "empire:10001511",
+          "rank": 3
+        },
+        {
+          "itemCode": "zakkashop-kokokara:10000000",
+          "rank": 4
+        },
+        {
+          "itemCode": "ringodou:10000094",
+          "rank": 5
+        },
+        {
+          "itemCode": "shibuya-k2009:10028306",
+          "rank": 6
+        },
+        {
+          "itemCode": "motorbox:10000079",
+          "rank": 7
+        },
+        {
+          "itemCode": "annnara:10000068",
+          "rank": 8
+        },
+        {
+          "itemCode": "ringodou:10000354",
+          "rank": 9
+        },
+        {
+          "itemCode": "ringodou:10000185",
+          "rank": 10
+        },
+        {
+          "itemCode": "tokei-zakka-you-marche:10001892",
+          "rank": 11
+        },
+        {
+          "itemCode": "shibuya-k2009:10027053",
+          "rank": 12
+        },
+        {
+          "itemCode": "ringodou:10000374",
+          "rank": 13
+        },
+        {
+          "itemCode": "worldwatchshop:10000509",
+          "rank": 14
+        },
+        {
+          "itemCode": "pokkiridou:10000076",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "564500",
+      "rootName": "スマートフォン・タブレット",
+      "genreId": "565054",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "trend-tech:10011133",
+          "rank": 1
+        },
+        {
+          "itemCode": "select-list:10002823",
+          "rank": 2
+        },
+        {
+          "itemCode": "yunica:10005695",
+          "rank": 3
+        },
+        {
+          "itemCode": "yunica:10005698",
+          "rank": 4
+        },
+        {
+          "itemCode": "himaraya:10632667",
+          "rank": 5
+        },
+        {
+          "itemCode": "pc-good:10993785",
+          "rank": 6
+        },
+        {
+          "itemCode": "shimecpfp:10003435",
+          "rank": 7
+        },
+        {
+          "itemCode": "trend-tech:10010174",
+          "rank": 8
+        },
+        {
+          "itemCode": "trend-tech:10010035",
+          "rank": 9
+        },
+        {
+          "itemCode": "pc-good:10967145",
+          "rank": 10
+        },
+        {
+          "itemCode": "bigworld:10001435",
+          "rank": 11
+        },
+        {
+          "itemCode": "tetuya:10002859",
+          "rank": 12
+        },
+        {
+          "itemCode": "leeekshop:10000592",
+          "rank": 13
+        },
+        {
+          "itemCode": "pc-good:11008687",
+          "rank": 14
+        },
+        {
+          "itemCode": "auc-roots-roots-2:10001349",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "510901",
+      "rootName": "日本酒・焼酎",
+      "genreId": "569292",
+      "genreName": "ノンアルコール",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "gekkeikan:10000980",
+          "rank": 1
+        },
+        {
+          "itemCode": "gekkeikan:10000848",
+          "rank": 2
+        },
+        {
+          "itemCode": "cancan:10031453",
+          "rank": 3
+        },
+        {
+          "itemCode": "gekkeikan:10000767",
+          "rank": 4
+        },
+        {
+          "itemCode": "shochuya-doragon:10007268",
+          "rank": 5
+        },
+        {
+          "itemCode": "shochuya-doragon:10008932",
+          "rank": 6
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "100371",
+      "rootName": "レディースファッション",
+      "genreId": "409165",
+      "genreName": "事務服",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "prettygirl:10003955",
+          "rank": 1
+        },
+        {
+          "itemCode": "hworks:10095002",
+          "rank": 2
+        },
+        {
+          "itemCode": "shirtshouse:10000380",
+          "rank": 3
+        },
+        {
+          "itemCode": "sutekitaiken:10001782",
+          "rank": 4
+        },
+        {
+          "itemCode": "ashblond:10004775",
+          "rank": 5
+        },
+        {
+          "itemCode": "ashblond:10005052",
+          "rank": 6
+        },
+        {
+          "itemCode": "iro-iro:10000657",
+          "rank": 7
+        },
+        {
+          "itemCode": "ashblond:10004773",
+          "rank": 8
+        },
+        {
+          "itemCode": "suzukiseni:10002092",
+          "rank": 9
+        },
+        {
+          "itemCode": "tresta:10037571",
+          "rank": 10
+        },
+        {
+          "itemCode": "kodawari-kobo:10000670",
+          "rank": 11
+        },
+        {
+          "itemCode": "ashblond:10005137",
+          "rank": 12
+        },
+        {
+          "itemCode": "alfu2012:10001247",
+          "rank": 13
+        },
+        {
+          "itemCode": "shirtshouse:10000381",
+          "rank": 14
+        },
+        {
+          "itemCode": "suzukiseni:10002084",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "215783",
+      "rootName": "日用品雑貨・文房具・手芸",
+      "genreId": "567436",
+      "genreName": "洋服ブラシ・毛玉取り",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bilisi:10001383",
+          "rank": 1
+        },
+        {
+          "itemCode": "lebenwood:10003003",
+          "rank": 2
+        },
+        {
+          "itemCode": "lifestyleweb:10000489",
+          "rank": 3
+        },
+        {
+          "itemCode": "lifestyleweb:10000533",
+          "rank": 4
+        },
+        {
+          "itemCode": "babynews:10000403",
+          "rank": 5
+        },
+        {
+          "itemCode": "hosky:10000230",
+          "rank": 6
+        },
+        {
+          "itemCode": "hosky:10000012",
+          "rank": 7
+        },
+        {
+          "itemCode": "marz-shop:10026839",
+          "rank": 8
+        },
+        {
+          "itemCode": "kaikohshop:10001068",
+          "rank": 9
+        },
+        {
+          "itemCode": "lifestyleweb:10000488",
+          "rank": 10
+        },
+        {
+          "itemCode": "oxford-time:10006672",
+          "rank": 11
+        },
+        {
+          "itemCode": "shopapalus:10002523",
+          "rank": 12
+        },
+        {
+          "itemCode": "randd-shoecare:10000245",
+          "rank": 13
+        },
+        {
+          "itemCode": "edion:10395779",
+          "rank": 14
+        },
+        {
+          "itemCode": "koikiya-tokyo:10000054",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-09",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-10",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 10 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10052401",
+          "rank": 2
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 3
+        },
+        {
+          "itemCode": "pcbox78:10049154",
+          "rank": 4
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 5
+        },
+        {
+          "itemCode": "fa-fe:10002165",
+          "rank": 6
+        },
+        {
+          "itemCode": "victoryslife:10011405",
+          "rank": 7
+        },
+        {
+          "itemCode": "cocoiine:10002363",
+          "rank": 8
+        },
+        {
+          "itemCode": "denitselect:10000724",
+          "rank": 9
+        },
+        {
+          "itemCode": "denitselect:10004411",
+          "rank": 10
+        },
+        {
+          "itemCode": "cosmetque:10011102",
+          "rank": 11
+        },
+        {
+          "itemCode": "58-company:10003048",
+          "rank": 12
+        },
+        {
+          "itemCode": "kounotorinodvd:10008390",
+          "rank": 13
+        },
+        {
+          "itemCode": "to-rulease:10010937",
+          "rank": 14
+        },
+        {
+          "itemCode": "r-kojima:11506226",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-09",
+        "sameItemCount": 7,
+        "denominator": 15
       }
     }
   ]
