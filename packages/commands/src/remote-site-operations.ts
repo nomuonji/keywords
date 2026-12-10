@@ -1489,10 +1489,16 @@ export async function seoTaskUpdate(input: unknown) {
     );
   }
 
+  // The two write-ahead receipt-only updates do not change article identity or
+  // publish/evaluate the Task. Reconcile late registry matches at the subsequent
+  // handed_off update (or any normal state/metadata update), not twice before it.
+  const checkpointOnly = (checkpointPatch?.phase === 'started' || checkpointPatch?.phase === 'handoff_intent')
+    && deliveryPatch === undefined && deploymentPatch === undefined
+    && Object.values(patch).every(value => value === undefined);
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: errorAmendment ? current.articleIds : await taskArticleIds(current),
+    articleIds: errorAmendment || checkpointOnly ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,
