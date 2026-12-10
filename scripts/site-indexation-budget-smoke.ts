@@ -40,6 +40,7 @@ const oldCrawledNotIndexed = {
   inventoryState: 'current',
   indexable: true,
   lastInspectedAt: '2026-10-26T00:00:00.000Z',
+  consecutiveSameResults: 1,
   observedIndexState: 'not_indexed',
   coverageState: 'Crawled - currently not indexed',
   indexingState: 'INDEXING_ALLOWED',
@@ -70,6 +71,12 @@ assert.equal(isProactiveInspectionCandidate({
   'old URLs unknown to Google are eligible for proactive discovery-state checks');
 assert.equal(isProactiveInspectionCandidate({ ...oldCrawledNotIndexed, inventoryState: 'removed' }, nowMs, proactiveMinAge), false,
   'removed URLs must never enter proactive inspection');
+for (const count of [0,1,2,3]) assert.equal(isProactiveInspectionCandidate({...oldCrawledNotIndexed, consecutiveSameResults:count}, nowMs, proactiveMinAge), true);
+for (const coverageState of ['Crawled - currently not indexed','Discovered - currently not indexed','URL is unknown to Google']) {
+  for (const count of [4,21,22]) assert.equal(isProactiveInspectionCandidate({...oldCrawledNotIndexed, coverageState, consecutiveSameResults:count}, nowMs, proactiveMinAge), false);
+}
+for (const count of [-1,NaN,1.5]) assert.equal(isProactiveInspectionCandidate({...oldCrawledNotIndexed, consecutiveSameResults:count}, nowMs, proactiveMinAge), false);
+assert.equal(isProactiveInspectionCandidate({...oldCrawledNotIndexed, consecutiveSameResults:0,lastInspectedAt:'2026-10-27T00:00:00.000Z'},nowMs,proactiveMinAge),false);
 assert.equal(proactiveInspectionPriority('Crawled - currently not indexed'), 0);
 assert.equal(proactiveInspectionPriority('Discovered - currently not indexed'), 1);
 assert.equal(proactiveInspectionPriority('URL is unknown to Google'), 2);
