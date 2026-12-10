@@ -24,3 +24,24 @@ export function firestoreRateLimited(error: unknown): boolean {
       && (error as { status?: number }).status === 429) return true;
   return /Firestore request failed \(429\)/.test(String(error));
 }
+
+/**
+ * The recovery sweep runs every two hours and normally attempts two tasks.
+ * A fixed prefix of a newest-first result can starve every older ready PR
+ * when the prefix is waiting for review. Rotate a stable ID ordering using
+ * the UTC recovery slot; no new database, cursor write or API read.
+ * For an unchanged queue, consecutive slots cover every candidate within
+ * ceil(queue length / limit) sweeps. Churn can change the order; exact task
+ * wakeups remain independent. Never select more than the existing budget.
+ */
+export function recoverySweepCandidates<T extends { id: string }>(
+  candidates: readonly T[], limit: number, nowMs: number = Date.now()
+): T[] {
+  if (!Number.isFinite(limit) || limit < 1 || !Number.isFinite(nowMs) || nowMs < 0) return [];
+  const budget = Math.trunc(limit);
+  const ordered = [...candidates].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  if (ordered.length <= budget) return ordered;
+  const slot = Math.floor(nowMs / (2 * 60 * 60 * 1000));
+  const start = ((slot % ordered.length) * (budget % ordered.length)) % ordered.length;
+  return Array.from({ length: budget }, (_, i) => ordered[(start + i) % ordered.length]!);
+}
