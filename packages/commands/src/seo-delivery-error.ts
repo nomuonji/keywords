@@ -8,7 +8,7 @@ import type { SeoTaskRecord, SeoTaskDeliveryHandoff } from '../../db/src/site-op
  */
 export function preparedHandoffErrorAmendment(
   current: Pick<SeoTaskRecord, 'id' | 'status' | 'executionClaim' | 'deliveryHandoff' | 'gitOperationCheckpoint' | 'gitOperationCheckpointRequired'>,
-  next: SeoTaskDeliveryHandoff | undefined,
+  next: (Partial<SeoTaskDeliveryHandoff> & Pick<SeoTaskDeliveryHandoff, 'state' | 'validationSummary' | 'lastError'>) | undefined,
   claimRunId: string | undefined,
   event: { actor: string; event: string; detail: string } | undefined,
   hasOtherPatch: boolean
