@@ -18,16 +18,9 @@ export type PagesDeployment = {
   };
 };
 
+// Retain the existing API name, but never accept a single-sided match.
 export function matchingPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
-  const [owner, name] = repository.toLowerCase().split('/');
-  const byRepo = projects.filter(project =>
-    project.source?.config?.owner?.toLowerCase() === owner
-    && project.source?.config?.repo_name?.toLowerCase() === name);
-  if (byRepo.length === 1) return byRepo[0];
-  if (byRepo.length > 1) return null;
-  const byDomain = projects.filter(project =>
-    project.domains?.some(domain => domain.toLowerCase() === hostname.toLowerCase()));
-  return byDomain.length === 1 ? byDomain[0] : null;
+  return boundGitHubPagesProject(projects, repository, hostname);
 }
 
 export function completedProductionPagesDeployment(deploy: PagesDeployment): string | null {
@@ -44,6 +37,7 @@ export function boundGitHubPagesProject(projects: PagesProject[], repository: st
   if (candidates.length > 1) throw Error('Cloudflare Pages production hostname is ambiguous');
   const [project] = candidates;
   if (!project) return null;
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) || repository.split('/').some(part => part === '.' || part === '..')) return null;
   const [owner, name] = repository.toLowerCase().split('/');
   return project.source?.type === 'github'
     && project.source.config?.owner?.toLowerCase() === owner
@@ -55,7 +49,7 @@ export function exactGitHubPagesProduction(project: PagesProject, expectedSha: s
   if (!deployment || completedProductionPagesDeployment(deployment) !== expectedSha) return null;
   const trigger = deployment.deployment_trigger;
   const at = deployment.latest_stage?.ended_on ?? deployment.created_on;
-  if (trigger?.type !== 'github:push' || trigger.metadata?.commit_dirty === true
+  if (trigger?.type !== 'github:push' || trigger.metadata?.commit_dirty !== false
       || !project.production_branch || trigger.metadata?.branch !== project.production_branch
       || !at || !Number.isFinite(Date.parse(at))) return null;
   return { sha: expectedSha, at };

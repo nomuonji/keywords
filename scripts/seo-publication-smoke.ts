@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
-const repo = {name:'job-world',source:{config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
-const whisky = {name:'whisky-en',source:{config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
+const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
+const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
 assert.equal(matchingPagesProject([repo,whisky],'nomuonji/job-world','job.antonbase.com')?.name,'job-world');
 assert.equal(matchingPagesProject([repo,whisky],'nomuonji/whisky-media-en','whisky-en.antonbase.com')?.name,'whisky-en');
-assert.equal(matchingPagesProject([repo,whisky],'other/repository','job.antonbase.com')?.name,'job-world');
+assert.equal(matchingPagesProject([repo,whisky],'other/repository','job.antonbase.com'),null);
+assert.equal(matchingPagesProject([repo,whisky],'nomuonji/job-world','elsewhere.example'),null);
+assert.equal(matchingPagesProject([{...repo,source:{...repo.source,type:'gitlab'}}],'nomuonji/job-world','job.antonbase.com'),null);
 assert.equal(matchingPagesProject([repo,whisky],'other/repository','not-registered.example'),null);
-assert.equal(matchingPagesProject([repo,{...repo,name:'ambiguous'}],'nomuonji/job-world','job.antonbase.com'),null);
+assert.throws(() => matchingPagesProject([repo,{...repo,name:'ambiguous'}],'nomuonji/job-world','job.antonbase.com'), /ambiguous/);
 
 const sha='a'.repeat(40);
 const production={environment:'production',skipped:false,latest_stage:{name:'deploy',status:'success'},deployment_trigger:{metadata:{commit_hash:sha}}};
@@ -86,6 +88,8 @@ const duplicate = { ...project, name: 'claimed-first', domains: [duplicateDomain
 const firstPage = [duplicate, ...Array.from({ length: 9 }, (_, i) => ({ name: `unrelated-${i}` }))];
 const secondPage = [{ ...project, canonical_deployment: null }, { ...duplicate, name: 'claimed-later' }];
 let listing: 'http-error' | 'missing-info' | 'inconsistent' | 'short-page' | 'invalid-project' | 'repeated-project' | 'over-limit' | 'complete' = 'http-error';
+const compareUrl = 'https://api.github.com/repos/example/private-repo/compare/' + sha + '...' + 'b'.repeat(40);
+let comparePayload = {status:'ahead',ahead_by:3,behind_by:0};
 const existingFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -108,6 +112,11 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url === projects + '/docs-site') return Response.json({ success: true, result: current });
+  if (url === compareUrl) {
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-github-token');
+    assert.equal(init?.redirect, 'error');
+    return Response.json(comparePayload);
+  }
   if (url === githubDeployments) {
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-github-token');
     return new Response(null, { status: 404 });
@@ -153,6 +162,42 @@ try {
   current = project;
   assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
   assert.ok(requests.every(url => [pageUrl(1), pageUrl(2), projects + '/docs-site'].includes(url)));
+
+  // Explicit Pages: neither a repository-only nor a hostname-only match may
+  // perform even a comparison, much less fall through to GitHub Deployments.
+  const pagesSite = { ...site, deploymentProvider: 'cloudflare_pages' };
+  const child = { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+    metadata: { ...canonical.deployment_trigger.metadata, commit_hash: 'b'.repeat(40) } } };
+  current = { ...project, canonical_deployment: child };
+  requests.length = 0;
+  assert.equal(await productionDeployment(task, {...pagesSite, productionUrl:'https://elsewhere.example.org/'}),null);
+  assert.equal(await productionDeployment({...task,repo:'other/private-repo'},pagesSite),null);
+  assert.deepEqual(requests,[]);
+  for (const invalid of [
+    {...current,domains:['elsewhere.example.org']},
+    {...current,source:{...project.source,config:{owner:'other',repo_name:'private-repo'}}},
+    {...current,source:{...project.source,type:'gitlab'}},
+    {...current,canonical_deployment:null},
+    {...current,canonical_deployment:{...child,deployment_trigger:{...child.deployment_trigger,metadata:{...child.deployment_trigger.metadata,commit_dirty:undefined}}}},
+    {...current,canonical_deployment:{...child,deployment_trigger:{...child.deployment_trigger,metadata:{...child.deployment_trigger.metadata,branch:'preview'}}}}
+  ]) {
+    current = invalid;
+    requests.length = 0;
+    assert.equal(await productionDeployment(task,pagesSite),null);
+    assert.deepEqual(requests,[projects+'/docs-site']);
+  }
+  current = {...project,canonical_deployment:child};
+  requests.length=0;
+  assert.deepEqual(await productionDeployment(task,pagesSite),{sha:'b'.repeat(40),at:finishedAt});
+  assert.deepEqual(requests,[projects+'/docs-site',compareUrl]);
+  comparePayload={status:'diverged',ahead_by:3,behind_by:1};
+  requests.length=0;
+  assert.equal(await productionDeployment(task,pagesSite),null);
+  assert.deepEqual(requests,[projects+'/docs-site',compareUrl]);
+  current=project;
+  requests.length=0;
+  assert.deepEqual(await productionDeployment(task,pagesSite),{sha,at:finishedAt});
+  assert.deepEqual(requests,[projects+'/docs-site']);
 
   requests.length = 0;
   await assert.rejects(productionDeployment(task, { ...site, productionUrl: 'https://elsewhere.example.org/' }),

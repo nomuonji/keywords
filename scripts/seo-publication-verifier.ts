@@ -7,7 +7,7 @@ import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js
 import { firestoreRateLimited } from './seo-delivery-throughput.js';
 import {
   boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  matchingPagesProject, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type PagesDeployment
+  publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -137,22 +137,22 @@ function listPagesProjects(): Promise<PagesProject[]> {
   return pagesProjects;
 }
 
+// Use only the currently canonical deployment of a uniquely bound GitHub
+// Pages project. A historical successful deploy cannot prove the live origin.
 async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<{ sha: string; at: string } | null> {
-  if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha) return null;
-  const project = matchingPagesProject(await listPagesProjects(), task.repo, new URL(productionUrl).hostname);
-  if (!project) return null;
-  const deployments = await cloudflare<PagesDeployment[]>(
-    `/projects/${encodeURIComponent(project.name)}/deployments?env=production&per_page=20`);
-  for (const deployment of deployments) {
-    const sha = completedProductionPagesDeployment(deployment);
-    if (!sha) continue;
-    const relation = sha === task.resultCommitSha ? 'identical'
-      : (await comparePublicationCommits(task.repo, task.resultCommitSha, sha)).status;
-    if (relation === 'identical' || relation === 'ahead') {
-      return { sha, at: deployment.created_on ?? new Date().toISOString() };
-    }
-  }
-  return null;
+  if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
+  const hostname = new URL(productionUrl).hostname;
+  const candidate = boundGitHubPagesProject(await listPagesProjects(), task.repo, hostname);
+  if (!candidate) return null;
+  const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
+  if (current.name !== candidate.name || !boundGitHubPagesProject([current], task.repo, hostname)) return null;
+  const sha = current.canonical_deployment && completedProductionPagesDeployment(current.canonical_deployment);
+  if (!sha) return null;
+  const proof = exactGitHubPagesProduction(current, sha);
+  if (!proof) return null;
+  if (sha === task.resultCommitSha) return proof;
+  const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
+  return relation.status === 'ahead' ? proof : null;
 }
 
 export async function productionDeployment(
@@ -161,8 +161,9 @@ export async function productionDeployment(
 ): Promise<{ sha: string; at: string } | null> {
   try {
     if (site.deploymentProvider === 'cloudflare_pages') {
-      const deployed = await successfulPagesDeployment(task, site.productionUrl);
-      if (deployed) return deployed;
+      // An explicitly registered Pages origin cannot be verified by an
+      // unrelated GitHub deployment if Pages binding or proof is missing.
+      return await successfulPagesDeployment(task, site.productionUrl);
     } else if (site.deploymentProvider === 'other' && task.resultCommitSha && cloudflareAccountId && cloudflareApiToken) {
       const hostname = new URL(site.productionUrl).hostname;
       const repository = task.repo;
@@ -176,7 +177,7 @@ export async function productionDeployment(
       }
     }
   } catch (error) {
-    if (site.deploymentProvider === 'other') {
+    if (site.deploymentProvider === 'other' || site.deploymentProvider === 'cloudflare_pages') {
       console.warn(`${task.id}: Cloudflare evidence unavailable: ${String(error)}; keeping pending.`);
       return null;
     }
