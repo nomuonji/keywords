@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { seoEvaluatorContextSummary } from './seo-evaluation-registry.js';
 
-export const SEO_AGENT_POLICY_VERSION = '1.33.3';
+export const SEO_AGENT_POLICY_VERSION = '1.33.4';
 
 export const seoAgentContextShape = {
   role: z.enum(['planner', 'executor']).default('planner')
@@ -58,7 +58,7 @@ const shared = {
   },
   contentQualityExecution: {
     source: 'SEO Task content audit packet plus current GitHub source; centrally generated HTML and production output are separate downstream verification stages',
-    independentEditorialGate: 'Major/high-risk, unknown-scope and non-exempt content changes require a separate actual full-body editorial review by the Manager/owner, never the implementing Worker. Owner-directed bounded existing-content maintenance on the explicitly allowed repos/paths may proceed on Worker source verification and central exact-SHA build without a separate positive receipt. Explicit negative or dismissed review requires resolution even on a changed head; no review is not a quality verdict. See scripts/seo-editorial-merge-gate.ts and the Planner/Worker manuals. Do not use self-scoring, keyword counts, build success or indexing as quality proof.',
+    independentEditorialGate: 'Major/high-risk, unknown-scope and non-exempt content changes require a separate actual full-body editorial review by the Manager/owner, never the implementing Worker. Owner-directed bounded existing-content maintenance on the explicitly allowed repos/paths (including only the two existing Yohaku illustrative planning pages, not the whole site) may proceed on Worker source verification and central exact-SHA build without a separate positive receipt. Explicit negative or dismissed review requires resolution even on a changed head; no review is not a quality verdict. See scripts/seo-editorial-merge-gate.ts and the Planner/Worker manuals. Do not use self-scoring, keyword counts, build success or indexing as quality proof.',
     gate: 'For revise/new_article/any substantive content change, implement source-verified reader-useful improvements and check EVERY source-verifiable criterion against the complete changed body. If material factual/source/content flaws remain, rewrite and recheck within the same Task before handoff; never ship thin or unsupported content. Classify build, generated HTML, canonical in built output, and public deployment checks as central pre-merge or post-merge obligations; they are not Worker pre-claim or push_pending gates when the central CI profile supports them. Explicitly record which criteria remain pending central verification without claiming they passed.',
     decisionTrace: 'For material editorial tasks, preserve the original reader question, competing-source observation and what the shipped change actually adds or could not verify in the existing SEO Task executionSummary/handoff; never insert post-result rationalizations before the outcome exists. The Worker does not update the portfolio lesson or grade indexing success.',
     limits: 'Targeted bounded re-review, typically at most two revision cycles before an explicit blocker; do not let AI self-score substitute for factual/source verification. No new independent agent, scheduling job, or Google API calls.',

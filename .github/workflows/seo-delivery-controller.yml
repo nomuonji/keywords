@@ -31,6 +31,7 @@ on:
     paths:
       - '.github/workflows/seo-delivery-controller.yml'
       - 'scripts/seo-delivery-controller.ts'
+      - 'scripts/seo-editorial-merge-gate.ts'
       - 'scripts/seo-publication-verifier.ts'
       - 'scripts/seo-publication-evidence.ts'
       - 'scripts/seo-site-ci.ts'

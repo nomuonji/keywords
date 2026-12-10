@@ -17,6 +17,13 @@ const ordinaryArticleRepos=new Set([
   'nomuonji/bungu-blog','nomuonji/miai-no-atode',
   'nomuonji/book-discovery','nomuonji/kaerimichi-blog'
 ]);
+// Yohaku includes high-stakes money/contract articles, so do not allowlist
+// the whole content/posts tree. These existing pages discuss illustrative
+// everyday choices with explicit arithmetic rather than legal/financial facts.
+const ordinaryYohakuExamples=new Set([
+  'content/posts/2026-08-29-yosan-wa-saki-ni-kimeteoku.md',
+  'content/posts/2026-09-25-commute-time-vs-pay.md'
+]);
 const ordinaryWhiskyRepos=new Set(['nomuonji/whisky-media-jp','nomuonji/whisky-media-en']);
 const sensitivePath=/(?:tax|refund|customs|legal|law|regulat|safety|health|medic|allerg|insurance|pension|loan|invest|contract|battery|child|minor|pregnan|jslma|compliance)/i;
 export function boundedMaintenance(type:SeoTaskType,files:EditorialFile[],repo:string):boolean{
@@ -26,7 +33,7 @@ export function boundedMaintenance(type:SeoTaskType,files:EditorialFile[],repo:s
   if(!Number.isSafeInteger(f.additions)||!Number.isSafeInteger(f.deletions)||f.additions!<0||f.deletions!<0||f.additions!+f.deletions!>160)return false;
   const article=/^(?:src\/content\/(?:blog|articles)\/|docs\/)[A-Za-z0-9_./-]+\.mdx?$/.test(f.filename);
   const whisky=/^src\/content\/whiskies\/[A-Za-z0-9_-]+\.json$/.test(f.filename);
-  return (ordinaryArticleRepos.has(repo)&&article)||(ordinaryWhiskyRepos.has(repo)&&whisky);
+  return (ordinaryArticleRepos.has(repo)&&article)||(ordinaryWhiskyRepos.has(repo)&&whisky)||(repo==='nomuonji/yohaku-blog'&&ordinaryYohakuExamples.has(f.filename));
 }
 export function requiresEditorialReview(type:SeoTaskType,files:EditorialFile[],repo=''):boolean{
   if(boundedMaintenance(type,files,repo))return false;
