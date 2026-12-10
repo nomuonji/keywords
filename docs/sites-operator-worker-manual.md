@@ -92,30 +92,19 @@ If `GitHub.fetch` or Git-object readback is truly denied/unavailable in a differ
 
 ## 1. Worker responsibility
 
-The Worker implements and validates one real Task, then uses its **preselected, capability-supported** Git transport: (A) verified unreferenced Git commit or (B) verified one-commit task-bound branch. Both write a `deliveryHandoff=push_pending` checkpoint. Central GitHub Actions attaches A's commit or independently verifies B's existing branch, then promotes `branch_ready`. Workers never create PRs or merge, and previously refused changes cannot be replayed through another transport.
+The Worker implements and validates one real repository-batch Task. Use direct PR/merge when the current authorized runner can complete the required validation and record the exact receipt; otherwise preselect the central fallback before writing Git. Existing central ownership is preserved. Routine positive independent review is not required for either lane, regardless of Task creation date. An old note saying review pending is not an approval requirement by itself. Preserve genuine objections, explicit site-specific approval, actual safety/authorization refusals and exact checkpoint integrity.
 
 **Unrelated main drift exception (central Actions only).** After a verified task-bound branch fallback, the central controller may continue if main has advanced exclusively through at most ten commits affecting only disjoint `sns-bot/*_state.json` files. It independently verifies GitHub's base/compare result, the Worker diff, branch HEAD and PR mergeability before merging. Any source/config overlap, divergent ancestry, unknown change, or safety/authorization refusal remains blocked. The Worker must still branch from the exact current main during its own claim; this exception never authorizes it to rebase, force-push or replay rejected content.
 
-The Worker does **not** create/update pull requests or merge to the repository default branch. Those mutations belong to an external GitHub delivery lane. The Worker also does not own the hosting platform, production deployment, cache propagation, or unrelated pre-existing build/deployment failures. A later delivery/reconciliation step records completion only after the exact change is observed on the default branch.
+| Responsibility | Direct repository batch | Central fallback |
+| --- | --- | --- |
+| Claim, source/primary evidence, meaningful checks, scope and Git readback | Worker | Worker |
+| Required combined build/render | Worker | Central Actions |
+| Task-bound ref, PR, merge | Worker, with verified exact-head receipt | Central Actions after handoff |
+| Record actual main result and completed | Worker with readback | Central Actions |
+| Verify live production and acceptance | Worker or existing verifier | Existing verifier |
 
-| Responsibility | Worker |
-| --- | --- |
-| Select/claim a real `ready` task | yes |
-| Verify current repository state and task scope | yes |
-| Implement the requested bounded change | yes |
-| Validate facts, changed source, targeted static criteria and Git object readback | **yes**; local build is not required |
-| Install dependencies; build; verify generated target HTML/canonical | **no** — central Actions before merge |
-| Verify production public page after merge | optional follow-up; not a handoff gate |
-| Create verified unreferenced GitHub commit (blob/tree/commit) and persist task-bound `push_pending` | **yes** |
-| Create/update remote `seo/*` branch reference or push | **no** — central Action |
-| Verify remote HEAD and persist `branch_ready`, release execution claim | **no** — central Action |
-| Create/update PR | **no** — centralized delivery controller |
-| Verify exact PR/head/main and merge | **no** — centralized delivery controller; no peripheral GitHub Actions |
-| Record actual main result SHA / set `completed` | **no** — centralized delivery controller after merge |
-| Verify production/public URL | optional |
-| Repair unrelated hosting/deployment/platform defects | **no** |
-
-No GitHub Issue is required.
+No GitHub Issue is required. Do not mark an essential check passed when unavailable. Do not switch a centrally owned or uncertain/refused operation to a different route without authorized reconciliation.
 
 ## 2. Two independent states
 
@@ -230,7 +219,7 @@ For each editorial Task, first extract from the Manager's Task the exact reader 
 
 For an article-level intervention, use `site_article_list/get` in **read-only mode** to resolve existing article registry metadata by normalized canonical URL. GitHub remains the sole source of actual article body/code. When the registry has no corresponding record, verify the current default-branch source path, title, canonical URL and site/repo association, then record a concise missing-mapping tracking note in SEO Task history. **Do not call `site_article_save`, bulk registry writes, or attempt equivalent registration from an SEO Worker**, whether before or after claim. Registration and publication verification are separate, independently authorized Planner/human processes; do not fabricate repoPath/publication time, do not import the whole portfolio, and do not silently skip the missing mapping. A registry gap alone does not block an otherwise permitted source implementation.
 
-For registered articles, inspect `optimization_context`, reuse the linked event, or create a `proposed` event containing the Task ID, hypothesis, planned baseline dates, metric limitations and rollback. Put the event ID and before/after commit evidence in Task history/summary. Leave it proposed until actual production publication is observed. Tracking problems must be reported, but do not silently turn a valid implementation into an audit-only result. The Planner handles due outcome reviews; the Worker finishes its run after verified A-or-B Git commit/branch creation and durable `push_pending` handoff, while the Task remains `in_progress` until external default-branch delivery is later observed.
+For registered articles, inspect `optimization_context`, reuse the linked event, or create a `proposed` event containing the Task ID, hypothesis, planned baseline dates, metric limitations and rollback. Put the event ID and before/after commit evidence in Task history/summary. Leave it proposed until actual production publication is observed. Tracking problems must be reported, but do not silently turn a valid implementation into an audit-only result. The Planner handles due outcome reviews; the Worker records verified direct completion or, on the central fallback only, a durable `push_pending` handoff with the Task remaining `in_progress` until actual delivery.
 
 ### Pre-existing unrelated failures
 
@@ -243,11 +232,11 @@ When a targeted/local/repository check fails:
 3. if the failure is caused by this Task, fix it before the branch handoff;
 4. if it is clearly pre-existing and unrelated, record the exact failure in the delivery checkpoint without expanding the SEO Task into unrelated repair work.
 
-The Worker does not create or mutate PRs to obtain preview checks. PR/merge CI, preview deployment checks, and merge-gate handling belong to the external delivery lane. A later reconciler may inspect their evidence when deciding whether the exact implementation reached the default branch.
+On the central fallback only, PR/merge CI and preview handling belong to central delivery. On the direct lane the Worker owns the authorized PR and its required checks. Do not create extra PRs merely to obtain preview checks.
 
-## 5. Unified prepared-commit Actions handoff (new Tasks)
+## 5. Central fallback prepared-commit Actions handoff (only when selected)
 
-For Tasks created at or after the authorized rollout cutoff (2026-10-13T05:50:00.000Z), use capability-based transport selection. **A is preferred** when the complete Git-object creation/readback APIs are exposed. **B is available to any authorized Worker** only when A's creation APIs are absent and `create_branch`, `push_files`, commit/tree/branch/source readback are available in that same runner. Choose once **before claim**; inability to run or a refusal received during A is not permission to retry through B. This does not authorize replay of previously denied operations. Workers never create PRs, merge or mark delivery completed.
+For central fallback Tasks created at or after the authorized rollout cutoff (2026-10-13T05:50:00.000Z), use capability-based transport selection. **A is preferred** when the complete Git-object creation/readback APIs are exposed. **B is available to any authorized Worker** only when A's creation APIs are absent and `create_branch`, `push_files`, commit/tree/branch/source readback are available in that same runner. Choose once **before claim**; inability to run or a refusal received during A is not permission to retry through B. This does not authorize replay of previously denied operations. On this central fallback only, Workers do not create PRs, merge or mark delivery completed.
 
 1. Before claiming, check the exact active site/repo, Task state/lease and GitHub default branch. Check the exact desired branch `seo/<task-id>` is absent for a new Task. Do not claim if an existing branch or PR is owned by another Task/run or any applicable write was previously denied.
 2. Verify implementation scope and sources, then implement the full bounded change and perform the meaningful repository validation and diff review. The changed paths must be within the actual Task scope and the central Action's allowlist; the Action rejects sensitive configuration, workflows, secrets, lockfiles, deploy files and more than 50 changed paths.
