@@ -26,7 +26,23 @@ for(const status of ['proposed','ready','issued','in_progress'] as const){
     for(const t of r.items){const set=blocked.get(t.siteId)??new Set<string>();for(const u of t.targetUrls){const key=canonicalKey(u);if(key)set.add(key);}blocked.set(t.siteId,set);}
   }catch{taskLookup='partial';}
 }
-console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup}));
+// One bounded recent Task feed read per existing daily run. Do not scan
+// the full completed history: the unfiltered feed limits server-side reads.
+const recentVerified=new Map<string,Map<string,number>>();
+let releaseLookup='complete';
+try{
+  const now=Date.now(),feed=await seoTaskList({limit:100});
+  if(feed.items.length===100)releaseLookup='bounded_recent_feed';
+  for(const t of feed.items){
+    if(t.status!=='completed'||t.deploymentVerification.status!=='verified')continue;
+    const at=Date.parse(t.deploymentVerification.checkedAt??'');
+    if(!Number.isFinite(at)||at>now||now-at>=14*86400000)continue;
+    const map=recentVerified.get(t.siteId)??new Map<string,number>();
+    for(const u of t.targetUrls){const key=canonicalKey(u);if(key)map.set(key,Math.max(map.get(key)??0,at));}
+    recentVerified.set(t.siteId,map);
+  }
+}catch{releaseLookup='unavailable';}
+console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,releaseLookup,recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
     try{
       const origin=new URL(site.productionUrl).origin;
@@ -52,7 +68,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
         }
       }
       let result:EditorialTriage;
-      result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete});
+      result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id)});
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}
       if(!complete&&result.status==='sampled')result.status='partial';
       if(inventoryReason&&!result.reason)result.reason=inventoryReason;
@@ -63,6 +79,6 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const mask=Object.keys(patch).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
-      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,queued:result.queue.length,reason:result.reason??null,sourceFallback:source?.status??null}));
+      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,queued:result.queue.length,reason:result.reason??null,sourceFallback:source?.status??null}));
     }catch{console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }

@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, persistCentralCiReceipt, runCentralCiWithReceipt } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedDisjointInitialPreparedDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
+
+import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
 const sample={id:'task-123',title:'[CF-Pages-Skip] Fix real content',siteId:'wiki-shikaku-wiki'};
 for(const method of ['squash','merge'] as const){
@@ -290,6 +292,17 @@ assert.equal(firestoreRateLimited(new Error('Firestore request failed (429)')), 
 assert.equal(firestoreRateLimited({ status: 429 }), true);
 assert.equal(firestoreRateLimited(new Error('GitHub 429 Too Many Requests')), false);
 assert.equal(firestoreRateLimited({ status: 403 }), false);
+const quotaOutputs: string[] = [];
+assert.equal(reportFirestoreQuota(new Error('GitHub 429 Too Many Requests'), line => quotaOutputs.push(line)), false);
+assert.equal(reportFirestoreQuota(new Error('GitHub 403'), line => quotaOutputs.push(line)), false);
+assert.deepEqual(quotaOutputs, []);
+assert.equal(reportFirestoreQuota(new Error('Firestore request failed (429)'), line => quotaOutputs.push(line)), true);
+assert.deepEqual(quotaOutputs, ['firestore_quota_blocked=true\n']);
+const immediateCondition = deliveryWorkflow.split('\n').find(line => line.includes("steps.delivery.outputs.completed_task_ids != ''"));
+assert.ok(immediateCondition?.includes("steps.delivery.outputs.firestore_quota_blocked != 'true'"));
+const sweepCondition = deliveryWorkflow.split('\n').find(line => line.includes('steps.immediate_publication.outputs.firestore_quota_blocked'));
+assert.ok(sweepCondition?.includes("steps.delivery.outputs.firestore_quota_blocked != 'true'"));
+assert.ok(deliveryWorkflow.includes('id: immediate_publication'));
 assert.equal(controller.split("seoTaskList({ status: 'in_progress', limit: 100 })").length - 1, 1,
   'Only one global in_progress Task query is allowed per delivery cycle');
 assert.match(controller, /const candidates: SeoTaskRecord\[\] = \[\]/);
@@ -363,6 +376,41 @@ assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')<controller.indexOf('c
 assert.match(controller,/recoverySweepCandidates\(candidates, recoveryBudget\.probeLimit\)/);
 console.log('Recovery probe/build budget regression passed: skip waiting tasks, cap costly attempts, respect start window');
 
+const subjectFixture = {
+  ...checkedFixture,
+  gitOperationCheckpointRequired: true,
+  gitOperationCheckpoint: { ...checkedFixture.gitOperationCheckpoint!, transport: 'prepared' }
+} as SeoTaskRecord;
+const subjectBase = subjectFixture.deliveryHandoff.baseSha!;
+const misplaced = { message: 'Improve existing article [CF-Pages-Skip]', parents: [{ sha: subjectBase }] };
+assert.equal(recoverablePreparedSubjectError(subjectFixture, null, subjectBase, misplaced), true);
+for (const commit of [
+  { ...misplaced, message: '[CF-Pages-Skip] Improve existing article' },
+  { ...misplaced, message: 'Improve existing article' },
+  { ...misplaced, parents: [{ sha: 'f'.repeat(40) }] },
+  { ...misplaced, parents: [ {sha: subjectBase}, {sha: 'f'.repeat(40)} ] }
+]) assert.equal(recoverablePreparedSubjectError(subjectFixture, null, subjectBase, commit), false);
+assert.equal(recoverablePreparedSubjectError(subjectFixture, subjectBase, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError(subjectFixture, null, 'f'.repeat(40), misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, history: [{ actor:'worker', event:'safety_write_rejected_task_cancelled', at:rollout, detail:'Rejected' }] }, null, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, deliveryHandoff: { ...subjectFixture.deliveryHandoff, lastError: 'permission denied' } }, null, subjectBase, misplaced), false);
+assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, gitOperationCheckpoint: { ...subjectFixture.gitOperationCheckpoint!, headSha: 'f'.repeat(40) } }, null, subjectBase, misplaced), false);
+assert.ok(controller.indexOf('if (misplacedMarker) {') < controller.indexOf('const refPath = `/git/refs/heads/'));
+assert.match(controller, /if \(misplacedMarker\) \{[\s\S]*?state: 'ci_failed',[\s\S]*?return existingSha;/);
+console.log('Prepared subject recovery regression: correctable pre-ref validation failure only; never push malformed commit');
+
+const priorDetail = `Invalid prepared commit ${subjectFixture.id}`;
+const recordedFixture = { ...subjectFixture,
+  deliveryHandoff: { ...subjectFixture.deliveryHandoff, lastError: priorDetail },
+  history: [{ actor: 'seo_delivery_controller', event: 'delivery_controller_error', detail: priorDetail, at: rollout }]
+} as SeoTaskRecord;
+assert.equal(recordedPreparedSubjectProbe(recordedFixture), true);
+assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase, misplaced), true);
+assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase, { ...misplaced, message: '[CF-Pages-Skip] Valid' }), false);
+assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [] }), false);
+assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [...recordedFixture.history, { actor: 'worker', event: 'safety_write_rejected_task_cancelled', detail: 'Denied', at: rollout }] }), false);
+assert.match(controller, /if \(h\.lastError && !misplacedMarker\) return existingSha;/);
+
 const originalPrepared = {
   ...checkedFixture,
   deliveryHandoff:{...checkedFixture.deliveryHandoff,state:'pr_open',prNumber:8},
@@ -397,3 +445,52 @@ assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,{...firs
 assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,advancedMain,firstSource,firstMain),false);
 assert.match(controller,/initialDisjointCompatible = true;\s*combinedMainSha = currentMainSha/);
 console.log('Disjoint initial prepared PR regression passed: exact receipt, original fork, modified-only paths, refusals and combined build binding');
+
+
+// Regressions exercise the real receipt orchestration with injected failures.
+async function exerciseCiReceipt(assert) {
+  const initial={head:'head-A',state:'pr_open',revision:7,history:[]};
+  const exact='head=head-A;combinedMain=base-A;urls=/article;build passed';
+  const matches=t=>t.head==='head-A'&&t.state==='pr_open';
+  const hasReceipt=t=>t.history.includes(exact);
+  const recorded=t=>({...t,revision:t.revision+1,history:[...t.history,exact]});
+  let stored=initial,reads=0,writes=0;
+  const read=async()=>{reads++;return stored;};
+  const save=async t=>{writes++;stored=recorded(t);return stored;};
+  const reset=()=>{stored=initial;reads=0;writes=0;};
+  const run=write=>runCentralCiWithReceipt(async()=>'build passed',()=>persistCentralCiReceipt(read,write,matches,hasReceipt));
+  assert.equal((await run(save)).state,'recorded');
+  assert.equal(writes,1);
+  reset();
+  assert.equal((await run(async()=>{writes++;throw Error('fetch failed');})).state,'deferred');
+  assert.equal(reads,2);assert.equal(writes,1);assert.equal(stored.state,'pr_open');assert.equal(stored.history.length,0);
+  reset();
+  assert.equal((await run(async t=>{writes++;stored=recorded(t);throw Error('fetch failed');})).state,'recorded');
+  assert.equal(reads,2);assert.equal(writes,1);
+  reset();
+  assert.equal((await run(async t=>{writes++;stored={...t,head:'head-B',revision:8};throw Error('Revision conflict: read current');})).state,'changed');
+  assert.equal(writes,1);
+  reset();stored={...initial,history:[exact.replace('base-A','base-B')]};
+  assert.equal((await run(async()=>{writes++;throw Error('fetch failed');})).state,'deferred');
+  reset();stored=recorded(initial);
+  assert.equal((await run(save)).state,'recorded');assert.equal(writes,0);
+  reset();
+  assert.equal((await run(async t=>{writes++;return t;})).state,'deferred');
+  reset();stored={...initial,state:'cancelled'};
+  assert.equal((await run(save)).state,'changed');assert.equal(writes,0);
+  reset();
+  assert.equal((await runCentralCiWithReceipt(async()=>{throw Error('actual build failed');},()=>persistCentralCiReceipt(read,save,matches,hasReceipt))).state,'build_failed');
+  assert.equal(reads,0);assert.equal(writes,0);
+  reset();
+  assert.equal((await persistCentralCiReceipt(async()=>{throw Error('fetch failed');},save,matches,hasReceipt)),'deferred');assert.equal(writes,0);
+  reset();
+  await assert.rejects(()=>run(async()=>{writes++;throw Error('permission denied');}),/permission denied/);
+  assert.equal(reads,1);assert.equal(writes,1);
+  reset();
+  await assert.rejects(()=>run(async()=>{writes++;throw Object.assign(Error('Firestore request failed (429)'),{status:429});}),/429/);
+  assert.equal(reads,1);assert.equal(writes,1);
+  assert.equal((await runCentralCiWithReceipt(async()=>'dry run',null)).state,'recorded');
+}
+await exerciseCiReceipt(assert);
+assert.match(controller, /!sameCiScope\(currentTask\) \|\| !hasCiReceipt\(currentTask\)/);
+console.log('Central CI receipt regression passed: actual failure vs transport, ambiguous commit, stale scope, permission and quota boundaries');

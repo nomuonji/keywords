@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
-const repo = {name:'job-world',source:{config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
-const whisky = {name:'whisky-en',source:{config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
+const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
+const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
 assert.equal(matchingPagesProject([repo,whisky],'nomuonji/job-world','job.antonbase.com')?.name,'job-world');
 assert.equal(matchingPagesProject([repo,whisky],'nomuonji/whisky-media-en','whisky-en.antonbase.com')?.name,'whisky-en');
-assert.equal(matchingPagesProject([repo,whisky],'other/repository','job.antonbase.com')?.name,'job-world');
+assert.equal(matchingPagesProject([repo,whisky],'other/repository','job.antonbase.com'),null);
+assert.equal(matchingPagesProject([repo,whisky],'nomuonji/job-world','elsewhere.example'),null);
+assert.equal(matchingPagesProject([{...repo,source:{...repo.source,type:'gitlab'}}],'nomuonji/job-world','job.antonbase.com'),null);
 assert.equal(matchingPagesProject([repo,whisky],'other/repository','not-registered.example'),null);
-assert.equal(matchingPagesProject([repo,{...repo,name:'ambiguous'}],'nomuonji/job-world','job.antonbase.com'),null);
+assert.throws(() => matchingPagesProject([repo,{...repo,name:'ambiguous'}],'nomuonji/job-world','job.antonbase.com'), /ambiguous/);
 
 const sha='a'.repeat(40);
 const production={environment:'production',skipped:false,latest_stage:{name:'deploy',status:'success'},deployment_trigger:{metadata:{commit_hash:sha}}};
@@ -57,7 +59,7 @@ delete process.env.SEO_DELIVERY_GITHUB_TOKEN;
 process.env.SEO_PUBLICATION_GITHUB_TOKEN = 'fixture-github-token';
 process.env.CLOUDFLARE_ACCOUNT_ID = 'fixture-account';
 process.env.CLOUDFLARE_API_TOKEN = 'fixture-pages-token';
-const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt } = await import('./seo-publication-verifier.js');
+const { productionDeployment, publicEvidence, hasCompleteVerifiedReceipt, comparePublicationCommits } = await import('./seo-publication-verifier.js');
 
 const finishedAt = '2026-01-03T00:00:00Z';
 const canonical = {
@@ -86,6 +88,8 @@ const duplicate = { ...project, name: 'claimed-first', domains: [duplicateDomain
 const firstPage = [duplicate, ...Array.from({ length: 9 }, (_, i) => ({ name: `unrelated-${i}` }))];
 const secondPage = [{ ...project, canonical_deployment: null }, { ...duplicate, name: 'claimed-later' }];
 let listing: 'http-error' | 'missing-info' | 'inconsistent' | 'short-page' | 'invalid-project' | 'repeated-project' | 'over-limit' | 'complete' = 'http-error';
+const compareUrl = 'https://api.github.com/repos/example/private-repo/compare/' + sha + '...' + 'b'.repeat(40);
+let comparePayload = {status:'ahead',ahead_by:3,behind_by:0};
 const existingFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -108,6 +112,11 @@ globalThis.fetch = async (input, init) => {
     });
   }
   if (url === projects + '/docs-site') return Response.json({ success: true, result: current });
+  if (url === compareUrl) {
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-github-token');
+    assert.equal(init?.redirect, 'error');
+    return Response.json(comparePayload);
+  }
   if (url === githubDeployments) {
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-github-token');
     return new Response(null, { status: 404 });
@@ -153,6 +162,42 @@ try {
   current = project;
   assert.deepEqual(await productionDeployment(task, site), { sha, at: finishedAt });
   assert.ok(requests.every(url => [pageUrl(1), pageUrl(2), projects + '/docs-site'].includes(url)));
+
+  // Explicit Pages: neither a repository-only nor a hostname-only match may
+  // perform even a comparison, much less fall through to GitHub Deployments.
+  const pagesSite = { ...site, deploymentProvider: 'cloudflare_pages' };
+  const child = { ...canonical, deployment_trigger: { ...canonical.deployment_trigger,
+    metadata: { ...canonical.deployment_trigger.metadata, commit_hash: 'b'.repeat(40) } } };
+  current = { ...project, canonical_deployment: child };
+  requests.length = 0;
+  assert.equal(await productionDeployment(task, {...pagesSite, productionUrl:'https://elsewhere.example.org/'}),null);
+  assert.equal(await productionDeployment({...task,repo:'other/private-repo'},pagesSite),null);
+  assert.deepEqual(requests,[]);
+  for (const invalid of [
+    {...current,domains:['elsewhere.example.org']},
+    {...current,source:{...project.source,config:{owner:'other',repo_name:'private-repo'}}},
+    {...current,source:{...project.source,type:'gitlab'}},
+    {...current,canonical_deployment:null},
+    {...current,canonical_deployment:{...child,deployment_trigger:{...child.deployment_trigger,metadata:{...child.deployment_trigger.metadata,commit_dirty:undefined}}}},
+    {...current,canonical_deployment:{...child,deployment_trigger:{...child.deployment_trigger,metadata:{...child.deployment_trigger.metadata,branch:'preview'}}}}
+  ]) {
+    current = invalid;
+    requests.length = 0;
+    assert.equal(await productionDeployment(task,pagesSite),null);
+    assert.deepEqual(requests,[projects+'/docs-site']);
+  }
+  current = {...project,canonical_deployment:child};
+  requests.length=0;
+  assert.deepEqual(await productionDeployment(task,pagesSite),{sha:'b'.repeat(40),at:finishedAt});
+  assert.deepEqual(requests,[projects+'/docs-site',compareUrl]);
+  comparePayload={status:'diverged',ahead_by:3,behind_by:1};
+  requests.length=0;
+  assert.equal(await productionDeployment(task,pagesSite),null);
+  assert.deepEqual(requests,[projects+'/docs-site',compareUrl]);
+  current=project;
+  requests.length=0;
+  assert.deepEqual(await productionDeployment(task,pagesSite),{sha,at:finishedAt});
+  assert.deepEqual(requests,[projects+'/docs-site']);
 
   requests.length = 0;
   await assert.rejects(productionDeployment(task, { ...site, productionUrl: 'https://elsewhere.example.org/' }),
@@ -280,3 +325,37 @@ assert.equal(await hasCompleteVerifiedReceipt('fixture-task', {...completeReceip
 assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,{...receiptSite,status:'inactive'},'fixture-site','fixture-site',ancestry),false);
 assert.equal(await hasCompleteVerifiedReceipt('fixture-task',completeReceipt,receiptSite,'fixture-site','fixture-site',async()=>{throw Error('compare unavailable')}),false);
 console.log('Selected receipts accept same SHA or proven descendant and reject unrelated SHA or changed task identity.');
+
+// Cross-repository Contents comparisons must use the existing repository
+// credential, not the central repo's deployment token. No retry with an
+// alternative credential after an access error; no secret on public requests.
+try {
+  let calls = 0;
+  let payload = {status:'ahead',ahead_by:34,behind_by:0};
+  let status = 200;
+  globalThis.fetch = async (input, init) => {
+    calls++;
+    assert.equal(String(input), `https://api.github.com/repos/example/private-repo/compare/${baseSha}...${childSha}`);
+    assert.equal(init?.method, 'GET');
+    assert.equal(init?.redirect, 'error');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer fixture-repository-token');
+    return Response.json(payload,{status});
+  };
+  const compare = () => comparePublicationCommits('example/private-repo',baseSha,childSha,'fixture-repository-token');
+  assert.deepEqual(await compare(), {status:'ahead'});
+  for (const bad of [
+    {status:'diverged',ahead_by:34,behind_by:1},
+    {status:'ahead',ahead_by:34,behind_by:1},
+    {status:'ahead',ahead_by:0,behind_by:0}
+  ]) {payload=bad;assert.deepEqual(await compare(),{status:'unproven'});}
+  status=404;
+  const before=calls;
+  await assert.rejects(compare(), /GitHub commit comparison HTTP 404/);
+  assert.equal(calls,before+1,'no retry with another credential');
+  for(const repository of ['example/..','example/private-repo?x=1','https://elsewhere.example/repo']){
+    await assert.rejects(comparePublicationCommits(repository,baseSha,childSha,'fixture-repository-token'),/Invalid publication comparison identity/);
+  }
+  await assert.rejects(comparePublicationCommits('example/private-repo','bad',childSha,'fixture-repository-token'),/Invalid publication comparison identity/);
+  assert.equal(calls,before+1);
+} finally { globalThis.fetch=existingFetch; }
+console.log('Private-repository ancestry proof uses the existing scoped Contents credential and fails closed.');

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
+import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -1329,6 +1330,31 @@ export async function seoTaskUpdate(input: unknown) {
   // Intent is saved BEFORE touching Git. A denied metadata update cannot erase
   // that intent, so a later Worker may reclaim only for read-only recovery.
   const previousCheckpoint = current.gitOperationCheckpoint;
+  const directMarker = 'Direct-Repo-Batch: v1\n';
+  const directIntent = previousCheckpoint?.detail.startsWith(directMarker) === true;
+  // Direct release is preselected before a Git write. Completion is an
+  // observation receipt from the actual runner, not a GitHub attestation.
+  const directMerged = directIntent && checkpointPatch?.phase === 'handed_off'
+    && checkpointPatch.detail.startsWith(directMarker)
+    && previousCheckpoint?.phase === 'handoff_intent'
+    && previousCheckpoint.runId === claimRunId
+    && current.executionClaim?.runId === claimRunId
+    && !!current.executionClaim && claimIsActive(current.executionClaim)
+    && current.status === 'in_progress' && current.deliveryHandoff.state === 'none'
+    && patch.status === 'completed' && deliveryPatch?.state === 'merged'
+    && !!patch.resultCommitSha && /^[a-f0-9]{40}$/.test(patch.resultCommitSha)
+    && !!deliveryPatch.prNumber && deliveryPatch.prUrl === `https://github.com/${current.repo}/pull/${deliveryPatch.prNumber}`
+    && !!deliveryPatch.handedOffAt && !deliveryPatch.lastError
+    && deliveryPatch.validationSummary.startsWith(directMarker)
+    && appendHistory?.event === 'direct_repository_batch_merged'
+    && current.repo !== 'nomuonji/moteru-lab'
+    && !current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event));
+  if (directIntent && (patch.status === 'completed' || deliveryPatch) && !directMerged) {
+    throw new Error('Direct repository batch requires matching same-run merged receipt; no central dispatch or bare completion');
+  }
+  if (checkpointPatch?.detail.startsWith(directMarker) && checkpointPatch.phase !== 'started' && !directIntent) {
+    throw new Error('Direct repository batch transport must be selected at started checkpoint');
+  }
   if (checkpointPatch) {
     if (current.status !== 'in_progress' || !current.executionClaim
         || claimRunId !== current.executionClaim.runId || checkpointPatch.runId !== claimRunId) {
@@ -1343,6 +1369,11 @@ export async function seoTaskUpdate(input: unknown) {
       && previousCheckpoint.baseSha === checkpointPatch.baseSha
       && JSON.stringify(previousCheckpoint.paths) === JSON.stringify(checkpointPatch.paths);
     if (checkpointPatch.phase === 'started') {
+      if (checkpointPatch.detail.startsWith(directMarker) &&
+          (current.deliveryHandoff.state !== 'none' || previousCheckpoint || current.repo === 'nomuonji/moteru-lab' ||
+          current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event)))) {
+        throw new Error('Direct repository batch requires fresh unrefused unowned scope');
+      }
       if (checkpointPatch.headSha !== null || !(
         previousCheckpoint == null
         || (previousCheckpoint.phase === 'handed_off' && current.deliveryHandoff.state === 'ci_failed')
@@ -1350,6 +1381,7 @@ export async function seoTaskUpdate(input: unknown) {
     } else if (checkpointPatch.phase === 'handoff_intent') {
       if (!previousCheckpoint || previousCheckpoint.phase !== 'started'
           || previousCheckpoint.runId !== checkpointPatch.runId || !sameIdentity
+          || directIntent !== checkpointPatch.detail.startsWith(directMarker)
           || !checkpointPatch.headSha || deliveryPatch) {
         throw new Error('Git readback intent requires the same-run started checkpoint');
       }
@@ -1357,10 +1389,10 @@ export async function seoTaskUpdate(input: unknown) {
       if (!previousCheckpoint || previousCheckpoint.phase !== 'handoff_intent'
           || previousCheckpoint.runId !== checkpointPatch.runId || !sameIdentity
           || !checkpointPatch.headSha || checkpointPatch.headSha !== previousCheckpoint.headSha
-          || deliveryPatch?.state !== 'push_pending'
-          || deliveryPatch.headSha !== checkpointPatch.headSha
-          || deliveryPatch.baseSha !== checkpointPatch.baseSha
-          || deliveryPatch.branch !== checkpointPatch.branch) {
+          || (!directMerged && deliveryPatch?.state !== 'push_pending')
+          || deliveryPatch?.headSha !== checkpointPatch.headSha
+          || deliveryPatch?.baseSha !== checkpointPatch.baseSha
+          || deliveryPatch?.branch !== checkpointPatch.branch) {
         throw new Error('Handoff requires matching saved exact-SHA intent');
       }
     } else if (checkpointPatch.phase === 'refused' || checkpointPatch.phase === 'review_required') {
@@ -1371,8 +1403,13 @@ export async function seoTaskUpdate(input: unknown) {
       }
     }
   }
+  const errorAmendment = preparedHandoffErrorAmendment(
+    current, deliveryPatch, claimRunId, appendHistory,
+    checkpointPatch !== undefined || deploymentPatch !== undefined
+      || Object.values(patch).some(value => value !== undefined)
+  );
   if (deliveryPatch?.state === 'push_pending' && current.gitOperationCheckpointRequired
-      && checkpointPatch?.phase !== 'handed_off') {
+      && checkpointPatch?.phase !== 'handed_off' && !errorAmendment) {
     throw new Error('New claims require durable started, handoff_intent and handed_off receipts');
   }
   if (deliveryPatch?.state === 'push_pending'
@@ -1437,7 +1474,7 @@ export async function seoTaskUpdate(input: unknown) {
   let nextExecutionClaim = current.executionClaim;
   if (status !== 'in_progress' || releasingToDelivery) {
     nextExecutionClaim = null;
-  } else if (current.executionClaim && claimRunId === current.executionClaim.runId) {
+  } else if (!errorAmendment && current.executionClaim && claimRunId === current.executionClaim.runId) {
     // push_pending is a short write-ahead critical section: the next action should only be the remote push/readback.
     // Keep the lease bounded so a crashed Worker cannot strand the task for the normal full execution lease.
     const leaseMinutes = deliveryPatch?.state === 'push_pending'
@@ -1452,10 +1489,16 @@ export async function seoTaskUpdate(input: unknown) {
     );
   }
 
+  // The two write-ahead receipt-only updates do not change article identity or
+  // publish/evaluate the Task. Reconcile late registry matches at the subsequent
+  // handed_off update (or any normal state/metadata update), not twice before it.
+  const checkpointOnly = (checkpointPatch?.phase === 'started' || checkpointPatch?.phase === 'handoff_intent')
+    && deliveryPatch === undefined && deploymentPatch === undefined
+    && Object.values(patch).every(value => value === undefined);
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: await taskArticleIds(current),
+    articleIds: errorAmendment || checkpointOnly ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,

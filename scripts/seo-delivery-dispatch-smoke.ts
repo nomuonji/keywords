@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { preparedHandoffErrorAmendment } from '../packages/commands/src/seo-delivery-error.js';
+import type { SeoTaskRecord, SeoTaskDeliveryHandoff } from '../packages/db/src/site-operations-schema.js';
 import { dispatchSeoDelivery } from '../packages/commands/src/seo-delivery-dispatch.js';
 
 const prior = process.env.SEO_DELIVERY_DISPATCH_TOKEN;
@@ -32,3 +34,35 @@ try {
   else process.env.SEO_DELIVERY_DISPATCH_TOKEN = prior;
 }
 console.log('SEO delivery dispatch smoke passed');
+
+const stamp='2026-12-11T00:00:00.000Z';
+const h: SeoTaskDeliveryHandoff = { state:'push_pending', branch:'seo/fixture-scope',
+  headSha:'a'.repeat(40), baseSha:'b'.repeat(40), validationSummary:'Action-Ref-Handoff: v1\nExact source checked',
+  handedOffAt:stamp, updatedAt:stamp, prNumber:null, prUrl:null, lastError:'' };
+const current = { id:'fixture-scope', status:'in_progress', gitOperationCheckpointRequired:true,
+  executionClaim:{runId:'fixture-run',actor:'chatgpt_seo_worker',claimedAt:stamp,heartbeatAt:stamp,expiresAt:stamp},
+  deliveryHandoff:h, gitOperationCheckpoint:{phase:'handed_off', transport:'prepared', runId:'fixture-run',
+    branch:h.branch,headSha:h.headSha,baseSha:h.baseSha, paths:['package.json'],detail:'exact receipt',updatedAt:stamp}
+} as SeoTaskRecord;
+const detail='Unsafe prepared commit fixture-scope: Changed path requires an independent authorized review: package.json';
+const event={actor:'seo_delivery_controller',event:'delivery_controller_error',detail};
+const errorOnly={...h,lastError:detail};
+const check=(next:SeoTaskDeliveryHandoff, record=current, claim='fixture-run', entry=event, other=false)=>
+  preparedHandoffErrorAmendment(record,next,claim,entry,other);
+assert.equal(check(errorOnly),true,'terminal error can be recorded without replaying Git checkpoint');
+for(const bad of [
+  {...errorOnly,state:'ci_failed'}, {...errorOnly,state:'branch_ready'},
+  {...errorOnly,headSha:'c'.repeat(40)}, {...errorOnly,baseSha:'c'.repeat(40)},
+  {...errorOnly,branch:'seo/another-task'}, {...errorOnly,validationSummary:'different receipt'},
+  {...errorOnly,handedOffAt:null}, {...errorOnly,prNumber:1}, {...errorOnly,prUrl:'https://example.com/pr/1'},
+  {...errorOnly,lastError:''}
+] as SeoTaskDeliveryHandoff[]) assert.equal(check(bad),false);
+assert.equal(check(errorOnly,{...current,gitOperationCheckpoint:null}),false);
+assert.equal(check(errorOnly,{...current,gitOperationCheckpoint:{...current.gitOperationCheckpoint!,phase:'review_required'}}),false);
+assert.equal(check(errorOnly,{...current,gitOperationCheckpoint:{...current.gitOperationCheckpoint!,headSha:'c'.repeat(40)}}),false);
+assert.equal(check(errorOnly,{...current,deliveryHandoff:{...h,lastError:'existing denial'}}),false);
+assert.equal(check(errorOnly,current,'wrong-run'),false);
+assert.equal(check(errorOnly,current,'fixture-run',{...event,actor:'seo_worker'}),false);
+assert.equal(check(errorOnly,current,'fixture-run',{...event,detail:'unrelated'}),false);
+assert.equal(check(errorOnly,current,'fixture-run',event,true),false);
+console.log('Prepared terminal error amendment: record exact failure; never change state, receipt, scope, claim or clear denial');
