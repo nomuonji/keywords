@@ -37,6 +37,7 @@ const docs = new Map<string, any>();
 let sequence = 0;
 let seoTaskCollectionScans = 0;
 let seoTaskDocumentsRead = 0;
+let articleRegistryQueries = 0;
 const seoTaskStatusQueries: string[] = [];
 const firestorePointReads: string[] = [];
 const originalFetch = globalThis.fetch;
@@ -74,6 +75,7 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith(':runQuery')) {
     const query = body.structuredQuery;
     const collection = query.from[0].collectionId;
+    if (collection === 'articles') articleRegistryQueries++;
     const filters = query.where.compositeFilter?.filters ?? [query.where];
     const queryField = (fields: any, fieldPath: string) => fieldPath.split('.').reduce((node, key) => node?.mapValue?.fields?.[key] ?? node?.[key], fields);
     const rows = [...docs.values()]
@@ -252,6 +254,7 @@ try {
       paths: ['src/content/article.md'], detail: 'Synthetic validated Git change',
       updatedAt: '2026-10-18T00:00:00.000Z'
     };
+    const articleQueriesBeforeReceipts = articleRegistryQueries;
     const started = await seoTaskUpdate({
       id: task.id, expectedRevision: task.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
@@ -260,11 +263,13 @@ try {
       id: task.id, expectedRevision: started.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
     });
+    assert.equal(articleRegistryQueries, articleQueriesBeforeReceipts, 'Receipt-only started/intent must not query article registry');
     return { intent, common };
   };
   const testCheckpoint = await checkpointFixture(
     heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`
   );
+  const articleQueriesBeforeHandoff = articleRegistryQueries;
   const pushPendingTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: testCheckpoint.intent.revision,
@@ -285,6 +290,7 @@ try {
     },
     appendHistory: { actor: 'site-operations-smoke', event: 'delivery_push_pending', detail: 'Write-ahead checkpoint before remote push.' }
   });
+  assert.equal(articleRegistryQueries, articleQueriesBeforeHandoff + 1, 'Final handoff still resolves late article registry matches');
   assert.equal(pushPendingTask.status, 'in_progress');
   assert.equal(pushPendingTask.deliveryHandoff.state, 'push_pending');
   assert.equal(pushPendingTask.executionClaim?.runId, 'smoke-run-0001');
