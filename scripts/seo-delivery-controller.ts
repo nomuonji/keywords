@@ -179,6 +179,12 @@ async function recordControllerError(task: SeoTaskRecord, message: string) {
   const current = await seoTaskGet({ id: task.id });
   if (!current.deliveryHandoff || current.deliveryHandoff.state === 'none' || current.deliveryHandoff.state === 'merged') return;
   const detail = message.slice(0, 2000);
+  // Never attach an error from an old attempt to a newer handoff.
+  if (current.deliveryHandoff.state !== task.deliveryHandoff.state
+      || current.deliveryHandoff.headSha !== task.deliveryHandoff.headSha
+      || current.deliveryHandoff.baseSha !== task.deliveryHandoff.baseSha
+      || current.deliveryHandoff.branch !== task.deliveryHandoff.branch) return;
+  if (current.deliveryHandoff.lastError) return;
 
   // A transient GitHub/network outage must NOT poison lastError: the
   // handoff preflight treats lastError as a terminal checkpoint failure.
@@ -933,9 +939,21 @@ async function main() {
       return;
     }
     const sites = [site];
-    const reconciled = task.deliveryHandoff.state === 'push_pending'
-      ? await reconcilePushPending(task, sites)
-      : task;
+    let reconciled: SeoTaskRecord;
+    try {
+      reconciled = task.deliveryHandoff.state === 'push_pending'
+        ? await reconcilePushPending(task, sites)
+        : task;
+    } catch (error) {
+      // Exact dispatches must preserve the same terminal evidence as sweeps.
+      // No alternative transport; keep the original failure visible in CI.
+      if (!firestoreRateLimited(error)) {
+        const message = error instanceof Error ? error.message : String(error);
+        try { await recordControllerError(task, message); }
+        catch (recordError) { console.error(`Could not persist exact delivery error for ${task.id}: ${String(recordError)}`); }
+      }
+      throw error;
+    }
     if (['branch_ready', 'pr_open'].includes(reconciled.deliveryHandoff?.state ?? 'none')) {
       const current = await seoTaskGet({ id: notifiedId });
       if (current.status === 'in_progress' && current.deliveryHandoff.headSha === reconciled.deliveryHandoff.headSha) {

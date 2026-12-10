@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
+import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -1402,8 +1403,13 @@ export async function seoTaskUpdate(input: unknown) {
       }
     }
   }
+  const errorAmendment = preparedHandoffErrorAmendment(
+    current, deliveryPatch, claimRunId, appendHistory,
+    checkpointPatch !== undefined || deploymentPatch !== undefined
+      || Object.values(patch).some(value => value !== undefined)
+  );
   if (deliveryPatch?.state === 'push_pending' && current.gitOperationCheckpointRequired
-      && checkpointPatch?.phase !== 'handed_off') {
+      && checkpointPatch?.phase !== 'handed_off' && !errorAmendment) {
     throw new Error('New claims require durable started, handoff_intent and handed_off receipts');
   }
   if (deliveryPatch?.state === 'push_pending'
@@ -1468,7 +1474,7 @@ export async function seoTaskUpdate(input: unknown) {
   let nextExecutionClaim = current.executionClaim;
   if (status !== 'in_progress' || releasingToDelivery) {
     nextExecutionClaim = null;
-  } else if (current.executionClaim && claimRunId === current.executionClaim.runId) {
+  } else if (!errorAmendment && current.executionClaim && claimRunId === current.executionClaim.runId) {
     // push_pending is a short write-ahead critical section: the next action should only be the remote push/readback.
     // Keep the lease bounded so a crashed Worker cannot strand the task for the normal full execution lease.
     const leaseMinutes = deliveryPatch?.state === 'push_pending'
@@ -1486,7 +1492,7 @@ export async function seoTaskUpdate(input: unknown) {
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: await taskArticleIds(current),
+    articleIds: errorAmendment ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,
