@@ -11,7 +11,7 @@ import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-m
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedDisjointInitialPreparedDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
 const ACTIONS_MARKER = 'Action-Ref-Handoff: v1\n';
@@ -720,6 +720,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       );
 
     let correctiveCompatible = false;
+    let initialDisjointCompatible = false;
     if (!fallbackCompatible && isPrepared(task)) {
       const commit = await gh<{ message: string; parents: { sha: string }[] }>(
         api(task.repo, `/git/commits/${handoff.headSha}`)
@@ -743,27 +744,30 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
               gh<{
                 status: string; ahead_by: number; behind_by: number;
                 merge_base_commit: { sha: string };
-                files: { filename: string }[];
+                files: { filename: string; status?: string; previous_filename?: string | null }[];
               }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
               gh<{
                 status: string; ahead_by: number; behind_by: number;
                 merge_base_commit: { sha: string };
-                files: { filename: string }[];
+                files: { filename: string; status?: string; previous_filename?: string | null }[];
               }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
             ]);
             if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
               correctiveCompatible = true;
+              combinedMainSha = currentMainSha;
+            } else if (net.ahead_by === 1 && verifiedDisjointInitialPreparedDrift(task, fork, sourceDelta, mainDelta)) {
+              initialDisjointCompatible = true;
               combinedMainSha = currentMainSha;
             }
           }
         }
       }
     }
-    if (!fallbackCompatible && !correctiveCompatible) {
-      console.log(`Waiting: ${task.id} current-main ancestry or bounded corrective provenance cannot be proved.`);
+    if (!fallbackCompatible && !correctiveCompatible && !initialDisjointCompatible) {
+      console.log(`Waiting: ${task.id} current-main ancestry or bounded disjoint/corrective provenance cannot be proved.`);
       return;
     }
-    console.log(`Verified ${combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
+    console.log(`Verified ${initialDisjointCompatible ? 'strictly disjoint initial prepared PR main drift' : combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
   }
 
   // Fail closed on unreviewed content. Read the actual PR files, not its task label.

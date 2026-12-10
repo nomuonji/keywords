@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedDisjointInitialPreparedDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 const sample={id:'task-123',title:'[CF-Pages-Skip] Fix real content',siteId:'wiki-shikaku-wiki'};
@@ -344,3 +344,38 @@ assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')>controller.indexOf('c
 assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')<controller.indexOf('const summary = await verifySeoSiteBuild'));
 assert.match(controller,/recoverySweepCandidates\(candidates, recoveryBudget\.probeLimit\)/);
 console.log('Recovery probe/build budget regression passed: skip waiting tasks, cap costly attempts, respect start window');
+
+const originalPrepared = {
+  ...checkedFixture,
+  deliveryHandoff:{...checkedFixture.deliveryHandoff,state:'pr_open',prNumber:8},
+  history:[
+    {actor:'seo_delivery_controller',event:'delivery_push_reconciled',detail:`Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for seo/fresh-task-01@${'c'.repeat(40)}.`,at:'2026-10-18T00:01:00Z'},
+    {actor:'seo_delivery_controller',event:'delivery_pr_opened',detail:'PR #8 opened for seo/fresh-task-01 -> main; central delivery will verify exact Git ref and mergeability without peripheral Actions.',at:'2026-10-18T00:02:00Z'}
+  ]
+} as SeoTaskRecord;
+const firstSource={status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[{filename:'src/content/article.md',status:'modified'}]};
+const firstMain={...firstSource,files:[{filename:'src/content/another.md',status:'modified'}]};
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,firstSource,firstMain),true);
+for(const invalid of [
+  {...originalPrepared,gitOperationCheckpointRequired:false},
+  {...originalPrepared,history:[]},
+  {...originalPrepared,history:[...originalPrepared.history!,incident]},
+  {...originalPrepared,history:[...originalPrepared.history!,{...incident,event:'authorization_denied'}]},
+  {...originalPrepared,deliveryHandoff:{...originalPrepared.deliveryHandoff,prNumber:9}},
+  {...originalPrepared,deliveryHandoff:{...originalPrepared.deliveryHandoff,state:'push_pending'}},
+  {...originalPrepared,gitOperationCheckpoint:{...originalPrepared.gitOperationCheckpoint!,phase:'handoff_intent'}}
+] as SeoTaskRecord[]) assert.equal(verifiedDisjointInitialPreparedDrift(invalid,base,firstSource,firstMain),false);
+for(const bad of [
+  {...firstMain,files:firstSource.files},
+  {...firstMain,files:[{filename:'package.json',status:'modified'}]},
+  {...firstMain,files:[{filename:'src/content/another.md',status:'renamed',previous_filename:'src/content/article.md'}]},
+  {...firstMain,files:[{filename:'src/content/another.md',status:'added'}]},
+  {...firstMain,merge_base_commit:{sha:advancedMain}},
+  {...firstMain,ahead_by:11},
+  {...firstMain,behind_by:1}
+]) assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,firstSource,bad),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,{...firstSource,ahead_by:2},firstMain),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,{...firstSource,files:firstMain.files},firstMain),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,advancedMain,firstSource,firstMain),false);
+assert.match(controller,/initialDisjointCompatible = true;\s*combinedMainSha = currentMainSha/);
+console.log('Disjoint initial prepared PR regression passed: exact receipt, original fork, modified-only paths, refusals and combined build binding');

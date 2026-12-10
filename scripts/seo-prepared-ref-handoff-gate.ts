@@ -131,6 +131,51 @@ export function verifiedDisjointCorrectiveDrift(
  * details include negated phrases such as "No safety refusal" and must never
  * be parsed as an authorization decision.
  */
+// A first prepared PR already reconciled by central delivery may have a
+// newer, strictly disjoint main. This never authorizes initial ref creation,
+// a replay of failed/refused work, or a rewrite of any Worker checkpoint.
+// Require exact original parent/fork, independently persisted receipt, and
+// both bounded modified-only source comparisons. The combined build and
+// current-base editorial review remain compulsory where applicable.
+type PreparedDriftDelta = {
+  status: string; ahead_by: number; behind_by: number;
+  merge_base_commit?: {sha: string} | null;
+  files?: readonly {filename: string; status?: string; previous_filename?: string | null}[];
+};
+export function verifiedDisjointInitialPreparedDrift(
+  task: SeoTaskRecord, forkSha: string,
+  taskDelta: PreparedDriftDelta, mainDelta: PreparedDriftDelta
+): boolean {
+  const h = task.deliveryHandoff, c = task.gitOperationCheckpoint;
+  if (task.status !== 'in_progress' || h?.state !== 'pr_open' ||
+      !task.gitOperationCheckpointRequired || !c || c.transport !== 'prepared' ||
+      gitOperationHandoffError(task) || h.lastError ||
+      !h.validationSummary.startsWith('Action-Ref-Handoff: v1\n') ||
+      forkSha !== h.baseSha || !/^[a-f0-9]{40}$/.test(forkSha) ||
+      !h.headSha || !/^[a-f0-9]{40}$/.test(h.headSha) ||
+      !h.prNumber || preparedHandoffHasRecordedRefusal(task)) return false;
+  const events = task.history ?? [];
+  if (events.some(e => ['delivery_failed','implementation_blocked'].includes(e.event))) return false;
+  const reconciled = events.findIndex(e => e.actor === 'seo_delivery_controller' &&
+    e.event === 'delivery_push_reconciled' &&
+    e.detail.includes(`promoted push_pending -> branch_ready for ${h.branch}@${h.headSha}.`));
+  if (reconciled < 0 || !events.slice(reconciled+1).some(e =>
+      e.actor === 'seo_delivery_controller' && e.event === 'delivery_pr_opened' &&
+      e.detail.startsWith(`PR #${h.prNumber} opened for ${h.branch} -> `))) return false;
+  const paths = (delta: PreparedDriftDelta, maxCommits: number, maxFiles: number): string[] | null => {
+    const rows = delta.files ?? [];
+    if (delta.status !== 'ahead' || !Number.isInteger(delta.ahead_by) ||
+        delta.ahead_by < 1 || delta.ahead_by > maxCommits || delta.behind_by !== 0 ||
+        delta.merge_base_commit?.sha !== forkSha || rows.length < 1 || rows.length > maxFiles ||
+        rows.some(row => row.status !== 'modified' || row.previous_filename != null)) return null;
+    const names = rows.map(row => row.filename);
+    return new Set(names).size === names.length && !preparedRefHandoffScopeError(names) ? names : null;
+  };
+  const source = paths(taskDelta, 1, 10), main = paths(mainDelta, 10, 10);
+  return !!source && !!main && !gitOperationPathsError(task, source) &&
+    main.every(path => !source.includes(path));
+}
+
 /** Central release must match the prior durable three-phase write-ahead receipt. */
 export function gitOperationHandoffError(task: SeoTaskRecord): string | null {
   if (!task.gitOperationCheckpointRequired) return null;
