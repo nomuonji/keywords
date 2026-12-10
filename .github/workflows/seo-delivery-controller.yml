@@ -50,6 +50,9 @@ permissions:
 
 concurrency:
   group: seo-delivery-controller
+  # Exact Task wakeups must not replace one another while a delivery is running.
+  # GitHub retains up to 100 pending runs; the durable Task sweep remains the fallback.
+  queue: max
   cancel-in-progress: false
 
 jobs:
