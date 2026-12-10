@@ -37,6 +37,7 @@ const docs = new Map<string, any>();
 let sequence = 0;
 let seoTaskCollectionScans = 0;
 let seoTaskDocumentsRead = 0;
+let articleRegistryQueries = 0;
 const seoTaskStatusQueries: string[] = [];
 const firestorePointReads: string[] = [];
 const originalFetch = globalThis.fetch;
@@ -74,6 +75,7 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith(':runQuery')) {
     const query = body.structuredQuery;
     const collection = query.from[0].collectionId;
+    if (collection === 'articles') articleRegistryQueries++;
     const filters = query.where.compositeFilter?.filters ?? [query.where];
     const queryField = (fields: any, fieldPath: string) => fieldPath.split('.').reduce((node, key) => node?.mapValue?.fields?.[key] ?? node?.[key], fields);
     const rows = [...docs.values()]
@@ -252,6 +254,7 @@ try {
       paths: ['src/content/article.md'], detail: 'Synthetic validated Git change',
       updatedAt: '2026-10-18T00:00:00.000Z'
     };
+    const articleQueriesBeforeReceipts = articleRegistryQueries;
     const started = await seoTaskUpdate({
       id: task.id, expectedRevision: task.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
@@ -260,11 +263,13 @@ try {
       id: task.id, expectedRevision: started.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
     });
+    assert.equal(articleRegistryQueries, articleQueriesBeforeReceipts, 'Receipt-only started/intent must not query article registry');
     return { intent, common };
   };
   const testCheckpoint = await checkpointFixture(
     heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`
   );
+  const articleQueriesBeforeHandoff = articleRegistryQueries;
   const pushPendingTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: testCheckpoint.intent.revision,
@@ -285,6 +290,7 @@ try {
     },
     appendHistory: { actor: 'site-operations-smoke', event: 'delivery_push_pending', detail: 'Write-ahead checkpoint before remote push.' }
   });
+  assert.equal(articleRegistryQueries, articleQueriesBeforeHandoff + 1, 'Final handoff still resolves late article registry matches');
   assert.equal(pushPendingTask.status, 'in_progress');
   assert.equal(pushPendingTask.deliveryHandoff.state, 'push_pending');
   assert.equal(pushPendingTask.executionClaim?.runId, 'smoke-run-0001');
@@ -408,6 +414,31 @@ try {
 
   // Interruption: the expired Claim can be recovered, but the uncertain Git
   // write may not be silently repeated by the new Worker.
+  const batchReady = await seoTaskCreate({
+    id:'seo-direct-batch-test',siteId:'site-a',repo:'nomuonji/site-a',taskType:'revise',
+    title:'Two existing pages',rationale:'Synthetic repository batch.',
+    evidence:['In-memory test only.'],dedupeKey:'site-a:direct-batch-test',
+    targetUrls:['https://example.com/a','https://example.com/b']
+  });
+  const batchClaim=await seoTaskClaim({id:batchReady.id,expectedRevision:batchReady.revision,runId:'batch-run-0001',actor:'seo_worker'});
+  const batchCommon={runId:'batch-run-0001',transport:'prepared' as const,branch:`seo/${batchReady.id}`,baseSha:'b'.repeat(40),paths:['src/content/a.md','src/content/b.md'],detail:'Direct-Repo-Batch: v1\nSynthetic source receipt',updatedAt:'2026-12-10T00:00:00.000Z'};
+  const batchStarted=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchClaim.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'started',headSha:null}});
+  const batchIntent=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchStarted.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'handoff_intent',headSha:'c'.repeat(40)}});
+  const batchFinal={id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40),gitOperationCheckpoint:{...batchCommon,phase:'handed_off',headSha:'c'.repeat(40)},deliveryHandoff:{state:'merged',branch:batchCommon.branch,headSha:'c'.repeat(40),baseSha:batchCommon.baseSha,validationSummary:'Direct-Repo-Batch: v1\nSynthetic observed merge',handedOffAt:'2026-12-10T00:01:00.000Z',prNumber:12,prUrl:'https://github.com/nomuonji/site-a/pull/12',lastError:'',updatedAt:null},appendHistory:{actor:'seo_worker',event:'direct_repository_batch_merged',detail:'Synthetic observed merge'}};
+  await assert.rejects(seoTaskUpdate({id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40)}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,prUrl:'https://github.com/other/repo/pull/12'}}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,state:'push_pending'}}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,headSha:'e'.repeat(40)}}),/matching saved exact-SHA intent/);
+  const batchCompleted=await seoTaskUpdate(batchFinal);
+  assert.equal(batchCompleted.status,'completed');
+  assert.equal(batchCompleted.resultCommitSha,'d'.repeat(40));
+  assert.equal(batchCompleted.deliveryHandoff.state,'merged');
+  assert.equal(batchCompleted.gitOperationCheckpoint?.phase,'handed_off');
+  assert.equal(batchCompleted.executionClaim,null);
+  assert.equal(batchCompleted.deploymentVerification.status,'pending');
+  // Isolate this synthetic completed Task from the subsequent query-volume fixture.
+  docs.delete(`${root}seoTasks/${batchReady.id}`);
+
   const interruptedReady = await seoTaskCreate({
     id: 'seo-unresolved-write-test', siteId: 'site-a',
     targetUrls: ['https://example.com/unresolved'],
@@ -1032,7 +1063,7 @@ try {
   assert.ok(firestorePointReads.some(p => p.includes('seoPortfolioPolicies/')));
   assert.equal(agentPolicy.structuredContent.recovery.sitesOmitted, true);
   assert.equal(agentPolicy.structuredContent.recovery.macroPolicyRevision, 1);
-  assert.equal(agentPolicy.structuredContent.policyVersion, '1.33.4');
+  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.1');
   assert.match(agentPolicy.structuredContent.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(agentPolicy.structuredContent.acquisitionReview.scopeBoundary, /cannot own social/);
   assert.match(agentPolicy.structuredContent.runContract.acquisitionReview.launchGate, /Deployment verification/);
@@ -1102,6 +1133,9 @@ try {
   assert.match(executorPolicy.structuredContent.contentQualityExecution.gate, /rewrite and recheck/);
 
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /\[CF-Pages-Skip\]/);
+  assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /repository batch/);
+  assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /Direct-Repo-Batch: v1/);
+  assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /editorial_quality_check/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /Central Keywords GitHub Actions/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /branch cleanup/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /state=push_pending/);

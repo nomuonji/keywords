@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -58,6 +58,42 @@ mode='denied';assert.equal((await scan(origin,urls,second,{limit:4})).reason,'po
 const mixed=selectEligible([origin+'/blog/a',origin+'/blog/b',origin+'/blog/c',origin+'/blog/d',origin+'/root-slug'],null,[],time,4);
 assert.ok(mixed.selected.includes(origin+'/root-slug'));
 const lanes=selectEligible([origin+'/blog/a',origin+'/blog/b',origin+'/blog/c',origin+'/blog/d',origin+'/root-a',origin+'/root-b'],null,[],time,4,{article:origin+'/blog/b',unknown:origin+'/root-a'});assert.equal(lanes.selected[0],origin+'/blog/c');assert.ok(lanes.selected.includes(origin+'/root-b'));
+// A recently published revision gets one priority revisit even within the
+// 7-day cooldown. Existing quotas, ordinary cursor and active-task suppression
+// still apply; identical body hashes reuse the score without a provider call.
+const releaseNow=Date.parse('2026-12-10T01:00:00Z');
+const releaseUrls=Array.from({length:8},(_,i)=>origin+'/blog/release-'+i);
+const recent=new Map(releaseUrls.slice(0,5).map((u,i)=>[canonicalKey(u),releaseNow-60000+i]));
+const oldVisits=[{key:canonicalKey(releaseUrls[0]),at:new Date(releaseNow).toISOString()}];
+const prioritized=prioritizeRecentReleases(releaseUrls,[releaseUrls[5],releaseUrls[6],releaseUrls[7]],oldVisits,recent,releaseNow,4);
+assert.deepEqual(prioritized.selected,[releaseUrls[1],releaseUrls[2],releaseUrls[5],releaseUrls[6]]);
+assert.equal(prioritized.priorityKeys.size,2);
+assert.equal(prioritizeRecentReleases(releaseUrls.slice(5),releaseUrls.slice(5),[],recent,releaseNow,4).priorityKeys.size,0);
+assert.equal(prioritizeRecentReleases(releaseUrls,releaseUrls,[],new Map([[canonicalKey(releaseUrls[0]),releaseNow-15*86400000]]),releaseNow,4).priorityKeys.size,0);
+
+let checkTime=releaseNow,checkProvider=0,checkChanged=false;
+const checkScan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free'},async(input)=>{
+  const url=String(input);
+  if(url.startsWith(origin))return new Response('<article>'+sample+(checkChanged?' Revised value.':'')+'</article>',{headers:{'content-type':'text/html'}});
+  checkProvider++;return Response.json({mode:'advisory',advisoryOnly:true,results:[{valueRisk:.6,claimRisk:.2}]});
+},()=>new Date(checkTime));
+const firstRelease=await checkScan(origin,[releaseUrls[0]],undefined,{limit:2});
+assert.equal(firstRelease.scored,1);
+checkTime+=60000;
+const releaseMap=new Map([[canonicalKey(releaseUrls[0]),checkTime]]);
+const same=await checkScan(origin,[releaseUrls[0]],firstRelease,{limit:2,recentVerifiedAt:releaseMap});
+assert.equal(same.recentReleasePriority,1);
+assert.equal(same.reused,1);
+assert.equal(checkProvider,1);
+assert.equal(same.cursor,firstRelease.cursor);
+const noRepeat=await checkScan(origin,[releaseUrls[0]],same,{limit:2,recentVerifiedAt:releaseMap});
+assert.equal(noRepeat.attempted,0);
+checkTime+=60000;checkChanged=true;releaseMap.set(canonicalKey(releaseUrls[0]),checkTime);
+const suppressRelease=await checkScan(origin,[releaseUrls[0]],same,{limit:2,recentVerifiedAt:releaseMap,blockedKeys:new Set([canonicalKey(releaseUrls[0])])});
+assert.equal(suppressRelease.attempted,0);
+const revised=await checkScan(origin,[releaseUrls[0]],same,{limit:2,recentVerifiedAt:releaseMap});
+assert.equal(revised.scored,1);assert.equal(checkProvider,2);
+console.log('Editorial triage: recent verified release priority, quota, hash reuse, task suppression and no repeated revisit tested');
 console.log('Editorial triage: article routing, active-task suppression, rotation, cooldown, unchanged hash reuse, incomplete inventory and provider circuit tested');
 
 let oidcCalls=0;

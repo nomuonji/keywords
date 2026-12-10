@@ -10,8 +10,10 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+
+import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
 const ACTIONS_MARKER = 'Action-Ref-Handoff: v1\n';
@@ -177,6 +179,12 @@ async function recordControllerError(task: SeoTaskRecord, message: string) {
   const current = await seoTaskGet({ id: task.id });
   if (!current.deliveryHandoff || current.deliveryHandoff.state === 'none' || current.deliveryHandoff.state === 'merged') return;
   const detail = message.slice(0, 2000);
+  // Never attach an error from an old attempt to a newer handoff.
+  if (current.deliveryHandoff.state !== task.deliveryHandoff.state
+      || current.deliveryHandoff.headSha !== task.deliveryHandoff.headSha
+      || current.deliveryHandoff.baseSha !== task.deliveryHandoff.baseSha
+      || current.deliveryHandoff.branch !== task.deliveryHandoff.branch) return;
+  if (current.deliveryHandoff.lastError) return;
 
   // A transient GitHub/network outage must NOT poison lastError: the
   // handoff preflight treats lastError as a terminal checkpoint failure.
@@ -356,8 +364,10 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   const commit = await gh<{ message: string; parents: { sha: string }[] }>(
     api(task.repo, `/git/commits/${h.headSha}`)
   );
-  if (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
-      || commit.parents[0].sha !== h.baseSha) throw Error(`Invalid prepared commit ${task.id}`);
+  const misplacedMarker = recoverablePreparedSubjectError(task, existingSha, defaultHead, commit);
+  if (h.lastError && !misplacedMarker) return existingSha;
+  if (!misplacedMarker && (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
+      || commit.parents[0].sha !== h.baseSha)) throw Error(`Invalid prepared commit ${task.id}`);
   const compare = await gh<{
     status: string; ahead_by: number; behind_by: number;
     merge_base_commit: { sha: string }; files: { filename: string }[];
@@ -378,6 +388,33 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
       || current.deliveryHandoff.headSha !== h.headSha
       || current.deliveryHandoff.baseSha !== h.baseSha) {
     console.log(`Waiting: ${task.id} checkpoint changed`);
+    return existingSha;
+  }
+  if (misplacedMarker) {
+    // This path NEVER writes a Git ref. Preserve the rejected SHA/checkpoint;
+    // only the central owner may release the Worker for a new verified receipt.
+    if (current.deliveryHandoff.branch !== h.branch ||
+        !recoverablePreparedSubjectError(current, existingSha, defaultHead, commit)) return existingSha;
+    let latestBranch: string | null;
+    try { latestBranch = await branchSha(task.repo, h.branch); }
+    catch (error) {
+      if (!/GitHub 404 Not Found/.test(String(error))) throw error;
+      latestBranch = null;
+    }
+    const latestMain = await branchSha(task.repo, repository.default_branch);
+    if (!recoverablePreparedSubjectError(current, latestBranch, latestMain, commit)) return existingSha;
+    const message = `Invalid prepared subject for ${task.id}: [CF-Pages-Skip] must be the prefix. No branch exists; original commit ${h.headSha} preserved for Worker correction.`;
+    if (dryRun) {
+      console.log(`[dry-run] would mark ${task.id} ci_failed: ${message}`);
+      return existingSha;
+    }
+    await seoTaskUpdate({
+      id: current.id,
+      expectedRevision: current.revision,
+      claimRunId: current.executionClaim?.runId,
+      deliveryHandoff: nextHandoff(current.deliveryHandoff, { state: 'ci_failed', lastError: message }),
+      appendHistory: { actor: 'seo_delivery_controller', event: 'delivery_failed', detail: message }
+    });
     return existingSha;
   }
   if (dryRun) {
@@ -471,8 +508,14 @@ async function reconcilePushPending(task: SeoTaskRecord, activeSites: Awaited<Re
     return task;
   }
   if (isPreparedRefHandoff(task)) {
+    // A recorded generic commit error may be inspected only to confirm a
+    // deterministic misplaced-marker failure; pushPreparedRef cannot write
+    // refs from a checkpoint with lastError. All other preflight checks stay.
+    const probeTask = recordedPreparedSubjectProbe(task)
+      ? { ...task, deliveryHandoff: { ...handoff, lastError: '' } }
+      : task;
     const gateError = preparedRefHandoffPreflight(
-      task, activeSites,
+      probeTask, activeSites,
       process.env.SEO_PREPARED_REF_HANDOFF_ENABLED,
       process.env.SEO_PREPARED_REF_HANDOFF_NOT_BEFORE
     );
@@ -896,9 +939,24 @@ async function main() {
       return;
     }
     const sites = [site];
-    const reconciled = task.deliveryHandoff.state === 'push_pending'
-      ? await reconcilePushPending(task, sites)
-      : task;
+    let reconciled: SeoTaskRecord;
+    try {
+      reconciled = task.deliveryHandoff.state === 'push_pending'
+        ? await reconcilePushPending(task, sites)
+        : task;
+    } catch (error) {
+      // Exact dispatches must preserve the same terminal evidence as sweeps.
+      // No alternative transport; keep the original failure visible in CI.
+      if (!firestoreRateLimited(error)) {
+        const message = error instanceof Error ? error.message : String(error);
+        try { await recordControllerError(task, message); }
+        catch (recordError) {
+          if (firestoreRateLimited(recordError)) throw recordError;
+          console.error(`Could not persist exact delivery error for ${task.id}: ${String(recordError)}`);
+        }
+      }
+      throw error;
+    }
     if (['branch_ready', 'pr_open'].includes(reconciled.deliveryHandoff?.state ?? 'none')) {
       const current = await seoTaskGet({ id: notifiedId });
       if (current.status === 'in_progress' && current.deliveryHandoff.headSha === reconciled.deliveryHandoff.headSha) {
@@ -926,7 +984,7 @@ async function main() {
       } catch (error) {
         if (firestoreRateLimited(error)) {
           console.warn('Firestore 429: stop bounded isolated-build retry without changing schedules.');
-          return;
+          throw error;
         }
         console.error(`Isolated OG permission retry not completed for ${pending.id}: ${String(error)}`);
       }
@@ -954,7 +1012,7 @@ async function main() {
       console.error(`Push reconciliation error for ${pending.id}: ${message}`);
       if (firestoreRateLimited(error)) {
         console.warn('Firestore 429: stop this delivery cycle without more Firestore requests; task and schedule remain intact.');
-        return;
+        throw error;
       }
       try {
         // A malformed or stale immutable handoff cannot recover by waiting. Mark
@@ -965,6 +1023,7 @@ async function main() {
           await recordControllerError(pending, message);
         }
       } catch (recordError) {
+        if (firestoreRateLimited(recordError)) throw recordError;
         console.error(`Could not persist push reconciliation error for ${pending.id}: ${String(recordError)}`);
       }
     }
@@ -994,9 +1053,10 @@ async function main() {
       console.error(`Task ${task.id} controller error: ${message}`);
       if (firestoreRateLimited(error)) {
         console.warn('Firestore 429: stop this delivery cycle without additional persistence attempts.');
-        return;
+        throw error;
       }
       try { await recordControllerError(task, message); } catch (recordError) {
+        if (firestoreRateLimited(recordError)) throw recordError;
         console.error(`Could not persist controller error for ${task.id}: ${String(recordError)}`);
       }
     }
@@ -1013,7 +1073,13 @@ async function main() {
   }
 }
 
-await main();
+try { await main(); }
+catch (error) {
+  reportFirestoreQuota(error, line => {
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
+  });
+  throw error;
+}
 if (completedThisRun.size && process.env.GITHUB_OUTPUT) {
   // This single, exact-ID handoff avoids rescanning unrelated completed Tasks.
   // The workflow invokes publication checks only when a merge happened here.
