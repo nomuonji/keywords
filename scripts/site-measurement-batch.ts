@@ -14,6 +14,7 @@ import { refreshSeoPlanningDigest } from '../packages/commands/src/seo-planning-
 import { recoveryContext, recoveryDate, dateOffset } from '../packages/commands/src/recovery-context.js';
 import { siteRegistryResolve } from '../packages/commands/src/remote-site-operations.js';
 import { discoverMeasurementJobs, type MeasurementJob } from './site-measurement-registry.js';
+import { sitemapInventoryFingerprint, sitemapLastmodPatch } from './site-indexation-inventory.js';
 import { siteIndexationInventorySave, siteIndexationInventorySyncGet, siteIndexationInventorySyncSave, siteIndexationList } from '../packages/commands/src/site-indexation.js';
 
 /**
@@ -119,18 +120,14 @@ const dayNumber = () => Math.floor(Date.now() / 86_400_000);
 function siteShard(siteId: string) {
   return Number.parseInt(createHash('sha256').update(siteId).digest('hex').slice(0, 8), 16) % inventoryShards;
 }
-function sitemapFingerprint(urls: string[]) {
-  return createHash('sha256').update(urls.map(preserveSitemapUrl).sort().join('\n')).digest('hex');
-}
-
-async function reconcileIndexationInventory(projectId: string, sitemapUrls: string[], complete: boolean) {
+async function reconcileIndexationInventory(projectId: string, sitemapUrls: string[], complete: boolean, lastmods: Record<string, string>) {
   const resolved = await siteRegistryResolve({ localProjectId: projectId }) as any;
   const site = resolved.site;
   if (!site) return { status: 'skipped', reason: 'site_not_registered', currentUrls: sitemapUrls.length };
 
   // This defer only affects the inventory cache. Analytics/GSC measurement and
   // the independent due-URL Inspection sweep continue on their own schedules.
-  const fingerprint = sitemapFingerprint(sitemapUrls);
+  const fingerprint = sitemapInventoryFingerprint(sitemapUrls, lastmods);
   const sync = await siteIndexationInventorySyncGet(site.id);
   const ageMs = sync?.lastReconciledAt ? Date.now() - Date.parse(sync.lastReconciledAt) : Infinity;
   const force = process.env.SITE_INDEXATION_FORCE_INVENTORY === '1';
@@ -158,9 +155,10 @@ async function reconcileIndexationInventory(projectId: string, sitemapUrls: stri
   for (const [identity, inspectionUrl] of current) {
     const previous: any = cachedByUrl.get(identity);
     const pageFamily = pageFamilyFor(identity);
+    const patch = sitemapLastmodPatch(previous, lastmods[inspectionUrl], complete);
     if (!previous || previous.inventoryState !== 'current' || previous.indexable !== true ||
-        previous.pageFamily !== pageFamily || previous.inspectionUrl !== inspectionUrl) {
-      changes.push({ url: inspectionUrl, pageFamily, indexable: true, inventoryState: 'current' });
+        previous.pageFamily !== pageFamily || previous.inspectionUrl !== inspectionUrl || patch.lastChangedAt) {
+      changes.push({ url: inspectionUrl, pageFamily, indexable: true, inventoryState: 'current', ...patch });
     }
   }
 
@@ -249,7 +247,7 @@ async function main() {
       let sync: Awaited<ReturnType<typeof siteCommands.syncSitemap>> | null = null;
       let sitemapError: string | null = null;
       try {
-        sync = await siteCommands.syncSitemap(sctx, { projectId: job.projectId, sitemapUrl: job.sitemapUrl });
+        sync = await siteCommands.syncSitemap(sctx, { projectId: job.projectId, sitemapUrl: job.sitemapUrl, includeLastmods: true });
       } catch (error) {
         const primaryError = error instanceof Error ? error.message : String(error);
         if (!job.sitemapUrl) {
@@ -258,7 +256,7 @@ async function main() {
           try {
             sync = await siteCommands.syncSitemap(sctx, {
               projectId: job.projectId,
-              sitemapUrl: new URL('/sitemap-index.xml', job.productionUrl).toString()
+              sitemapUrl: new URL('/sitemap-index.xml', job.productionUrl).toString(), includeLastmods: true
             });
           } catch (fallbackError) {
             sitemapError = `${primaryError}; sitemap-index fallback: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`;
@@ -312,7 +310,7 @@ async function main() {
       let indexationInventory: any = { status: 'skipped', reason: 'sitemap_unavailable' };
       if (sync) {
         try {
-          indexationInventory = await reconcileIndexationInventory(job.projectId, sitemapInventoryUrls, sync.complete);
+          indexationInventory = await reconcileIndexationInventory(job.projectId, sitemapInventoryUrls, sync.complete, sync.lastmods ?? {});
         } catch (error) {
           indexationInventory = { status: 'failed', error: error instanceof Error ? error.message : String(error) };
         }
@@ -320,7 +318,7 @@ async function main() {
       const indexationOk = !sitemapError && !['failed', 'partial'].includes(String(indexationInventory.status));
       await operationCommands.complete({ ...sctx, workSessionId: undefined }, {
         operationId: started.operation.id,
-        summary: `SEO planning measurement for ${label}: import=${JSON.stringify(imported)?.slice(0, 160)}; sitemap=${sync?.discovered ?? 'failed'}; sitemapError=${sitemapError ?? 'none'}; windows=7d/28d/90d; GSC captures=${gscCaptures.length}; GA4=${(ga4 as any)?.status}; compact digest selected=${digest.selectedCount}/inventory=${digest.inventoryCount}; local rows queries=${capturedRows.queries}, pages=${capturedRows.pages}, queryPages=${capturedRows.queryPages}; indexation inventory=${indexationInventory.status}, changes=${indexationInventory.changes ?? 'n/a'}. Firestore analytics remain one overwrite-only digest per site; URL indexation state is reconciled only when sitemap inventory changes.`,
+        summary: `SEO planning measurement for ${label}: import=${JSON.stringify(imported)?.slice(0, 160)}; sitemap=${sync?.discovered ?? 'failed'}; sitemapError=${sitemapError ?? 'none'}; windows=7d/28d/90d; GSC captures=${gscCaptures.length}; GA4=${(ga4 as any)?.status}; compact digest selected=${digest.selectedCount}/inventory=${digest.inventoryCount}; local rows queries=${capturedRows.queries}, pages=${capturedRows.pages}, queryPages=${capturedRows.queryPages}; indexation inventory=${indexationInventory.status}, changes=${indexationInventory.changes ?? 'n/a'}. Firestore analytics remain one overwrite-only digest per site; URL indexation state is reconciled on sitemap URL/lastmod changes or the periodic full check.`,
       });
       summary.push({
         siteId: job.siteId ?? null, projectId: label, ok: indexationOk,
