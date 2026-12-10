@@ -9,7 +9,7 @@ export function adaptiveScanLimit(n:number,backlog:number){
   return base;
 }
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;routeCursors?:{article:string|null;unknown:string|null}};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null}};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_QUEUE=24, MAX_VISITS=256, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -77,6 +77,21 @@ export function selectEligible(urls:string[],cursor:string|null,visits:Visit[],n
   for(const u of [...explicit,...unknown]){if(chosen.length>=limit)break;if(!chosen.includes(u))chosen.push(u);}
   return {selected:chosen,deferred:unique.length-explicit.length-unknown.length};
 }
+// Revisit recently verified releases once even inside the normal cooldown.
+ // The ordinary rotation retains at least half of each site's existing slots.
+ // Only eligible public inventory URLs can be selected, and a previously
+ // observed body hash may still be reused; this is not a new approval gate.
+export function prioritizeRecentReleases(eligible:string[],ordinary:string[],visits:Visit[],verifiedAt:ReadonlyMap<string,number>,now:number,limit:number){
+  const latest=new Map(visits.map(v=>[v.key,Date.parse(v.at)]));
+  const prioritized=eligible.filter(u=>{
+    const key=canonicalKey(u),published=verifiedAt.get(key),seen=latest.get(key);
+    return typeof published==='number'&&Number.isFinite(published)&&published<=now&&now-published<14*86400000
+      &&(!Number.isFinite(seen)||seen!<published);
+  }).sort((a,b)=>verifiedAt.get(canonicalKey(a))!-verifiedAt.get(canonicalKey(b))!||a.localeCompare(b)).slice(0,Math.floor(limit/2));
+  const priorityKeys=new Set(prioritized.map(canonicalKey));
+  const selected=[...prioritized,...ordinary.filter(u=>!priorityKeys.has(canonicalKey(u)))].slice(0,limit);
+  return {selected,priorityKeys};
+}
 export function selectPages(urls:string[],cursor:string|null) {
   const sorted=[...new Set(urls)].sort();
   const i=cursor?sorted.findIndex(s=>s>cursor):0, offset=i<0?0:i;
@@ -115,7 +130,7 @@ async function readBounded(res:Response) {
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
   let requests=0,bytes=0,halted=false;
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
@@ -129,7 +144,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
     if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return {...base,reason:'run_budget_or_provider_stop'};
     const selection=selectEligible(eligible,base.cursor,visits,at,limit,base.routeCursors);
-    const selected=selection.selected;
+    const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,options.recentVerifiedAt??new Map(),at,limit);
+    base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
     if(!selected.length)return {...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'};
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
@@ -179,8 +195,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0)base.estimatedNeurons!+=json.estimatedNeurons;
         }catch{halted=true;reason='portal_or_oidc_unavailable';break;}
       }
-      cursor=batch.at(-1)??cursor;
-      for(const u of batch){const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;}
+      // Priority revisits must not jump the ordinary rotation cursor.
+      for(const u of batch){
+        if(priorityKeys.has(canonicalKey(u)))continue;
+        cursor=u;
+        const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;
+      }
     }
     const sorted=[...qmap.values()].sort((a,b)=>Math.max(b.valueRisk,b.claimRisk)-Math.max(a.valueRisk,a.claimRisk)||a.url.localeCompare(b.url)).slice(0,MAX_QUEUE);
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at)).slice(0,MAX_VISITS);

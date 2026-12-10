@@ -1057,7 +1057,7 @@ try {
   assert.ok(firestorePointReads.some(p => p.includes('seoPortfolioPolicies/')));
   assert.equal(agentPolicy.structuredContent.recovery.sitesOmitted, true);
   assert.equal(agentPolicy.structuredContent.recovery.macroPolicyRevision, 1);
-  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.0');
+  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.1');
   assert.match(agentPolicy.structuredContent.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(agentPolicy.structuredContent.acquisitionReview.scopeBoundary, /cannot own social/);
   assert.match(agentPolicy.structuredContent.runContract.acquisitionReview.launchGate, /Deployment verification/);
@@ -1129,6 +1129,7 @@ try {
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /\[CF-Pages-Skip\]/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /repository batch/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /Direct-Repo-Batch: v1/);
+  assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /editorial_quality_check/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /Central Keywords GitHub Actions/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /branch cleanup/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /state=push_pending/);
