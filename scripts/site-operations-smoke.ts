@@ -408,6 +408,29 @@ try {
 
   // Interruption: the expired Claim can be recovered, but the uncertain Git
   // write may not be silently repeated by the new Worker.
+  const batchReady = await seoTaskCreate({
+    id:'seo-direct-batch-test',siteId:'site-a',repo:'nomuonji/site-a',taskType:'revise',
+    title:'Two existing pages',rationale:'Synthetic repository batch.',
+    evidence:['In-memory test only.'],dedupeKey:'site-a:direct-batch-test',
+    targetUrls:['https://example.com/a','https://example.com/b']
+  });
+  const batchClaim=await seoTaskClaim({id:batchReady.id,expectedRevision:batchReady.revision,runId:'batch-run-0001',actor:'seo_worker'});
+  const batchCommon={runId:'batch-run-0001',transport:'prepared' as const,branch:`seo/${batchReady.id}`,baseSha:'b'.repeat(40),paths:['src/content/a.md','src/content/b.md'],detail:'Direct-Repo-Batch: v1\nSynthetic source receipt',updatedAt:'2026-12-10T00:00:00.000Z'};
+  const batchStarted=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchClaim.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'started',headSha:null}});
+  const batchIntent=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchStarted.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'handoff_intent',headSha:'c'.repeat(40)}});
+  const batchFinal={id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40),gitOperationCheckpoint:{...batchCommon,phase:'handed_off',headSha:'c'.repeat(40)},deliveryHandoff:{state:'merged',branch:batchCommon.branch,headSha:'c'.repeat(40),baseSha:batchCommon.baseSha,validationSummary:'Direct-Repo-Batch: v1\nSynthetic observed merge',handedOffAt:'2026-12-10T00:01:00.000Z',prNumber:12,prUrl:'https://github.com/nomuonji/site-a/pull/12',lastError:'',updatedAt:null},appendHistory:{actor:'seo_worker',event:'direct_repository_batch_merged',detail:'Synthetic observed merge'}};
+  await assert.rejects(seoTaskUpdate({id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40)}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,prUrl:'https://github.com/other/repo/pull/12'}}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,state:'push_pending'}}),/Direct repository batch/);
+  await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,headSha:'e'.repeat(40)}}),/matching saved exact-SHA intent/);
+  const batchCompleted=await seoTaskUpdate(batchFinal);
+  assert.equal(batchCompleted.status,'completed');
+  assert.equal(batchCompleted.resultCommitSha,'d'.repeat(40));
+  assert.equal(batchCompleted.deliveryHandoff.state,'merged');
+  assert.equal(batchCompleted.gitOperationCheckpoint?.phase,'handed_off');
+  assert.equal(batchCompleted.executionClaim,null);
+  assert.equal(batchCompleted.deploymentVerification.status,'pending');
+
   const interruptedReady = await seoTaskCreate({
     id: 'seo-unresolved-write-test', siteId: 'site-a',
     targetUrls: ['https://example.com/unresolved'],
