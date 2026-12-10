@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -292,6 +292,17 @@ assert.equal(firestoreRateLimited(new Error('Firestore request failed (429)')), 
 assert.equal(firestoreRateLimited({ status: 429 }), true);
 assert.equal(firestoreRateLimited(new Error('GitHub 429 Too Many Requests')), false);
 assert.equal(firestoreRateLimited({ status: 403 }), false);
+const quotaOutputs: string[] = [];
+assert.equal(reportFirestoreQuota(new Error('GitHub 429 Too Many Requests'), line => quotaOutputs.push(line)), false);
+assert.equal(reportFirestoreQuota(new Error('GitHub 403'), line => quotaOutputs.push(line)), false);
+assert.deepEqual(quotaOutputs, []);
+assert.equal(reportFirestoreQuota(new Error('Firestore request failed (429)'), line => quotaOutputs.push(line)), true);
+assert.deepEqual(quotaOutputs, ['firestore_quota_blocked=true\n']);
+const immediateCondition = deliveryWorkflow.split('\n').find(line => line.includes("steps.delivery.outputs.completed_task_ids != ''"));
+assert.ok(immediateCondition?.includes("steps.delivery.outputs.firestore_quota_blocked != 'true'"));
+const sweepCondition = deliveryWorkflow.split('\n').find(line => line.includes('steps.immediate_publication.outputs.firestore_quota_blocked'));
+assert.ok(sweepCondition?.includes("steps.delivery.outputs.firestore_quota_blocked != 'true'"));
+assert.ok(deliveryWorkflow.includes('id: immediate_publication'));
 assert.equal(controller.split("seoTaskList({ status: 'in_progress', limit: 100 })").length - 1, 1,
   'Only one global in_progress Task query is allowed per delivery cycle');
 assert.match(controller, /const candidates: SeoTaskRecord\[\] = \[\]/);

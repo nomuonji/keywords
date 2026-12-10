@@ -25,6 +25,13 @@ export function firestoreRateLimited(error: unknown): boolean {
   return /Firestore request failed \(429\)/.test(String(error));
 }
 
+/** Signal a confirmed Firestore throttle to later steps of the SAME run. */
+export function reportFirestoreQuota(error: unknown, write: (line: string) => void): boolean {
+  if (!firestoreRateLimited(error)) return false;
+  write('firestore_quota_blocked=true\n');
+  return true;
+}
+
 /**
  * The recovery sweep runs every two hours and normally attempts two tasks.
  * A fixed prefix of a newest-first result can starve every older ready PR

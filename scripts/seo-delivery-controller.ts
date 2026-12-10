@@ -10,7 +10,7 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -950,7 +950,10 @@ async function main() {
       if (!firestoreRateLimited(error)) {
         const message = error instanceof Error ? error.message : String(error);
         try { await recordControllerError(task, message); }
-        catch (recordError) { console.error(`Could not persist exact delivery error for ${task.id}: ${String(recordError)}`); }
+        catch (recordError) {
+          if (firestoreRateLimited(recordError)) throw recordError;
+          console.error(`Could not persist exact delivery error for ${task.id}: ${String(recordError)}`);
+        }
       }
       throw error;
     }
@@ -981,7 +984,7 @@ async function main() {
       } catch (error) {
         if (firestoreRateLimited(error)) {
           console.warn('Firestore 429: stop bounded isolated-build retry without changing schedules.');
-          return;
+          throw error;
         }
         console.error(`Isolated OG permission retry not completed for ${pending.id}: ${String(error)}`);
       }
@@ -1009,7 +1012,7 @@ async function main() {
       console.error(`Push reconciliation error for ${pending.id}: ${message}`);
       if (firestoreRateLimited(error)) {
         console.warn('Firestore 429: stop this delivery cycle without more Firestore requests; task and schedule remain intact.');
-        return;
+        throw error;
       }
       try {
         // A malformed or stale immutable handoff cannot recover by waiting. Mark
@@ -1020,6 +1023,7 @@ async function main() {
           await recordControllerError(pending, message);
         }
       } catch (recordError) {
+        if (firestoreRateLimited(recordError)) throw recordError;
         console.error(`Could not persist push reconciliation error for ${pending.id}: ${String(recordError)}`);
       }
     }
@@ -1049,9 +1053,10 @@ async function main() {
       console.error(`Task ${task.id} controller error: ${message}`);
       if (firestoreRateLimited(error)) {
         console.warn('Firestore 429: stop this delivery cycle without additional persistence attempts.');
-        return;
+        throw error;
       }
       try { await recordControllerError(task, message); } catch (recordError) {
+        if (firestoreRateLimited(recordError)) throw recordError;
         console.error(`Could not persist controller error for ${task.id}: ${String(recordError)}`);
       }
     }
@@ -1068,7 +1073,13 @@ async function main() {
   }
 }
 
-await main();
+try { await main(); }
+catch (error) {
+  reportFirestoreQuota(error, line => {
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
+  });
+  throw error;
+}
 if (completedThisRun.size && process.env.GITHUB_OUTPUT) {
   // This single, exact-ID handoff avoids rescanning unrelated completed Tasks.
   // The workflow invokes publication checks only when a merge happened here.
