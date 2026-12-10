@@ -22,26 +22,15 @@ assert.equal(decision([review(),review({id:2,state:'CHANGES_REQUESTED',body:'Not
 assert.equal(decision([review(),review({id:2,body:receipt({decision:'revise',revisionRequest:'The table invents the quoted fee; remove it or verify the current official tariff.'})})]).status,'revise');
 assert.equal(decision([review(),review({id:2,body:receipt({decision:'revise'})})]).status,'wait');
 assert.equal(decision([review({body:receipt({files:[...data.files,'unknown.md']})})]).status,'wait');
-assert.equal(requiresEditorialReview('new_article',[{filename:'package-lock.json'}]),true);
-assert.equal(requiresEditorialReview('technical',[{filename:'package-lock.json'}]),false);
-assert.equal(requiresEditorialReview('technical',[{filename:'src/content/article.md'}]),true);
-assert.equal(requiresEditorialReview('technical',[{filename:'src/pages/index.astro'}]),true);
-assert.equal(requiresEditorialReview('technical',[{filename:'src/data/items.json'}]),true);
-assert.equal(requiresEditorialReview('technical',[{filename:'package-lock.json',previous_filename:'src/content/article.md'}]),true);
-assert.equal(requiresEditorialReview('technical',[]),true);
-const ordinary=[{filename:'src/content/blog/hitori-bowling.md',status:'modified',additions:12,deletions:7}];
-assert.equal(requiresEditorialReview('revise',ordinary,'nomuonji/miai-no-atode'),false);
-assert.equal(requiresEditorialReview('revise',ordinary,'nomuonji/moteru-lab'),true);
-assert.equal(requiresEditorialReview('revise',ordinary,'nomuonji/neet'),true);
-assert.equal(requiresEditorialReview('revise',ordinary,'unknown/repo'),true);
-assert.equal(requiresEditorialReview('new_article',ordinary,'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{...ordinary[0],status:'added'}],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{...ordinary[0],previous_filename:'old.md'}],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{...ordinary[0],additions:161}],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{...ordinary[0],additions:undefined}],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{...ordinary[0],filename:'src/content/blog/tax-refund.md'}],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[ordinary[0],ordinary[0]],'nomuonji/miai-no-atode'),true);
-assert.equal(requiresEditorialReview('revise',[{filename:'src/content/whiskies/jameson.json',status:'modified',additions:25,deletions:3}],'nomuonji/whisky-media-jp'),false);
+const ordinary=[{filename:'content/posts/one.md',status:'modified',additions:24,deletions:3},{filename:'content/posts/two.md',status:'modified',additions:21,deletions:3}];
+for(const type of ['revise','technical','internal_links','new_article','data_expansion'] as const){
+  assert.equal(requiresEditorialReview(type,ordinary,'nomuonji/yohaku-blog'),false);
+  assert.equal(requiresEditorialReview(type,ordinary,'nomuonji/moteru-lab'),true);
+  assert.equal(requiresEditorialReview(type,ordinary,'other/repo'),true);
+  assert.equal(requiresEditorialReview(type,[],'nomuonji/yohaku-blog'),true);
+}
+assert.equal(decision([review({body:receipt({baseSha:'d'.repeat(40)})})],{allowMissingReview:true}).status,'pass');
+assert.equal(decision([review({commit_id:'d'.repeat(40)})],{allowMissingReview:true}).status,'pass');
 assert.equal(decision([],{allowMissingReview:true}).status,'pass');
 assert.equal(decision([review({commit_id:'c'.repeat(40),state:'CHANGES_REQUESTED',body:'Correct the misleading claim'})],{allowMissingReview:true}).status,'wait');
 assert.equal(decision([review({commit_id:'c'.repeat(40),body:receipt({decision:'revise',revisionRequest:'Correct the misleading claim before merge'})})],{allowMissingReview:true}).status,'wait');
@@ -49,4 +38,4 @@ assert.equal(decision([review({state:'CHANGES_REQUESTED',body:'Not acceptable'})
 assert.equal(decision([review({body:receipt({decision:'revise',revisionRequest:'Correct the misleading claim before merge'})})],{allowMissingReview:true}).status,'revise');
 assert.equal(decision([review({state:'DISMISSED'})],{allowMissingReview:true}).status,'wait');
 assert.equal(decision([review({id:1,commit_id:'c'.repeat(40),state:'CHANGES_REQUESTED'}),review({id:2})],{allowMissingReview:true}).status,'pass');
-console.log('Editorial merge gate: mandatory and optional lanes, negative review carryover, scope, and exact receipts passed');
+console.log('Editorial merge gate: no routine positive receipt; explicit site gate, negative review carryover and exact scope passed');

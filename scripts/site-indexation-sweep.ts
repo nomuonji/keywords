@@ -129,7 +129,8 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   // If the normal due queue is sparse, spend remaining quota on older unresolved
   // URLs. Only the three indexable discovery/indexing states below are eligible,
   // and a URL must be at least proactiveMinAgeHours old since its last inspection.
-  // This bypasses the longer unchanged-result backoff only when quota is otherwise idle.
+  // Refill only while fewer than four consecutive results are unchanged.
+  // Stable URLs return to the ordinary due cadence, even with idle quota.
   let proactiveCandidatesSeen = 0;
   let proactiveInspected = 0;
   let proactiveReserved = 0;

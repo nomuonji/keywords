@@ -128,7 +128,8 @@ try {
   // SEO Manager context regression: acquisition choices must not be reduced to edit throughput.
   const { seoAgentContext } = await import('../packages/commands/src/seo-agent-policy.js');
   const manager = seoAgentContext({ role: 'planner' }) as any;
-  assert.equal(manager.policyVersion, '1.33.3');
+  assert.equal(manager.policyVersion, '1.34.2');
+  assert.ok(manager.instructions.some((s: string) => s.includes('CONTINUOUS IMPROVEMENT LOOP:') && s.includes('next resumption condition')));
   assert.match(manager.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(manager.indexation.requiredDecisionCheck, /each site/i);
   assert.match(manager.indexation.credentialBoundary, /GitHub Actions/);
@@ -153,6 +154,12 @@ try {
   assert.match(worker.contentQualityExecution.decisionTrace, /original reader question/);
   assert.match(worker.contentQualityExecution.decisionTrace, /Worker does not update/);
   assert.ok(worker.instructions.some((s: string) => s.includes('Managers specific user-job')));
+  const coverage = worker.instructions.find((s: string) => s.startsWith('FINAL ARTIFACT CLEF COVERAGE:'));
+  assert.match(coverage, /final Git blob\/commit identity/);
+  assert.match(coverage, /checked\/stale\/unavailable\/not_applicable/);
+  assert.match(coverage, /Task-level score is not proof of all pages/);
+  assert.match(coverage, /unavailable is not passed/);
+  assert.ok(worker.instructions.some((s: string) => s.includes('WORKER ITERATION:') && s.includes('next resumption condition')));
   assert.equal(worker.contentQualityAudit, undefined, 'Worker cannot run portfolio audits');
 
   console.log('remote sites smoke passed: registry, digests, batched current indexation, scheduled snapshots, read-only and no secrets');

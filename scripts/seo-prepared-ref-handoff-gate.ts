@@ -340,3 +340,42 @@ export function verifiedBranchMainDriftIsNonInterfering(
       && !workerChangedPaths.includes(filename)
     );
 }
+
+/**
+ * A misplaced preview-skip marker is a deterministic, pre-ref validation
+ * failure, not a permission failure. Release only a verified, unreferenced
+ * first handoff for correction; never authorize the malformed commit to push.
+ */
+// A prior recovery sweep may have already recorded the old controller's
+// generic error. Only the exact controller event for this Task can enter the
+// read-only subject-failure reconciliation path. No Git push is allowed from
+// any checkpoint with lastError, even if its commit otherwise looks valid.
+export function recordedPreparedSubjectProbe(task: SeoTaskRecord): boolean {
+  const detail = `Invalid prepared commit ${task.id}`;
+  return task.deliveryHandoff?.lastError === detail
+    && (task.history ?? []).some(event => event.actor === 'seo_delivery_controller'
+      && event.event === 'delivery_controller_error' && event.detail === detail)
+    && !preparedHandoffHasRecordedRefusal(task);
+}
+
+export function recoverablePreparedSubjectError(
+  task: SeoTaskRecord,
+  existingSha: string | null,
+  defaultHead: string,
+  commit: { message?: string; parents?: readonly { sha: string }[] }
+): boolean {
+  const h = task.deliveryHandoff;
+  return task.status === 'in_progress'
+    && h?.state === 'push_pending' && (!h.lastError || recordedPreparedSubjectProbe(task))
+    && h.validationSummary.startsWith('Action-Ref-Handoff: v1\n')
+    && task.gitOperationCheckpointRequired === true
+    && gitOperationHandoffError(task) === null
+    && task.gitOperationCheckpoint?.transport === 'prepared'
+    && !preparedHandoffHasRecordedRefusal(task)
+    && !h.prNumber && !h.prUrl && existingSha === null
+    && defaultHead === h.baseSha
+    && commit.parents?.length === 1 && commit.parents[0].sha === h.baseSha
+    && typeof commit.message === 'string'
+    && !commit.message.startsWith('[CF-Pages-Skip]')
+    && commit.message.split('\n')[0].endsWith(' [CF-Pages-Skip]');
+}

@@ -12,6 +12,7 @@ export type ProactiveInspectionRecord = {
   inventoryState: string;
   indexable: boolean;
   lastInspectedAt: string | null;
+  consecutiveSameResults: number;
   observedIndexState: string;
   coverageState: string | null;
   indexingState: string | null;
@@ -55,6 +56,9 @@ export function isProactiveInspectionCandidate(
   if (!PROACTIVE_COVERAGE_STATES.has(record.coverageState ?? '')) return false;
   if (record.observedIndexState === 'indexed') return false;
   if (!record.lastInspectedAt) return false;
+  // Stable unchanged results must respect ordinary backoff, not refill forever.
+  // A source change resets the counter; ordinary due work is untouched.
+  if (!Number.isInteger(record.consecutiveSameResults) || record.consecutiveSameResults < 0 || record.consecutiveSameResults >= 4) return false;
 
   const lastInspectedMs = Date.parse(record.lastInspectedAt);
   if (!Number.isFinite(lastInspectedMs) || nowMs - lastInspectedMs < minimumAgeHours * 60 * 60 * 1000) return false;
