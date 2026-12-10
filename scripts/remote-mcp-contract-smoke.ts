@@ -71,9 +71,11 @@ assert.deepEqual([...KEYWORDS_MCP_TOOL_NAMES], [
   'technique_get',
   'technique_save',
   'technique_use',
-  'technique_archive'
+  'technique_archive',
+  'monid_social_catalog',
+  'monid_social_research'
 ]);
-assert.equal(KEYWORDS_MCP_TOOL_NAMES.length, 61);
+assert.equal(KEYWORDS_MCP_TOOL_NAMES.length, 63);
 
 assert.equal(googleAdsMonthNumber('JANUARY'), 1);
 assert.equal(googleAdsMonthNumber('SEPTEMBER'), 9);
