@@ -4,40 +4,11 @@ export type EditorialReview = { id:number; body?:string|null; state:string; comm
 export type EditorialFile = { filename:string; status?:string; previous_filename?:string; additions?:number; deletions?:number };
 const MARKER='Editorial-Review: v1\n';
 const SHA=/^[a-f0-9]{40}$/;
-const ALWAYS = new Set<SeoTaskType>(['new_article','revise','merge','delete','site_expansion','data_expansion','schema_expansion']);
-// Narrow exemption: only explicitly infrastructure-only files. Unknown files,
-// generated data, layouts, scripts and templates can change public content.
-const infrastructureOnly=(path:string)=>/^(?:(?:package-lock|pnpm-lock|yarn\.lock|bun\.lockb?)\.(?:json|yaml)|(?:package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)|\.gitignore|\.npmrc|(?:eslint|prettier|tsconfig)(?:\.[^/]+)?\.(?:json|js|mjs|cjs|ts))$/.test(path);
-// Owner-directed 2026-12-10: bounded existing-content repairs on known
-// ordinary reference/leisure sites may proceed without a separate positive
-// editorial receipt. This is a release policy, NOT a quality verdict.
-// Unknown repos, additions/deletions/renames, generated templates, broad
-// changes and high-stakes or human-review sites retain the mandatory gate.
-const ordinaryArticleRepos=new Set([
-  'nomuonji/bungu-blog','nomuonji/miai-no-atode',
-  'nomuonji/book-discovery','nomuonji/kaerimichi-blog'
-]);
-// Yohaku includes high-stakes money/contract articles, so do not allowlist
-// the whole content/posts tree. These existing pages discuss illustrative
-// everyday choices with explicit arithmetic rather than legal/financial facts.
-const ordinaryYohakuExamples=new Set([
-  'content/posts/2026-08-29-yosan-wa-saki-ni-kimeteoku.md',
-  'content/posts/2026-09-25-commute-time-vs-pay.md'
-]);
-const ordinaryWhiskyRepos=new Set(['nomuonji/whisky-media-jp','nomuonji/whisky-media-en']);
-const sensitivePath=/(?:tax|refund|customs|legal|law|regulat|safety|health|medic|allerg|insurance|pension|loan|invest|contract|battery|child|minor|pregnan|jslma|compliance)/i;
-export function boundedMaintenance(type:SeoTaskType,files:EditorialFile[],repo:string):boolean{
-  if(!['revise','internal_links'].includes(type)||files.length!==1)return false;
-  const f=files[0];
-  if(f.status!=='modified'||f.previous_filename!==undefined||sensitivePath.test(f.filename))return false;
-  if(!Number.isSafeInteger(f.additions)||!Number.isSafeInteger(f.deletions)||f.additions!<0||f.deletions!<0||f.additions!+f.deletions!>160)return false;
-  const article=/^(?:src\/content\/(?:blog|articles)\/|docs\/)[A-Za-z0-9_./-]+\.mdx?$/.test(f.filename);
-  const whisky=/^src\/content\/whiskies\/[A-Za-z0-9_-]+\.json$/.test(f.filename);
-  return (ordinaryArticleRepos.has(repo)&&article)||(ordinaryWhiskyRepos.has(repo)&&whisky)||(repo==='nomuonji/yohaku-blog'&&ordinaryYohakuExamples.has(f.filename));
-}
-export function requiresEditorialReview(type:SeoTaskType,files:EditorialFile[],repo=''):boolean{
-  if(boundedMaintenance(type,files,repo))return false;
-  return ALWAYS.has(type)||!files.length||files.some(f=>!infrastructureOnly(f.filename)||(f.previous_filename!==undefined&&!infrastructureOnly(f.previous_filename)));
+// Owner 2026-12-10: independent positive review is not a routine release
+// prerequisite. Active registry/scope verification belongs to the controller.
+// Preserve the explicit site-specific human gate and unknown-scope checks.
+export function requiresEditorialReview(_type:SeoTaskType,files:EditorialFile[],repo=''):boolean{
+  return !files.length || !/^nomuonji\/[A-Za-z0-9_.-]+$/.test(repo) || repo==='nomuonji/moteru-lab';
 }
 type Receipt={headSha:string;baseSha:string;decision:'pass'|'revise';files:string[];readerValue:string;sourceCheck:string;overlapCheck:string;surfaceCheck:string;limitations:string;revisionRequest?:string};
 const meaningful=(v:unknown)=>typeof v==='string'&&v.trim().length>=12&&!/^(?:pass|ok|none|n\/a|checked|verified|問題なし|確認済み|合格|なし)[\s.!。]*$/i.test(v.trim());
@@ -62,8 +33,8 @@ export function editorialMergeDecision(input:{headSha:string;baseSha:string;file
   // including a review of a previous head. A fresh valid positive review can
   // clear that history; otherwise keep the task waiting or return revise.
   const adverse=sorted.find(r=>r.state==='CHANGES_REQUESTED'||r.state==='DISMISSED'||parse(r.body)?.decision==='revise');
+  if(input.allowMissingReview&&!adverse)return {status:'pass',reason:'owner-authorized source-verified release; independent positive receipt not required'};
   if(!current){
-    if(input.allowMissingReview&&!adverse)return {status:'pass',reason:'separate positive receipt optional for owner-authorized bounded maintenance'};
     return {status:'wait',reason:adverse?'previous adverse editorial review requires fresh resolution':'separate exact-head editorial review missing'};
   }
   if(adverse&&sorted.indexOf(adverse)<sorted.indexOf(current))return {status:'wait',reason:'newer adverse editorial review requires resolution'};
