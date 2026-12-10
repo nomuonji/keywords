@@ -42,6 +42,20 @@ assert.equal(requiresEditorialReview('revise',[{...ordinary[0],additions:undefin
 assert.equal(requiresEditorialReview('revise',[{...ordinary[0],filename:'src/content/blog/tax-refund.md'}],'nomuonji/miai-no-atode'),true);
 assert.equal(requiresEditorialReview('revise',[ordinary[0],ordinary[0]],'nomuonji/miai-no-atode'),true);
 assert.equal(requiresEditorialReview('revise',[{filename:'src/content/whiskies/jameson.json',status:'modified',additions:25,deletions:3}],'nomuonji/whisky-media-jp'),false);
+for(const [filename,additions,deletions] of [
+  ['content/posts/2026-08-29-yosan-wa-saki-ni-kimeteoku.md',24,33],
+  ['content/posts/2026-09-25-commute-time-vs-pay.md',21,3]
+] as const){
+  const exact=[{filename,status:'modified',additions,deletions}];
+  assert.equal(requiresEditorialReview('revise',exact,'nomuonji/yohaku-blog'),false);
+  assert.equal(requiresEditorialReview('new_article',exact,'nomuonji/yohaku-blog'),true);
+  assert.equal(requiresEditorialReview('revise',[{...exact[0],status:'renamed',previous_filename:'old.md'}],'nomuonji/yohaku-blog'),true);
+  assert.equal(requiresEditorialReview('revise',[{...exact[0],additions:161}],'nomuonji/yohaku-blog'),true);
+  assert.equal(requiresEditorialReview('revise',[...exact,{filename:'build.mjs',status:'modified',additions:1,deletions:0}],'nomuonji/yohaku-blog'),true);
+}
+assert.equal(requiresEditorialReview('revise',[{filename:'content/posts/2026-10-01-rent-share-of-takehome.md',status:'modified',additions:5,deletions:1}],'nomuonji/yohaku-blog'),true);
+assert.equal(requiresEditorialReview('technical',[{filename:'build.mjs',status:'modified',additions:3,deletions:1}],'nomuonji/yohaku-blog'),true);
+assert.equal(requiresEditorialReview('revise',[{filename:'content/posts/2026-10-01-contract.md',status:'modified',additions:5,deletions:1}],'nomuonji/yohaku-blog'),true);
 assert.equal(decision([],{allowMissingReview:true}).status,'pass');
 assert.equal(decision([review({commit_id:'c'.repeat(40),state:'CHANGES_REQUESTED',body:'Correct the misleading claim'})],{allowMissingReview:true}).status,'wait');
 assert.equal(decision([review({commit_id:'c'.repeat(40),body:receipt({decision:'revise',revisionRequest:'Correct the misleading claim before merge'})})],{allowMissingReview:true}).status,'wait');
