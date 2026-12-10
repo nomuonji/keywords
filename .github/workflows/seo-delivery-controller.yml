@@ -66,6 +66,8 @@ jobs:
       SITES_FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.SITES_FIREBASE_SERVICE_ACCOUNT_JSON }}
       SITES_FIREBASE_PROJECT_ID: ${{ vars.SITES_FIREBASE_PROJECT_ID }}
       SEO_DELIVERY_GITHUB_TOKEN: ${{ secrets.SEO_DELIVERY_GITHUB_TOKEN }}
+      # Optional trusted {repo,siteId,origin} mapping; absent disables the Vinext profile.
+      SEO_VINEXT_BUILD_PROFILE: ${{ secrets.SEO_VINEXT_BUILD_PROFILE }}
       # GitHub's Actions token has read permission even if the delivery PAT
       # lacks cross-repository Deployments scope.
       SEO_PUBLICATION_GITHUB_TOKEN: ${{ github.token }}
