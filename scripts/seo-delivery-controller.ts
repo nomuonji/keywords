@@ -10,8 +10,8 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, persistCentralCiReceipt, runCentralCiWithReceipt } from './seo-delivery-throughput.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedDisjointInitialPreparedDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -763,6 +763,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       );
 
     let correctiveCompatible = false;
+    let initialDisjointCompatible = false;
     if (!fallbackCompatible && isPrepared(task)) {
       const commit = await gh<{ message: string; parents: { sha: string }[] }>(
         api(task.repo, `/git/commits/${handoff.headSha}`)
@@ -786,27 +787,30 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
               gh<{
                 status: string; ahead_by: number; behind_by: number;
                 merge_base_commit: { sha: string };
-                files: { filename: string }[];
+                files: { filename: string; status?: string; previous_filename?: string | null }[];
               }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
               gh<{
                 status: string; ahead_by: number; behind_by: number;
                 merge_base_commit: { sha: string };
-                files: { filename: string }[];
+                files: { filename: string; status?: string; previous_filename?: string | null }[];
               }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
             ]);
             if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
               correctiveCompatible = true;
+              combinedMainSha = currentMainSha;
+            } else if (net.ahead_by === 1 && verifiedDisjointInitialPreparedDrift(task, fork, sourceDelta, mainDelta)) {
+              initialDisjointCompatible = true;
               combinedMainSha = currentMainSha;
             }
           }
         }
       }
     }
-    if (!fallbackCompatible && !correctiveCompatible) {
-      console.log(`Waiting: ${task.id} current-main ancestry or bounded corrective provenance cannot be proved.`);
+    if (!fallbackCompatible && !correctiveCompatible && !initialDisjointCompatible) {
+      console.log(`Waiting: ${task.id} current-main ancestry or bounded disjoint/corrective provenance cannot be proved.`);
       return;
     }
-    console.log(`Verified ${combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
+    console.log(`Verified ${initialDisjointCompatible ? 'strictly disjoint initial prepared PR main drift' : combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
   }
 
   // Fail closed on unreviewed content. Read the actual PR files, not its task label.
@@ -843,26 +847,45 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   // GitHub mergeability only proves that git can merge. Build the exact
   // immutable PR head and inspect generated target HTML before merge.
   const receipt = `head=${handoff.headSha};${combinedMainSha ? `combinedMain=${combinedMainSha};` : ''}urls=${task.targetUrls.join('|')}`;
-  if (!(task.history ?? []).some(entry => entry.event === 'central_ci_passed' && entry.detail.startsWith(receipt + ';'))) {
-    try {
-      const summary = await verifySeoSiteBuild(task, handoff.headSha, combinedMainSha);
-      console.log(summary);
-      if (!dryRun) {
-        const current = await seoTaskGet({ id: task.id });
-        if (current.status !== 'in_progress' || current.deliveryHandoff.headSha !== handoff.headSha) return;
-        await seoTaskUpdate({
+  const ciPrNumber = pr.number;
+  const sameCiScope = (current: SeoTaskRecord) =>
+    current.status === 'in_progress'
+    && current.deliveryHandoff.state === 'pr_open'
+    && current.deliveryHandoff.headSha === handoff.headSha
+    && current.deliveryHandoff.baseSha === handoff.baseSha
+    && current.deliveryHandoff.branch === handoff.branch
+    && current.deliveryHandoff.prNumber === ciPrNumber
+    && JSON.stringify(current.targetUrls) === JSON.stringify(task.targetUrls)
+    && JSON.stringify(current.acceptanceChecks ?? []) === JSON.stringify(task.acceptanceChecks ?? []);
+  const hasCiReceipt = (current: SeoTaskRecord) =>
+    (current.history ?? []).some(entry => entry.event === 'central_ci_passed'
+      && entry.actor === 'seo_delivery_controller' && entry.detail.startsWith(receipt + ';'));
+  if (!hasCiReceipt(task)) {
+    const outcome = await runCentralCiWithReceipt(
+      async () => {
+        const summary = await verifySeoSiteBuild(task, handoff.headSha!, combinedMainSha);
+        console.log(summary);
+        return summary;
+      },
+      dryRun ? null : summary => persistCentralCiReceipt(
+        () => seoTaskGet({ id: task.id }),
+        current => seoTaskUpdate({
           id: task.id, expectedRevision: current.revision,
           claimRunId: current.executionClaim?.runId,
-          // Delivery retains ownership after Worker claim release. Carry the
-          // unchanged checkpoint so this remains a delivery-lane update.
           deliveryHandoff: current.deliveryHandoff,
           appendHistory: { actor: 'seo_delivery_controller', event: 'central_ci_passed', detail: receipt + ';' + summary }
-        });
-      }
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      console.error(`Central site CI failed for ${task.id}: ${reason}`);
-      if (!dryRun) await markFailed(task, `Central site CI: ${reason.slice(0, 1400)}`);
+        }),
+        sameCiScope,
+        hasCiReceipt
+      )
+    );
+    if (outcome.state === 'build_failed') {
+      console.error(`Central site CI failed for ${task.id}: ${outcome.reason}`);
+      if (!dryRun) await markFailed(task, `Central site CI: ${outcome.reason.slice(0, 1400)}`);
+      return;
+    }
+    if (outcome.state !== 'recorded') {
+      console.log(`Waiting: ${task.id} central CI receipt ${outcome.state}; no merge without durable receipt.`);
       return;
     }
   }
@@ -883,7 +906,8 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   // or an updated handoff/claim by another actor.
   const currentTask = await seoTaskGet({ id: task.id });
   if (currentTask.status !== 'in_progress' || currentTask.deliveryHandoff.headSha !== handoff.headSha
-      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open') {
+      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open'
+      || !sameCiScope(currentTask) || !hasCiReceipt(currentTask)) {
     console.log(`Waiting: ${task.id} delivery Task changed before merge; refusing stale PR action.`);
     return;
   }

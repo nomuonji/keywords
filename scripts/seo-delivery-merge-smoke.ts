@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, persistCentralCiReceipt, runCentralCiWithReceipt } from './seo-delivery-throughput.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedDisjointInitialPreparedDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -410,3 +410,87 @@ assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase,
 assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [] }), false);
 assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [...recordedFixture.history, { actor: 'worker', event: 'safety_write_rejected_task_cancelled', detail: 'Denied', at: rollout }] }), false);
 assert.match(controller, /if \(h\.lastError && !misplacedMarker\) return existingSha;/);
+
+const originalPrepared = {
+  ...checkedFixture,
+  deliveryHandoff:{...checkedFixture.deliveryHandoff,state:'pr_open',prNumber:8},
+  history:[
+    {actor:'seo_delivery_controller',event:'delivery_push_reconciled',detail:`Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for seo/fresh-task-01@${'c'.repeat(40)}.`,at:'2026-10-18T00:01:00Z'},
+    {actor:'seo_delivery_controller',event:'delivery_pr_opened',detail:'PR #8 opened for seo/fresh-task-01 -> main; central delivery will verify exact Git ref and mergeability without peripheral Actions.',at:'2026-10-18T00:02:00Z'}
+  ]
+} as SeoTaskRecord;
+const firstSource={status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[{filename:'src/content/article.md',status:'modified'}]};
+const firstMain={...firstSource,files:[{filename:'src/content/another.md',status:'modified'}]};
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,firstSource,firstMain),true);
+for(const invalid of [
+  {...originalPrepared,gitOperationCheckpointRequired:false},
+  {...originalPrepared,history:[]},
+  {...originalPrepared,history:[...originalPrepared.history!,incident]},
+  {...originalPrepared,history:[...originalPrepared.history!,{...incident,event:'authorization_denied'}]},
+  {...originalPrepared,deliveryHandoff:{...originalPrepared.deliveryHandoff,prNumber:9}},
+  {...originalPrepared,deliveryHandoff:{...originalPrepared.deliveryHandoff,state:'push_pending'}},
+  {...originalPrepared,gitOperationCheckpoint:{...originalPrepared.gitOperationCheckpoint!,phase:'handoff_intent'}}
+] as SeoTaskRecord[]) assert.equal(verifiedDisjointInitialPreparedDrift(invalid,base,firstSource,firstMain),false);
+for(const bad of [
+  {...firstMain,files:firstSource.files},
+  {...firstMain,files:[{filename:'package.json',status:'modified'}]},
+  {...firstMain,files:[{filename:'src/content/another.md',status:'renamed',previous_filename:'src/content/article.md'}]},
+  {...firstMain,files:[{filename:'src/content/another.md',status:'added'}]},
+  {...firstMain,merge_base_commit:{sha:advancedMain}},
+  {...firstMain,ahead_by:11},
+  {...firstMain,behind_by:1}
+]) assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,firstSource,bad),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,{...firstSource,ahead_by:2},firstMain),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,base,{...firstSource,files:firstMain.files},firstMain),false);
+assert.equal(verifiedDisjointInitialPreparedDrift(originalPrepared,advancedMain,firstSource,firstMain),false);
+assert.match(controller,/initialDisjointCompatible = true;\s*combinedMainSha = currentMainSha/);
+console.log('Disjoint initial prepared PR regression passed: exact receipt, original fork, modified-only paths, refusals and combined build binding');
+
+
+// Regressions exercise the real receipt orchestration with injected failures.
+async function exerciseCiReceipt(assert) {
+  const initial={head:'head-A',state:'pr_open',revision:7,history:[]};
+  const exact='head=head-A;combinedMain=base-A;urls=/article;build passed';
+  const matches=t=>t.head==='head-A'&&t.state==='pr_open';
+  const hasReceipt=t=>t.history.includes(exact);
+  const recorded=t=>({...t,revision:t.revision+1,history:[...t.history,exact]});
+  let stored=initial,reads=0,writes=0;
+  const read=async()=>{reads++;return stored;};
+  const save=async t=>{writes++;stored=recorded(t);return stored;};
+  const reset=()=>{stored=initial;reads=0;writes=0;};
+  const run=write=>runCentralCiWithReceipt(async()=>'build passed',()=>persistCentralCiReceipt(read,write,matches,hasReceipt));
+  assert.equal((await run(save)).state,'recorded');
+  assert.equal(writes,1);
+  reset();
+  assert.equal((await run(async()=>{writes++;throw Error('fetch failed');})).state,'deferred');
+  assert.equal(reads,2);assert.equal(writes,1);assert.equal(stored.state,'pr_open');assert.equal(stored.history.length,0);
+  reset();
+  assert.equal((await run(async t=>{writes++;stored=recorded(t);throw Error('fetch failed');})).state,'recorded');
+  assert.equal(reads,2);assert.equal(writes,1);
+  reset();
+  assert.equal((await run(async t=>{writes++;stored={...t,head:'head-B',revision:8};throw Error('Revision conflict: read current');})).state,'changed');
+  assert.equal(writes,1);
+  reset();stored={...initial,history:[exact.replace('base-A','base-B')]};
+  assert.equal((await run(async()=>{writes++;throw Error('fetch failed');})).state,'deferred');
+  reset();stored=recorded(initial);
+  assert.equal((await run(save)).state,'recorded');assert.equal(writes,0);
+  reset();
+  assert.equal((await run(async t=>{writes++;return t;})).state,'deferred');
+  reset();stored={...initial,state:'cancelled'};
+  assert.equal((await run(save)).state,'changed');assert.equal(writes,0);
+  reset();
+  assert.equal((await runCentralCiWithReceipt(async()=>{throw Error('actual build failed');},()=>persistCentralCiReceipt(read,save,matches,hasReceipt))).state,'build_failed');
+  assert.equal(reads,0);assert.equal(writes,0);
+  reset();
+  assert.equal((await persistCentralCiReceipt(async()=>{throw Error('fetch failed');},save,matches,hasReceipt)),'deferred');assert.equal(writes,0);
+  reset();
+  await assert.rejects(()=>run(async()=>{writes++;throw Error('permission denied');}),/permission denied/);
+  assert.equal(reads,1);assert.equal(writes,1);
+  reset();
+  await assert.rejects(()=>run(async()=>{writes++;throw Object.assign(Error('Firestore request failed (429)'),{status:429});}),/429/);
+  assert.equal(reads,1);assert.equal(writes,1);
+  assert.equal((await runCentralCiWithReceipt(async()=>'dry run',null)).state,'recorded');
+}
+await exerciseCiReceipt(assert);
+assert.match(controller, /!sameCiScope\(currentTask\) \|\| !hasCiReceipt\(currentTask\)/);
+console.log('Central CI receipt regression passed: actual failure vs transport, ambiguous commit, stale scope, permission and quota boundaries');

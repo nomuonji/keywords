@@ -75,3 +75,52 @@ export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
     used:()=>used
   };
 }
+
+// A successful build and durable receipt are separate operations. Transport
+// uncertainty must never be misclassified as a failed build.
+export type CentralCiReceiptState = 'recorded' | 'deferred' | 'changed';
+
+export function recoverableCiReceiptError(error: unknown) {
+  if (firestoreRateLimited(error)) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return transientDeliveryError(message) || /^Revision conflict:/.test(message);
+}
+
+export async function persistCentralCiReceipt<T>(read: () => Promise<T>, write: (current: T) => Promise<T>, matches: (current: T) => boolean, hasReceipt: (current: T) => boolean): Promise<CentralCiReceiptState> {
+  let current;
+  try {
+    current = await read();
+  } catch (error) {
+    if (recoverableCiReceiptError(error)) return 'deferred';
+    throw error;
+  }
+  if (!matches(current)) return 'changed';
+  if (hasReceipt(current)) return 'recorded';
+  try {
+    const written = await write(current);
+    if (!matches(written)) return 'changed';
+    return hasReceipt(written) ? 'recorded' : 'deferred';
+  } catch (error) {
+    if (!recoverableCiReceiptError(error)) throw error;
+    // An acknowledged transport failure can follow a committed write. Read
+    // once; never issue another mutation on an ambiguous response.
+    try {
+      current = await read();
+    } catch (readError) {
+      if (recoverableCiReceiptError(readError)) return 'deferred';
+      throw readError;
+    }
+    if (!matches(current)) return 'changed';
+    return hasReceipt(current) ? 'recorded' : 'deferred';
+  }
+}
+
+export async function runCentralCiWithReceipt(build: () => Promise<string>, persist: ((summary: string) => Promise<CentralCiReceiptState>) | null): Promise<{ state: CentralCiReceiptState } | { state: 'build_failed'; reason: string }> {
+  let summary;
+  try {
+    summary = await build();
+  } catch (error) {
+    return { state: 'build_failed', reason: error instanceof Error ? error.message : String(error) };
+  }
+  return { state: persist ? await persist(summary) : 'recorded' };
+}
