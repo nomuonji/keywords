@@ -51,10 +51,38 @@ async function fetchXml(input: string, redirects = 0, onRequest?: (url: string) 
 const decode = (value: string) => value.replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&#39;', "'");
 const locations = (xml: string) => [...xml.matchAll(/<loc\b[^>]*>([\s\S]*?)<\/loc>/gi)].map(match => decode(match[1].trim())).filter(Boolean);
 
+// Treat lastmod as a publisher-supplied hint, never as a verified content hash.
+export function normalizeSitemapLastmod(raw: string, now = Date.now()): string | null {
+  const input = raw.trim();
+  if (!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(input)) return null;
+  const calendar = Date.parse(input.slice(0, 10) + 'T00:00:00Z');
+  if (!Number.isFinite(calendar) || new Date(calendar).toISOString().slice(0, 10) !== input.slice(0, 10)) return null;
+  // Date.parse accepts 24:00 as the following day; reject that ambiguity.
+  if (input.length > 10 && Number(input.slice(11, 13)) >= 24) return null;
+  const millis = Date.parse(input);
+  return Number.isFinite(millis) && millis <= now ? new Date(millis).toISOString() : null;
+}
+
+function urlLastmods(xml: string, finalUrl: string, observedAt: number) {
+  const entries: Array<[string, string | null]> = [];
+  for (const block of xml.replace(/<!--[\s\S]*?-->/g, '').matchAll(/<url\b[^>]*>([\s\S]*?)<\/url>/gi)) {
+    const locs = locations(block[1]);
+    if (locs.length !== 1) continue;
+    const dates = [...block[1].matchAll(/<lastmod\b[^>]*>([\s\S]*?)<\/lastmod>/gi)];
+    try {
+      const url = new URL(locs[0], finalUrl);
+      entries.push([url.toString(), dates.length === 1 ? normalizeSitemapLastmod(decode(dates[0][1]), observedAt) : null]);
+    } catch { /* URL validation remains in discovery. */ }
+  }
+  return entries;
+}
+
 export interface SitemapDiscovery {
   sitemapUrl: string;
   sitemaps: string[];
   urls: string[];
+  // Valid, non-conflicting URL-level hints only; excludes sitemap-index dates.
+  lastmods: Record<string, string>;
   fetchedAt: string;
   complete: boolean;
   rejectedUrls: number;
@@ -66,6 +94,8 @@ export async function fetchSitemapUrls(input: { sitemapUrl: string; targetOrigin
   const queue = [input.sitemapUrl];
   const seen = new Set<string>();
   const urls = new Set<string>();
+  const lastmods = new Map<string, string | null>();
+  const observedAt = Date.now();
   const sitemaps: string[] = [];
   let complete = true, rejectedUrls = 0, triedDiscovery = false;
   while (queue.length && seen.size < MAX_SITEMAPS && urls.size < MAX_URLS) {
@@ -100,6 +130,11 @@ export async function fetchSitemapUrls(input: { sitemapUrl: string; targetOrigin
         }
       }
     } else {
+      for (const [url, date] of urlLastmods(xml, finalUrl, observedAt)) {
+        // Duplicate URL entries with disagreeing or absent dates are ambiguous.
+        if (!lastmods.has(url)) lastmods.set(url, date);
+        else if (lastmods.get(url) !== date) lastmods.set(url, null);
+      }
       for (const loc of locs) {
         if (urls.size >= MAX_URLS) { complete = false; break; }
         try {
@@ -111,5 +146,5 @@ export async function fetchSitemapUrls(input: { sitemapUrl: string; targetOrigin
     }
   }
   if (queue.length) complete = false;
-  return { sitemapUrl: sitemaps[0] ?? input.sitemapUrl, sitemaps, urls: [...urls], fetchedAt: new Date().toISOString(), complete, rejectedUrls };
+  return { sitemapUrl: sitemaps[0] ?? input.sitemapUrl, sitemaps, urls: [...urls], lastmods: Object.fromEntries([...lastmods].filter(([url, date]) => urls.has(url) && date !== null)) as Record<string, string>, fetchedAt: new Date().toISOString(), complete, rejectedUrls };
 }
