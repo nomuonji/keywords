@@ -4,7 +4,7 @@ import { firestore, value } from '../../db/src/firestore.js';
 function decode(doc: any) {
   return {
     id: String(doc.name ?? '').split('/').pop(),
-    ...Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key, item]) => [key, value(item)]))
+    ...Object.fromEntries(Object.entries(doc.fields ?? {}).filter(([key]) => key !== 'editorialReviewFeedback').map(([key, item]) => [key, value(item)]))
   } as any;
 }
 

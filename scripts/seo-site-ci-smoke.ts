@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { approvedStaticNodeProfile, YOHaku_BUILD } from './seo-static-node-profile.js';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -122,3 +123,34 @@ export default {
   rmSync(work,{recursive:true,force:true});
 }
 console.log('Opt-in Vinext built-response profile smoke passed');
+
+const yohakuTask = { repo: 'nomuonji/yohaku-blog', siteId: 'yohaku', targetUrls: ['https://yohaku.antonbase.com/c/work/'] };
+const yohakuPkg = { name: 'yohaku', scripts: { build: 'node scripts/check-content-scope.mjs && node scripts/prepare-og-photos.mjs && node build.mjs && node scripts/check-landing-focus.mjs' } };
+assert.equal(YOHaku_BUILD, yohakuPkg.scripts.build);
+assert.equal(approvedStaticNodeProfile(yohakuTask, yohakuPkg), true);
+for (const task of [
+  { ...yohakuTask, repo: 'other/yohaku-blog' },
+  { ...yohakuTask, siteId: 'other' },
+  { ...yohakuTask, targetUrls: [] },
+  ...['http://yohaku.antonbase.com/', 'https://yohaku.antonbase.com.evil.example/', 'https://user@yohaku.antonbase.com/', 'https://yohaku.antonbase.com/?x=1', 'https://yohaku.antonbase.com/#x', 'bad'].map(url => ({ ...yohakuTask, targetUrls: [url] })),
+]) assert.equal(approvedStaticNodeProfile(task, yohakuPkg), false);
+for (const pkg of [
+  { ...yohakuPkg, name: 'other' },
+  { ...yohakuPkg, scripts: { build: 'node build.mjs' } },
+  { ...yohakuPkg, scripts: { ...yohakuPkg.scripts, prebuild: 'node extra.js' } },
+  { ...yohakuPkg, scripts: { ...yohakuPkg.scripts, postbuild: 'node extra.js' } },
+  { ...yohakuPkg, dependencies: { x: '1' } },
+  { ...yohakuPkg, devDependencies: { x: '1' } },
+  { ...yohakuPkg, optionalDependencies: { x: '1' } },
+  { ...yohakuPkg, peerDependencies: { x: '1' } },
+  { ...yohakuPkg, workspaces: [] },
+]) assert.equal(approvedStaticNodeProfile(yohakuTask, pkg), false);
+assert.doesNotThrow(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/c/work/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []));
+assert.throws(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []), /Canonical mismatch/);
+console.log('Yohaku static Node allowlist and canonical rejection smoke passed');
+
+assert.deepEqual(siteBuildProfile(yohakuTask,yohakuPkg,false),{generated:'dist',name:'Yohaku static Node',renderer:null});
+assert.throws(()=>siteBuildProfile({...yohakuTask,repo:'other/yohaku-blog'},yohakuPkg,false),/No approved/);
+assert.throws(()=>siteBuildProfile(yohakuTask,{...yohakuPkg,scripts:{build:'node build.mjs'}},false),/No approved/);
+assert.throws(()=>siteBuildProfile(yohakuTask,{...yohakuPkg,devDependencies:{vinext:'1'}},false),/No approved/);
+console.log('Integrated Yohaku and Vinext profile selection passed');

@@ -278,9 +278,12 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   });
 
   // Non-batch refreshes must not erase the last independently captured Bing observation.
-  let previous: any = null;
-  try { previous = decode(await firestore(`/seoPlanningDigests/${site.id}`)); }
+  const digestPath = `/seoPlanningDigests/${site.id}`;
+  let previousDoc: any = null;
+  try { previousDoc = await firestore(digestPath); }
   catch (error: any) { if (Number(error?.status) !== 404) throw error; }
+  if (previousDoc && !previousDoc.updateTime) throw new Error('Missing planning digest update time');
+  const previous = previousDoc ? decode(previousDoc) : null;
   const bingObservation = bing ?? previous?.bing;
   let editorialSourceScan: EditorialSourceScan | undefined = previous?.editorialSourceScan;
   if (scanEditorial) editorialSourceScan = await createEditorialSourceScanner()(String(site.repository ?? ''), editorialSourceScan);
@@ -288,6 +291,7 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
     ...(bingObservation ? { bing: bingObservation } : {}),
     ...(editorialSourceScan ? { editorialSourceScan } : {}),
     ...(previous?.editorialTriage ? { editorialTriage: previous.editorialTriage } : {}),
+    measurementUnavailable: false,
     siteId: site.id,
     repository: site.repository,
     productionUrl: site.productionUrl,
@@ -332,9 +336,14 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   if (serializedBytes > 500_000) throw new Error(`SEO planning digest exceeds storage budget after pruning: ${serializedBytes} bytes`);
   (digest.policy as any).serializedBytes = serializedBytes;
 
-  await firestore(`/seoPlanningDigests/${site.id}`, {
+  // Never copy a previous editorial snapshot back over another writer's results.
+  const {editorialTriage: _triage, editorialSourceScan: _source, ...analyticsPatch}=digest;
+  const patch = { ...analyticsPatch, ...(scanEditorial && editorialSourceScan ? { editorialSourceScan } : {}) };
+  const mask = Object.keys(patch).map(key => 'updateMask.fieldPaths=' + encodeURIComponent(key)).join('&');
+  const precondition = previousDoc ? 'currentDocument.updateTime=' + encodeURIComponent(previousDoc.updateTime) : 'currentDocument.exists=false';
+  await firestore(`${digestPath}?${mask}&${precondition}`, {
     method: 'PATCH',
-    body: JSON.stringify({ fields: encodeFields(digest) })
+    body: JSON.stringify({ fields: encodeFields(patch) })
   });
   return { siteId: site.id, generatedAt: digest.generatedAt, inventoryCount: digest.inventoryCount, selectedCount: digest.selectedCount, editorialSourceScan: editorialSourceScan ? {status:editorialSourceScan.status, reason:editorialSourceScan.reason ?? null, sampledFiles:editorialSourceScan.sampledFiles, readFiles:editorialSourceScan.readFiles, flaggedFiles:editorialSourceScan.flagged.length} : null };
 }

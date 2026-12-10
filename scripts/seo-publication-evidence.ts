@@ -1,15 +1,21 @@
 export type PagesProject = {
   name: string;
   domains?: string[];
-  source?: { config?: { owner?: string; repo_name?: string } };
+  source?: { type?: string; config?: { owner?: string; repo_name?: string } };
+  production_branch?: string;
+  canonical_deployment?: PagesDeployment | null;
 };
 
 export type PagesDeployment = {
   environment?: string;
   skipped?: boolean;
+  is_skipped?: boolean;
   created_on?: string;
-  latest_stage?: { name?: string; status?: string };
-  deployment_trigger?: { metadata?: { commit_hash?: string } };
+  latest_stage?: { name?: string; status?: string; ended_on?: string };
+  deployment_trigger?: {
+    type?: string;
+    metadata?: { commit_hash?: string; branch?: string; commit_dirty?: boolean };
+  };
 };
 
 export function matchingPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
@@ -25,11 +31,34 @@ export function matchingPagesProject(projects: PagesProject[], repository: strin
 }
 
 export function completedProductionPagesDeployment(deploy: PagesDeployment): string | null {
-  if (deploy.environment !== 'production' || deploy.skipped
+  if (deploy.environment !== 'production' || deploy.is_skipped || deploy.skipped
       || deploy.latest_stage?.name !== 'deploy'
       || deploy.latest_stage.status !== 'success') return null;
   const sha = deploy.deployment_trigger?.metadata?.commit_hash ?? '';
   return /^[a-f0-9]{40}$/.test(sha) ? sha : null;
+}
+
+export function boundGitHubPagesProject(projects: PagesProject[], repository: string, hostname: string): PagesProject | null {
+  const candidates = projects.filter(project =>
+    project.domains?.some(domain => domain.toLowerCase() === hostname.toLowerCase()));
+  if (candidates.length > 1) throw Error('Cloudflare Pages production hostname is ambiguous');
+  const [project] = candidates;
+  if (!project) return null;
+  const [owner, name] = repository.toLowerCase().split('/');
+  return project.source?.type === 'github'
+    && project.source.config?.owner?.toLowerCase() === owner
+    && project.source.config?.repo_name?.toLowerCase() === name ? project : null;
+}
+
+export function exactGitHubPagesProduction(project: PagesProject, expectedSha: string): { sha: string; at: string } | null {
+  const deployment = project.canonical_deployment;
+  if (!deployment || completedProductionPagesDeployment(deployment) !== expectedSha) return null;
+  const trigger = deployment.deployment_trigger;
+  const at = deployment.latest_stage?.ended_on ?? deployment.created_on;
+  if (trigger?.type !== 'github:push' || trigger.metadata?.commit_dirty === true
+      || !project.production_branch || trigger.metadata?.branch !== project.production_branch
+      || !at || !Number.isFinite(Date.parse(at))) return null;
+  return { sha: expectedSha, at };
 }
 
 // Rotate across the same durable pending/failed queue rather than repeatedly
@@ -56,6 +85,24 @@ export function publicationTargetIds(input: string | undefined, limit = 10): str
     throw Error('Invalid immediate publication Task IDs');
   }
   return [...new Set(values)];
+}
+
+export function isExactPublicationDispatch(eventName: string, eventInputs: unknown): boolean {
+  const inputs = eventInputs as { verification_only?: unknown; task_id?: unknown } | null;
+  return eventName === 'workflow_dispatch'
+    && (inputs?.verification_only === true || inputs?.verification_only === 'true')
+    && typeof inputs.task_id === 'string' && inputs.task_id.trim() !== '';
+}
+
+/** Validate the workflow_dispatch payload before taking the one-Task path. */
+export function publicationDispatchTarget(event: unknown): string {
+  const inputs = (event as { inputs?: { verification_only?: unknown; task_id?: unknown } } | null)?.inputs;
+  if ((inputs?.verification_only !== 'true' && inputs?.verification_only !== true) || typeof inputs.task_id !== 'string') {
+    throw Error('Expected a verification-only dispatch with one SEO Task ID');
+  }
+  const [id] = publicationTargetIds(inputs.task_id, 1);
+  if (!id) throw Error('Expected a verification-only dispatch with one SEO Task ID');
+  return id;
 }
 
 /** A bounded wait; even an accidentally huge configuration cannot hold Actions indefinitely. */

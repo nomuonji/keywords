@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
+import { approvedStaticNodeProfile } from './seo-static-node-profile.js';
 
 const SAFE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -73,6 +74,10 @@ export function verifyGeneratedPage(
 
 
 type SiteBuildManifest = {
+  name?: string;
+  optionalDependencies?: Record<string, string>;
+  peerDependencies?: Record<string, string>;
+  workspaces?: unknown;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
   scripts?: Record<string, string>;
@@ -158,6 +163,7 @@ export function siteBuildProfile(
   if (pkg.dependencies?.astro) return {generated:'dist',name:'Astro',renderer:null};
   if (pkg.dependencies?.['@docusaurus/core']) return {generated:'build',name:'Docusaurus',renderer:null};
   if (pkg.dependencies?.next) return {generated:'.next/server/app',name:'Next',renderer:null};
+  if (approvedStaticNodeProfile(task,pkg)) return {generated:'dist',name:'Yohaku static Node',renderer:null};
   const vinext = pkg.devDependencies?.vinext ?? pkg.dependencies?.vinext;
   if (!vinext) throw Error('No approved site build profile for this repository');
   const cloudflare = pkg.devDependencies?.['@cloudflare/vite-plugin'] ?? pkg.dependencies?.['@cloudflare/vite-plugin'];
@@ -310,7 +316,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     const containerId = (v: string) => v.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
     try {
       builder = containerId(await command('docker', [
-        'create', ...dockerOptions, 'node:22-bookworm', 'sh', '-lc', `${installCommand} && npm run build`
+        'create', ...dockerOptions, 'node:22-bookworm', 'sh', '-lc', profile.name === 'Yohaku static Node' ? 'npm run build' : `${installCommand} && npm run build`
       ], root, 120_000));
       if (!builder) throw Error('Docker create returned no build container ID');
       if (profile.renderer) {

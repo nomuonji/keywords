@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,rotateSites,selectEligible} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -71,3 +71,11 @@ assert.ok(Buffer.byteLength(publicExcerpt('<article>'+'これは具体的な公�
 const beforeSensitive=calls;
 assert.equal((await scan('https://en.chon-mage.com',['https://en.chon-mage.com/blog/profile'])).reason,'local_or_sanitized_review_required');
 assert.equal(calls,beforeSensitive);
+
+// Backpressure is determined by queue size, not an unverified review outcome.
+assert.equal(adaptiveScanLimit(400,0),20);
+assert.equal(adaptiveScanLimit(400,15),20);
+assert.equal(adaptiveScanLimit(400,16),8);
+assert.equal(adaptiveScanLimit(400,23),8);
+assert.equal(adaptiveScanLimit(400,24),4);
+assert.equal(adaptiveScanLimit(20,16),4);

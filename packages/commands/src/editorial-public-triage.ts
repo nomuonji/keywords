@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
+export function adaptiveScanLimit(n:number,backlog:number){
+  const base=scanLimit(n);
+  if(backlog>=24)return 4;
+  if(backlog>=16)return Math.max(4,Math.floor(base/2/4)*4);
+  return base;
+}
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;routeCursors?:{article:string|null;unknown:string|null}};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
@@ -117,7 +123,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u))&&(options.complete===false||valid.has(canonicalKey(u)));
     const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&at-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&at-Date.parse(v.at)<45*86400000).slice(0,MAX_VISITS);
-    const limit=Math.max(1,Math.min(20,options.limit??scanLimit(eligible.length)));
+    const limit=Math.max(1,Math.min(20,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
