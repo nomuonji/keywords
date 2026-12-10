@@ -2,6 +2,9 @@
 
 Centralized delivery lane for Sites Operator SEO Worker branches.
 
+
+Owner 2026-12-10: central delivery is a fallback, not a mandatory path for a capable authorized direct repository-batch release. See the current Worker Manual. Existing centrally handed-off Tasks retain this contract. Routine independent positive approval is no longer required; real adverse reviews and explicit site-specific human gates remain.
+
 ## Ownership
 
 For new Tasks (created on or after 2026-10-13T05:50:00Z), **both ChatGPT and Groq Workers** stop after:
