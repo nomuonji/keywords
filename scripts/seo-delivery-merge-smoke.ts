@@ -325,7 +325,8 @@ assert.deepEqual(recoverySweepCandidates([{id:'one'}], 2, NaN), []);
 console.log('Recovery sweep fairness smoke passed (bounded, no starvation for stable queue)');
 
 const budget=recoveryAttemptBudget(2,1000);
-assert.equal(budget.probeLimit,6);
+assert.equal(budget.probeLimit,16);
+assert.equal(recoveryAttemptBudget(100,1000).probeLimit,100);
 const attempted:string[]=[];
 for(const [id,eligible] of [['review-wait',false],['conflict',false],['ready-a',true],['ready-b',true],['ready-c',true]] as const){
   if(!budget.canProbe(1001))break;
@@ -334,6 +335,23 @@ for(const [id,eligible] of [['review-wait',false],['conflict',false],['ready-a',
 assert.deepEqual(attempted,['ready-a','ready-b'],'blocked candidates must not spend build/merge budget');
 assert.equal(budget.used(),2);
 assert.equal(budget.take(1002),false);
+// Production failure: a first group of six blocked PRs hid later eligible
+// work even though no build was attempted. Exercise the actual selection
+// and budget together for the observed queue size, at a realistic probe cost.
+const observedQueue=Array.from({length:15},(_,i)=>({id:String(i).padStart(2,'0'),eligible:i===13||i===14}));
+const observedBudget=recoveryAttemptBudget(2,1000);
+const observedSelected=recoverySweepCandidates(observedQueue,observedBudget.probeLimit,1000);
+assert.equal(observedSelected.length,15);
+const observedAttempts:string[]=[];
+let probeClock=1000;
+for(const task of observedSelected){
+  if(!observedBudget.canProbe(probeClock))break;
+  probeClock+=3000;
+  if(task.eligible&&observedBudget.take(probeClock))observedAttempts.push(task.id);
+}
+assert.deepEqual(observedAttempts,['13','14']);
+assert.equal(observedBudget.used(),2);
+assert.ok(probeClock<241000);
 const deadline=recoveryAttemptBudget(2,1000);
 assert.equal(deadline.take(1001),true);
 assert.equal(deadline.canProbe(241000),false);

@@ -51,7 +51,11 @@ export function recoverySweepCandidates<T extends { id: string }>(
 // the existing 20-minute workflow room for an isolated site build and checks.
 export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
   const limit=Number.isFinite(maxAttempts)?Math.max(0,Math.min(100,Math.trunc(maxAttempts))):0;
-  const probeLimit=Math.min(100,limit*3);
+  // The production queue on 2026-12-10 contained 15 candidates; six
+  // rejected preflight probes consumed only 18 seconds yet starved ready PRs.
+  // Cover that queue in one bounded pass while leaving the costly attempt
+  // allowance, four-minute start window and fairness rotation unchanged.
+  const probeLimit=Math.min(100,limit*8);
   let used=0;
   const canProbe=(nowMs:number)=>used<limit&&Number.isFinite(nowMs)&&Number.isFinite(startedMs)&&nowMs>=startedMs&&nowMs-startedMs<4*60_000;
   return {
