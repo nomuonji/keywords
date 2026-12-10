@@ -32,7 +32,7 @@ export function firestoreRateLimited(error: unknown): boolean {
  * the UTC recovery slot; no new database, cursor write or API read.
  * For an unchanged queue, consecutive slots cover every candidate within
  * ceil(queue length / limit) sweeps. Churn can change the order; exact task
- * wakeups remain independent. Never select more than the existing budget.
+ * wakeups remain independent. Never select more than the supplied probe budget.
  */
 export function recoverySweepCandidates<T extends { id: string }>(
   candidates: readonly T[], limit: number, nowMs: number = Date.now()
@@ -44,4 +44,23 @@ export function recoverySweepCandidates<T extends { id: string }>(
   const slot = Math.floor(nowMs / (2 * 60 * 60 * 1000));
   const start = ((slot % ordered.length) * (budget % ordered.length)) % ordered.length;
   return Array.from({ length: budget }, (_, i) => ordered[(start + i) % ordered.length]!);
+}
+
+// Separate cheap PR eligibility probes from costly build/merge attempts.
+// No extra schedule or build allowance. The four-minute start window leaves
+// the existing 20-minute workflow room for an isolated site build and checks.
+export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
+  const limit=Number.isFinite(maxAttempts)?Math.max(0,Math.min(100,Math.trunc(maxAttempts))):0;
+  const probeLimit=Math.min(100,limit*3);
+  let used=0;
+  const canProbe=(nowMs:number)=>used<limit&&Number.isFinite(nowMs)&&Number.isFinite(startedMs)&&nowMs>=startedMs&&nowMs-startedMs<4*60_000;
+  return {
+    probeLimit,
+    canProbe,
+    take(nowMs:number):boolean{
+      if(!canProbe(nowMs))return false;
+      used+=1;return true;
+    },
+    used:()=>used
+  };
 }
