@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -323,3 +323,24 @@ assert.deepEqual(recoverySweepCandidates([{id:'one'}], 0, 0), []);
 assert.deepEqual(recoverySweepCandidates([{id:'one'}], NaN, 0), []);
 assert.deepEqual(recoverySweepCandidates([{id:'one'}], 2, NaN), []);
 console.log('Recovery sweep fairness smoke passed (bounded, no starvation for stable queue)');
+
+const budget=recoveryAttemptBudget(2,1000);
+assert.equal(budget.probeLimit,6);
+const attempted:string[]=[];
+for(const [id,eligible] of [['review-wait',false],['conflict',false],['ready-a',true],['ready-b',true],['ready-c',true]] as const){
+  if(!budget.canProbe(1001))break;
+  if(eligible&&budget.take(1001))attempted.push(id);
+}
+assert.deepEqual(attempted,['ready-a','ready-b'],'blocked candidates must not spend build/merge budget');
+assert.equal(budget.used(),2);
+assert.equal(budget.take(1002),false);
+const deadline=recoveryAttemptBudget(2,1000);
+assert.equal(deadline.take(1001),true);
+assert.equal(deadline.canProbe(241000),false);
+assert.equal(deadline.take(241000),false);
+assert.equal(recoveryAttemptBudget(NaN,1000).probeLimit,0);
+assert.match(controller,/takeDeliveryAttempt\(\)/);
+assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')>controller.indexOf('const editorialRequired='));
+assert.ok(controller.indexOf('if(!takeDeliveryAttempt())')<controller.indexOf('const summary = await verifySeoSiteBuild'));
+assert.match(controller,/recoverySweepCandidates\(candidates, recoveryBudget\.probeLimit\)/);
+console.log('Recovery probe/build budget regression passed: skip waiting tasks, cap costly attempts, respect start window');
