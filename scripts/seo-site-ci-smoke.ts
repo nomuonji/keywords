@@ -15,6 +15,29 @@ assert.doesNotThrow(() => verifyGeneratedPage(page, url.slice(0, -1), []));
 assert.throws(() => verifyGeneratedPage(page, 'https://another.example/guides/a', []), /Canonical mismatch/);
 assert.throws(() => verifyGeneratedPage(page.replace(url, 'https://example.com/other/'), url, []), /Canonical mismatch/);
 assert.throws(() => verifyGeneratedPage('<html><head></head></html>', url, []), /body missing/);
+
+// Regression: the Kampo category href can be literal Unicode, encoded UTF-8,
+// or rendered without the final slash. A different host/path or text is not a link.
+const category = '/category/%E7%94%9F%E8%96%AC%E8%BE%9E%E5%85%B8/';
+const categoryChecks = [{ ...check[0], internalLinks: ['https://example.com' + category] }];
+for (const href of ['/category/生薬辞典', category.toLowerCase(), 'https://example.com' + category]) {
+  assert.doesNotThrow(() => verifyGeneratedPage(page.replace('/guides/b/', href), url, categoryChecks));
+}
+for (const href of ['https://evil.example' + category, category + 'extra', category + '?x=1', '/category/生薬辞典%2F']) {
+  assert.throws(() => verifyGeneratedPage(page.replace('/guides/b/', href), url, categoryChecks), /internal link missing/);
+}
+for (const fake of [
+  '<span>' + category + '</span>',
+  '<!-- <a href="' + category + '">fake</a> -->',
+  '<script>const x = \'<a href="' + category + '">fake</a>\';</script>',
+  '<a data-href="' + category + '" href="/other/">fake</a>',
+  '<a title=\'href="' + category + '"\' href="/other/">fake</a>',
+]) {
+  assert.throws(() => verifyGeneratedPage(page.replace('<a href="/guides/b/">Related</a>', fake), url, categoryChecks), /internal link missing/);
+}
+const queryChecks = [{ ...check[0], internalLinks: ['https://example.com/guides/b/?a=1&b=2'] }];
+assert.doesNotThrow(() => verifyGeneratedPage(page.replace('/guides/b/', '/guides/b/?a=1&amp;b=2'), url, queryChecks));
+
 console.log('Central generated-page route/canonical smoke passed (optional assertions)');
 
 const yohakuTask = { repo: 'nomuonji/yohaku-blog', siteId: 'yohaku', targetUrls: ['https://yohaku.antonbase.com/c/work/'] };
