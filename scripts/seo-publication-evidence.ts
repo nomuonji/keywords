@@ -55,6 +55,29 @@ export function exactGitHubPagesProduction(project: PagesProject, expectedSha: s
   return { sha: expectedSha, at };
 }
 
+type PublicationAttemptIdentity = {
+  id: string;
+  revision: number;
+  repo: string;
+  siteId: string;
+  status: string;
+  resultCommitSha: string | null;
+  deploymentVerification: { status: string };
+};
+
+/** A probe is evidence for its exact Task snapshot, not a later revision. */
+export function publicationAttemptStillCurrent(initial: PublicationAttemptIdentity, current: PublicationAttemptIdentity): boolean {
+  return initial.status === 'completed'
+    && initial.deploymentVerification.status !== 'verified'
+    && current.status === 'completed'
+    && current.deploymentVerification.status !== 'verified'
+    && current.id === initial.id
+    && current.repo === initial.repo
+    && current.siteId === initial.siteId
+    && current.resultCommitSha === initial.resultCommitSha
+    && current.revision === initial.revision;
+}
+
 // Rotate across the same durable pending/failed queue rather than repeatedly
 // retrying the oldest failed proofs. No extra Firestore cursor/write is needed.
 export function duePublicationBatch<T extends { id: string; completedAt?: string | null; deploymentVerification: { checkedAt?: string | null } }>(

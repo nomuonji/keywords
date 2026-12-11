@@ -13,7 +13,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
 });
 import {
   boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject
+  publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -338,6 +338,12 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error);
     const current = await seoTaskGet({ id: task.id });
+    // A scheduled failure must not downgrade a verified receipt or write
+    // evidence collected for an older result/revision into a newer Task.
+    if (!publicationAttemptStillCurrent(task, current)) {
+      console.log(`${task.id}: Task changed during publication probe; ignoring stale failure evidence.`);
+      return 'skipped';
+    }
     const unverifiable = /^(?:missing_|target_outside_registered_site|public_http_(?:429|5\d\d)|fetch failed|this operation was aborted|timeout)/i.test(detail);
     const nextStatus = unverifiable ? 'pending' : 'failed';
     if (immediate) {
@@ -347,8 +353,7 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
       console.log(`${task.id}: immediate page evidence not ready (${detail}); keeping pending.`);
       return 'pending';
     }
-    if (current.status === 'completed'
-        && (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== detail)) {
+    if (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== detail) {
       await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
         deploymentVerification: { status: nextStatus, checkedAt: new Date().toISOString(), productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail }
       });
@@ -357,8 +362,10 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
     return nextStatus;
   }
   const current = await seoTaskGet({ id: task.id });
-  if (current.status !== 'completed' || current.resultCommitSha !== task.resultCommitSha
-      || current.deploymentVerification.status === 'verified') return 'skipped';
+  if (!publicationAttemptStillCurrent(task, current)) {
+    console.log(`${task.id}: Task changed during publication probe; ignoring stale success evidence.`);
+    return 'skipped';
+  }
   await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
     deploymentVerification: { status: 'verified', checkedAt: new Date().toISOString(),
       productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` }
