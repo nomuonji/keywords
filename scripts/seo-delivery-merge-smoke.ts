@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -545,3 +545,47 @@ assert.equal(ownedDisjointSourceScope(jobTask,[{filename:'src/data/jobs/aerospac
 assert.equal(ownedDisjointSourceScope(jobTask,jobFiles,[{filename:'sns-bot/threads_state.json',status:'renamed',previous_filename:'src/data/jobs/aerospace.json'}]),false);
 assert.equal(verifiedOwnedContentMainDrift({...jobTask,history:[...jobTask.history,incident]},advancedMain,ownedCommit,{...ownedWorker,files:jobFiles},jobMain),false);
 console.log('Owned source profiles allow only reviewed disjoint BUNGU, Yohaku and Job World shapes');
+
+
+// Actual Kampo #18 retry: the old corrective chain's entire net diff is
+// one article, and six unrelated articles changed on main. Reuse only the
+// prior exact verifier retry decision, not any failed/refused transport.
+const kampoId='d0355492-ba55-4d8f-8773-b7d75cc08977';
+const kampoHead='4bec383e304de3023d34dcb3b11ae6a1c7ce1192';
+const kampoBase='908d1a2d8f74f24d3db254d8c77fd2cb9aae1745';
+const kampoFork='03b8d41bce0d18186b736fb32cc0b08cb1488e04';
+const kampoPath='docs/kampo-basics/what-is-kampo.md';
+const kampoBranch='seo/'+kampoId;
+const kampoTask={
+  ...ownedTask,id:kampoId,repo:'nomuonji/kampo-wiki',siteId:'wiki-kampo-wiki',taskType:'internal_links',
+  targetUrls:['https://kampo.antonbase.com/kampo-basics/what-is-kampo/'],
+  deliveryHandoff:{...ownedTask.deliveryHandoff,branch:kampoBranch,baseSha:kampoBase,headSha:kampoHead,prNumber:18,prUrl:'https://github.com/nomuonji/kampo-wiki/pull/18'},
+  gitOperationCheckpoint:{...ownedTask.gitOperationCheckpoint!,branch:kampoBranch,baseSha:kampoBase,headSha:kampoHead,paths:[kampoPath]},
+  history:[
+    {actor:'seo_delivery_controller',event:'delivery_push_reconciled',at:rollout,detail:'Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for '+kampoBranch+'@'+kampoHead+'.'},
+    {actor:'seo_delivery_controller',event:'delivery_pr_opened',at:rollout,detail:'PR #18 opened for '+kampoBranch+' -> main; central delivery will verify exact Git ref and mergeability without peripheral Actions.'},
+    {actor:'seo_delivery_controller',event:'delivery_failed',at:rollout,detail:'Central site CI: Required internal link missing at /kampo-basics/what-is-kampo/'},
+    {actor:'seo_delivery_controller',event:'central_ci_target_verifier_retry',at:rollout,detail:'Retrying PR #18 at exact '+kampoHead+' once after the recorded central validator or isolated build defect was corrected; no Worker ref/source write.'}
+  ]
+} as SeoTaskRecord;
+const kampoSource={status:'ahead',ahead_by:4,behind_by:0,merge_base_commit:{sha:kampoFork},files:[{filename:kampoPath,status:'modified'}]};
+const kampoMain={...kampoSource,files:['docs/glossary-faq/glossary.md','docs/herbs/bushi.md','docs/herbs/saishin.md','docs/herbs/taisou.md','docs/prescriptions/boibukuryoto.md','docs/prescriptions/keishito.md'].map(filename=>({filename,status:'modified'}))};
+assert.equal(verifiedTargetVerifierRetryReceipt(kampoTask),true);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,kampoMain),true);
+for(const candidate of [
+  {...kampoTask,history:kampoTask.history.slice(0,3)},
+  {...kampoTask,history:kampoTask.history.map((e,i)=>i===3?{...e,actor:'seo_worker'}:e)},
+  {...kampoTask,history:kampoTask.history.map((e,i)=>i===2?{...e,detail:'permission denied'}:e)},
+  {...kampoTask,history:[...kampoTask.history,incident]},
+  {...kampoTask,history:[...kampoTask.history,{actor:'seo_worker',event:'authorization_denied',at:rollout,detail:'denied'}]},
+  {...kampoTask,history:[...kampoTask.history,kampoTask.history[3]]},
+  {...kampoTask,executionClaim:task.executionClaim},
+  {...kampoTask,deliveryHandoff:{...kampoTask.deliveryHandoff,lastError:'still failed'}},
+  {...kampoTask,gitOperationCheckpoint:{...kampoTask.gitOperationCheckpoint!,phase:'handoff_intent' as const}}
+]) assert.equal(verifiedTargetVerifierCorrectiveDrift(candidate,kampoFork,kampoSource,kampoMain),false);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,{...kampoSource,files:[...kampoSource.files,{filename:'docs/unexpected.md',status:'modified'}]},kampoMain),false);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,files:kampoSource.files}),false);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,files:[{filename:'package.json',status:'modified'}]}),false);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,files:[{filename:'docs/other.md',status:'renamed'}]}),false);
+assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,merge_base_commit:{sha:base}}),false);
+console.log('Exact verifier retry preserves full corrective scope and disjoint combined-build gate');
