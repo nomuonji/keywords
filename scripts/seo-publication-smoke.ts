@@ -359,3 +359,40 @@ try {
   assert.equal(calls,before+1);
 } finally { globalThis.fetch=existingFetch; }
 console.log('Private-repository ancestry proof uses the existing scoped Contents credential and fails closed.');
+
+
+const mapTarget='https://docs.example.org/sitemap-index.xml';
+const mapChild='https://docs.example.org/sitemap-0.xml';
+const pageTarget='https://docs.example.org/article/';
+const mapNS='http://www.sitemaps.org/schemas/sitemap/0.9';
+const mapIndex='<sitemapindex xmlns="'+mapNS+'"><sitemap><loc>'+mapChild+'</loc></sitemap></sitemapindex>';
+const mapBody='<urlset xmlns="'+mapNS+'"><url><loc>'+pageTarget+'</loc></url></urlset>';
+const mixedTask={targetUrls:[mapTarget,pageTarget],acceptanceChecks:[]};
+let childMedia='application/xml';
+let childBody=mapBody;
+function xmlAt(url:string,body:string,media='application/xml') {
+  const response=new Response(body,{headers:{'content-type':media}});
+  Object.defineProperty(response,'url',{value:url});
+  return response;
+}
+try {
+  requests.length=0;
+  globalThis.fetch=async(input,init)=>{
+    const url=String(input);
+    requests.push(url);
+    assert.equal(init?.headers,undefined);
+    if(url===mapTarget)return xmlAt(url,mapIndex);
+    if(url===mapChild)return xmlAt(url,childBody,childMedia);
+    return htmlAt(url);
+  };
+  assert.match(await publicEvidence(mixedTask,site.productionUrl),/1 sitemap XML target/);
+  assert.deepEqual(requests,[mapTarget,mapChild,pageTarget]);
+  childMedia='text/html';
+  await assert.rejects(publicEvidence(mixedTask,site.productionUrl),/public_sitemap_http_or_content_type/);
+  childMedia='application/xml';
+  childBody=mapBody.replace(pageTarget,'https://docs.example.org/other/');
+  await assert.rejects(publicEvidence(mixedTask,site.productionUrl),/Sitemap companion indexability mismatch/);
+  childBody=mapBody.replace(pageTarget,'https://elsewhere.example/article/');
+  await assert.rejects(publicEvidence(mixedTask,site.productionUrl),/outside registered site/);
+} finally {globalThis.fetch=existingFetch;}
+console.log('Publication XML target and child verification regression passed');
