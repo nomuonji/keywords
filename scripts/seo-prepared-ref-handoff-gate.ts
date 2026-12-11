@@ -195,7 +195,7 @@ function exactCorrectivePull(task: SeoTaskRecord, pr: CorrectivePull, base: stri
     && pr.html_url===h.prUrl && pr.html_url==='https://github.com/'+task.repo+'/pull/'+pr.number
     && pr.head.ref===h.branch && pr.head.sha===head && pr.base.ref===base;
 }
-export function correctiveConflictReceipt(task: SeoTaskRecord, pr: CorrectivePull, defaultBranch:string, main:string): string|null {
+export function correctiveConflictReceipt(task: SeoTaskRecord, pr: CorrectivePull, defaultBranch:string, main:string, originalFiles: NonNullable<ContentDelta['files']>): string|null {
   const h=task.deliveryHandoff, c=task.gitOperationCheckpoint;
   if (task.status!=='in_progress' || task.executionClaim!==null || h.state!=='pr_open'
       || h.lastError || !h.validationSummary.startsWith('Action-Ref-Handoff: v1\n')
@@ -205,12 +205,16 @@ export function correctiveConflictReceipt(task: SeoTaskRecord, pr: CorrectivePul
       || (c && (c.phase!=='handed_off' || c.headSha!==h.headSha || c.baseSha!==h.baseSha || c.branch!==h.branch))
       || pr.mergeable!==false || pr.mergeable_state!=='dirty'
       || !exactCorrectivePull(task,pr,defaultBranch,h.headSha)) return null;
+  const paths=originalFiles.map(f=>f.filename);
+  if(!paths.length || paths.length>50 || new Set(paths).size!==paths.length
+      || originalFiles.some(f=>f.status!=='modified'||f.previous_filename)
+      || preparedRefHandoffScopeError(paths) || gitOperationPathsError(task,paths)) return null;
   const history=task.history??[];
   const reconciled=history.findIndex(e=>e.actor==='seo_delivery_controller' && e.event==='delivery_push_reconciled'
     && e.detail==='Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for '+h.branch+'@'+h.headSha+'.');
   if(reconciled<0 || !history.some((e,i)=>i>reconciled && e.actor==='seo_delivery_controller' && e.event==='delivery_pr_opened'
       && e.detail.startsWith('PR #'+pr.number+' opened for '+h.branch+' -> '))) return null;
-  return CORRECTIVE_MAIN_MERGE_MARKER+JSON.stringify({branch:h.branch,previousHead:h.headSha,mainAtConflict:main,prNumber:pr.number,prUrl:pr.html_url});
+  return CORRECTIVE_MAIN_MERGE_MARKER+JSON.stringify({branch:h.branch,previousHead:h.headSha,mainAtConflict:main,prNumber:pr.number,prUrl:pr.html_url,paths:[...paths].sort()});
 }
 export function isCorrectiveMainMerge(task: SeoTaskRecord): boolean {
   return task.deliveryHandoff.validationSummary.startsWith('Action-Ref-Handoff: v1\n'+CORRECTIVE_MAIN_MERGE_MARKER);
@@ -239,10 +243,13 @@ export function verifiedCorrectiveMainMerge(
   const failure=history.reduce((i,e,j)=>e.event==='delivery_failed'||e.event==='implementation_blocked'?j:i,-1);
   if(failure<0 || history[failure].actor!=='seo_delivery_controller'
       || !history[failure].detail.startsWith(CORRECTIVE_MAIN_MERGE_MARKER))return false;
-  let released:{branch?:string;previousHead?:string;mainAtConflict?:string;prNumber?:number;prUrl?:string};
+  let released:{branch?:string;previousHead?:string;mainAtConflict?:string;prNumber?:number;prUrl?:string;paths?:string[]};
   try{released=JSON.parse(history[failure].detail.slice(CORRECTIVE_MAIN_MERGE_MARKER.length));}catch{return false;}
   if(!released || released.branch!==h.branch || released.previousHead!==h.baseSha
       || !sha40(released.mainAtConflict) || released.prNumber!==h.prNumber || released.prUrl!==h.prUrl
+      || !Array.isArray(released.paths) || !released.paths.length || released.paths.length>50
+      || !released.paths.every(p=>typeof p==='string') || new Set(released.paths).size!==released.paths.length
+      || preparedRefHandoffScopeError(released.paths)
       || !history.slice(failure+1).some(e=>e.event==='delivery_push_pending'
         && (e.actor==='seo_worker'||e.actor==='chatgpt_seo_worker'))
       || history.slice(failure+1).some(e=>e.event==='delivery_controller_error')) return false;
@@ -250,6 +257,7 @@ export function verifiedCorrectiveMainMerge(
   return net.status==='ahead' && net.ahead_by>=1 && net.ahead_by<=10 && net.behind_by===0
     && net.merge_base_commit?.sha===main && files.length>0 && files.length<=50
     && files.every(f=>f.status==='modified' && !f.previous_filename)
+    && paths.every(p=>released.paths!.includes(p))
     && preparedRefHandoffScopeError(paths)===null
     && gitOperationPathsError({...task,gitOperationCheckpointRequired:true},paths)===null;
 }
