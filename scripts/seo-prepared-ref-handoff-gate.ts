@@ -115,6 +115,69 @@ export function verifiedDisjointCorrectiveDrift(
     && mainPaths.every(path => !sourceSet.has(path));
 }
 
+
+type ContentDelta = {
+  status: string; ahead_by: number; behind_by: number;
+  merge_base_commit?: {sha: string} | null;
+  files?: readonly {filename: string; status?: string; previous_filename?: string | null}[];
+};
+
+/**
+ * An initial prepared PR that the central controller already accepted from
+ * main must not become undeliverable just because another unrelated article
+ * landed. This is NOT a ref-write/recovery authority. Only the existing
+ * centrally owned open PR with the full handed_off receipt can qualify.
+ * Restrict to bounded modified content files, a proven original main ancestor,
+ * one exact task commit, no prior failed/refused operation, no overlap, and
+ * independently build the combined current-main tree before merge.
+ */
+export function verifiedOwnedContentMainDrift(
+  task: SeoTaskRecord, currentMainSha: string,
+  commit: {message?: string; parents?: readonly {sha: string}[]},
+  workerDelta: ContentDelta, mainDelta: ContentDelta
+): boolean {
+  const h = task.deliveryHandoff, c = task.gitOperationCheckpoint;
+  if (task.status !== 'in_progress' || task.executionClaim !== null
+      || h?.state !== 'pr_open' || h.lastError || !h.prNumber || !h.prUrl
+      || h.prUrl !== 'https://github.com/' + task.repo + '/pull/' + h.prNumber
+      || !h.validationSummary.startsWith('Action-Ref-Handoff: v1\n')
+      || task.repo === 'nomuonji/moteru-lab'
+      || !task.gitOperationCheckpointRequired || c?.transport !== 'prepared'
+      || gitOperationHandoffError(task) || preparedHandoffHasRecordedRefusal(task)
+      || !h.baseSha || !h.headSha || !/^[a-f0-9]{40}$/.test(currentMainSha)
+      || currentMainSha === h.baseSha
+      || !commit.message?.startsWith('[CF-Pages-Skip]')
+      || commit.parents?.length !== 1 || commit.parents[0].sha !== h.baseSha) return false;
+  const events = task.history ?? [];
+  if (events.some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event))) return false;
+  const reconciled = events.findIndex(e => e.actor === 'seo_delivery_controller'
+    && e.event === 'delivery_push_reconciled'
+    && e.detail === 'Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for ' + h.branch + '@' + h.headSha + '.');
+  const opened = events.findIndex((e,i) => i > reconciled && e.actor === 'seo_delivery_controller'
+    && e.event === 'delivery_pr_opened' && e.detail.startsWith('PR #' + h.prNumber + ' opened for ' + h.branch + ' -> '));
+  if (reconciled < 0 || opened <= reconciled) return false;
+  if (workerDelta.status !== 'ahead' || workerDelta.ahead_by !== 1 || workerDelta.behind_by !== 0
+      || workerDelta.merge_base_commit?.sha !== h.baseSha
+      || mainDelta.status !== 'ahead' || mainDelta.ahead_by < 1 || mainDelta.ahead_by > 10
+      || mainDelta.behind_by !== 0 || mainDelta.merge_base_commit?.sha !== h.baseSha) return false;
+  const workerFiles = workerDelta.files ?? [], mainFiles = mainDelta.files ?? [];
+  const workerPaths = workerFiles.map(f => f.filename), mainPaths = mainFiles.map(f => f.filename);
+  // Content-only initial scope. No code, dependencies, rename/delete, generated
+  // assets, unknown file type or incomplete comparison is admitted here.
+  const markdown = /^(?:src\/content\/|content\/posts\/|docs\/).+\.(?:md|mdx)$/;
+  const landing = /^content\/landing\/[^/]+\.json$/;
+  const modified = (f: {status?: string; previous_filename?: string | null}) =>
+    f.status === 'modified' && !f.previous_filename;
+  return workerPaths.length > 0 && workerPaths.length <= 10
+    && mainPaths.length > 0 && mainPaths.length <= 10
+    && preparedRefHandoffScopeError(workerPaths) === null
+    && preparedRefHandoffScopeError(mainPaths) === null
+    && gitOperationPathsError(task, workerPaths) === null
+    && workerFiles.every(f => modified(f) && markdown.test(f.filename))
+    && mainFiles.every(f => modified(f) && (markdown.test(f.filename) || landing.test(f.filename)))
+    && mainPaths.every(path => !workerPaths.includes(path));
+}
+
 /**
  * Historical refusals belong to structured Sites Operator Task history.
  * The two 2026-10-15 Book Discovery incidents were migrated on 2026-10-16
