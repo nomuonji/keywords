@@ -1,3 +1,4 @@
+import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 import { createHash } from 'node:crypto';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -123,6 +124,60 @@ type ContentDelta = {
   files?: readonly {filename: string; status?: string; previous_filename?: string | null}[];
 };
 
+
+
+/** A recorded retry of an actual central verifier defect is not a new Worker
+ * authorization. Reconstruct only the existing exact retry decision from its
+ * preceding failure and immutable central reconciliation, without changing
+ * or replaying the Task. This receipt may only release that same open PR. */
+export function verifiedTargetVerifierRetryReceipt(task: SeoTaskRecord): boolean {
+  const h = task.deliveryHandoff, c = task.gitOperationCheckpoint;
+  if (task.status !== 'in_progress' || task.executionClaim !== null
+      || h?.state !== 'pr_open' || h.lastError || !h.prNumber
+      || h.prUrl !== 'https://github.com/' + task.repo + '/pull/' + h.prNumber
+      || !h.validationSummary.startsWith('Action-Ref-Handoff: v1\n')
+      || !task.gitOperationCheckpointRequired || c?.transport !== 'prepared'
+      || gitOperationHandoffError(task) || preparedHandoffHasRecordedRefusal(task)
+      || task.repo === 'nomuonji/moteru-lab') return false;
+  const events = task.history ?? [];
+  if (events.some(e => /(?:refus|denied|reject|transport_error|review_required|implementation_blocked)/i.test(e.event))) return false;
+  const retries = events.map((e,i) => e.event === 'central_ci_target_verifier_retry' ? i : -1).filter(i => i >= 0);
+  if (retries.length !== 1) return false;
+  const retry = retries[0], entry = events[retry];
+  if (entry.actor !== 'seo_delivery_controller'
+      || entry.detail !== 'Retrying PR #' + h.prNumber + ' at exact ' + h.headSha
+        + ' once after the recorded central validator or isolated build defect was corrected; no Worker ref/source write.'
+      || events.slice(retry+1).some(e => /(?:failed|blocked|error|worker_claimed|worker_reclaimed|git_checkpoint|delivery_push_pending|delivery_branch_push_pending)/i.test(e.event))) return false;
+  const failure = events.reduce((i,e,j) => j < retry && e.event === 'delivery_failed' ? j : i, -1);
+  if (failure < 0 || events[failure].actor !== 'seo_delivery_controller'
+      || !centralTargetVerifierRetry({...task, deliveryHandoff:{...h,lastError:events[failure].detail},history:events.slice(0,retry)})) return false;
+  const reconciled = events.reduce((i,e,j) => j < failure && e.actor === 'seo_delivery_controller'
+    && e.event === 'delivery_push_reconciled'
+    && e.detail === 'Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for ' + h.branch + '@' + h.headSha + '.' ? j : i,-1);
+  return reconciled >= 0 && events.some((e,i) => i > reconciled && i < failure
+    && e.actor === 'seo_delivery_controller' && e.event === 'delivery_pr_opened'
+    && e.detail.startsWith('PR #' + h.prNumber + ' opened for ' + h.branch + ' -> '));
+}
+
+/** A previously authorized verifier retry must still prove the ENTIRE net
+ * scope from the common ancestor, not just its last corrective commit. */
+export function verifiedTargetVerifierCorrectiveDrift(
+  task: SeoTaskRecord, forkSha: string, sourceDelta: ContentDelta, mainDelta: ContentDelta
+): boolean {
+  if (!verifiedTargetVerifierRetryReceipt(task) || !/^[a-f0-9]{40}$/.test(forkSha)) return false;
+  const bounded = (d: ContentDelta) => d.status === 'ahead'
+    && d.ahead_by >= 1 && d.ahead_by <= 10 && d.behind_by === 0
+    && d.merge_base_commit?.sha === forkSha
+    && (d.files?.length ?? 0) > 0 && (d.files?.length ?? 0) <= 10;
+  if (!bounded(sourceDelta) || !bounded(mainDelta)) return false;
+  const source = sourceDelta.files!, main = mainDelta.files!;
+  const paths = source.map(f=>f.filename), mainPaths=main.map(f=>f.filename);
+  const article = (f: NonNullable<ContentDelta['files']>[number]) =>
+    f.status === 'modified' && !f.previous_filename && /^docs\/.+\.mdx?$/.test(f.filename);
+  return source.every(article) && main.every(article)
+    && preparedRefHandoffScopeError(paths) === null && preparedRefHandoffScopeError(mainPaths) === null
+    && gitOperationPathsError(task,paths) === null && mainPaths.every(p=>!paths.includes(p));
+}
 
 /**
  * Recognize bounded source-only scope profiles for centrally owned PRs.
