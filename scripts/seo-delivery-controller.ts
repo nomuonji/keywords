@@ -11,7 +11,7 @@ import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-m
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -928,17 +928,20 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
         || currentTask.gitOperationCheckpoint?.phase !== 'handed_off'
         || currentTask.gitOperationCheckpoint.headSha !== handoff.headSha
         || currentTask.gitOperationCheckpoint.baseSha !== handoff.baseSha
-        || latestPr.state !== 'open' || latestPr.merged || latestPr.mergeable !== true
-        || latestPr.head.sha !== handoff.headSha || latestPr.head.ref !== handoff.branch
-        || latestPr.base.ref !== base || latestPr.html_url !== handoff.prUrl
-        || latestPr.base.sha !== currentMainSha
-        || await branchSha(task.repo, base) !== currentMainSha) {
+        || !ownedContentReleaseIdentity(currentTask, latestPr, base, currentMainSha, await branchSha(task.repo, base))) {
       console.log('Waiting: ' + task.id + ' owned content PR or release evidence changed after combined build.');
       return;
     }
   }
   // A review can be withdrawn or superseded while the build runs.
   {const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
+  // The review request itself can take time. Re-read the actual branch
+  // immediately before the merge request as well. The merge API pins HEAD
+  // but does not offer a compare-and-swap for the default branch.
+  if (ownedContentDrift && await branchSha(task.repo, base) !== currentMainSha) {
+    console.log(`Waiting: ${task.id} default branch changed during final editorial check.`);
+    return;
+  }
   let mergeResult: { sha?: string; merged: boolean; message?: string };
   try {
     mergeResult = await mergePull(task, pr.number, handoff.headSha, mergeMethod(info));

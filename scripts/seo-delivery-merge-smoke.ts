@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -458,3 +458,24 @@ assert.equal(ownedGate(ownedTask,{...ownedWorker,files:[{filename:'src/content/u
 assert.equal(ownedGate(ownedTask,ownedWorker,ownedMain,{...ownedCommit,parents:[{sha:advancedMain}]}),false);
 assert.match(controller,/verifySeoSiteBuild\(task, handoff.headSha, combinedMainSha\)/);
 console.log('Centrally owned initial content PR disjoint drift regression passed');
+
+
+// Actual #342 run: PR base.sha stayed at the original base although the
+// independently fetched current main was the exact combined-build SHA.
+const releasePr = {
+  number:35, html_url:ownedTask.deliveryHandoff.prUrl!, state:'open',
+  merged:false, mergeable:true,
+  head:{sha:ownedTask.deliveryHandoff.headSha!,ref:ownedTask.deliveryHandoff.branch!},
+  base:{ref:'main',sha:base}
+};
+assert.equal(ownedContentReleaseIdentity(ownedTask,releasePr,'main',advancedMain,advancedMain),true);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,base:{ref:'main',sha:advancedMain}},'main',advancedMain,advancedMain),true);
+assert.equal(ownedContentReleaseIdentity(ownedTask,releasePr,'main',advancedMain,base),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,base:{ref:'other',sha:advancedMain}},'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,head:{...releasePr.head,sha:base}},'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,mergeable:null} as unknown as typeof releasePr,'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,mergeable:false},'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,number:36},'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,state:'closed'},'main',advancedMain,advancedMain),false);
+assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,merged:true},'main',advancedMain,advancedMain),false);
+console.log('Owned PR release accepts historical PR base SHA only with exact live build base and unchanged PR identity');

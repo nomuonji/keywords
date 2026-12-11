@@ -178,6 +178,25 @@ export function verifiedOwnedContentMainDrift(
     && mainPaths.every(path => !workerPaths.includes(path));
 }
 
+
+/** The live branch ref, not the PR's historical base SHA field, identifies
+ * the main tree used by the combined build. A stale PR base SHA was observed
+ * on two otherwise clean PRs after an exact combined build (2026-12-12).
+ * Keep the PR number, URL, named base, head and actual live base pinned. */
+export function ownedContentReleaseIdentity(
+  task: Pick<SeoTaskRecord,'deliveryHandoff'>,
+  pr: {number:number; html_url:string; state:string; merged?:boolean; merged_at?:string|null;
+    mergeable?:boolean|null; head:{sha:string;ref:string};base:{ref:string;sha?:string}},
+  defaultBranch: string, builtMainSha: string, liveMainSha: string
+): boolean {
+  const h = task.deliveryHandoff;
+  return !!h.prNumber && pr.number === h.prNumber && pr.html_url === h.prUrl
+    && pr.state === 'open' && !pr.merged && !pr.merged_at && pr.mergeable === true
+    && pr.head.sha === h.headSha && pr.head.ref === h.branch
+    && pr.base.ref === defaultBranch
+    && /^[a-f0-9]{40}$/.test(builtMainSha) && liveMainSha === builtMainSha;
+}
+
 /**
  * Historical refusals belong to structured Sites Operator Task history.
  * The two 2026-10-15 Book Discovery incidents were migrated on 2026-10-16
