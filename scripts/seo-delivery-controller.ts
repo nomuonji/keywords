@@ -11,7 +11,7 @@ import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-m
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -746,6 +746,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   const currentMainSha = await branchSha(task.repo, base);
   let combinedMainSha: string | undefined;
   let ownedContentDrift = false;
+  let targetVerifierDrift = false;
   if (handoff.baseSha !== currentMainSha) {
     // Standard fallback accepts only unrelated SNS bot-state main drift.
     // Corrective prepared commits are different: they must fast-forward an
@@ -806,15 +807,20 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
                 gh<{
                   status: string; ahead_by: number; behind_by: number;
                   merge_base_commit: { sha: string };
-                  files: { filename: string }[];
+                  files: { filename: string; status?: string; previous_filename?: string | null }[];
                 }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
                 gh<{
                   status: string; ahead_by: number; behind_by: number;
                   merge_base_commit: { sha: string };
-                  files: { filename: string }[];
+                  files: { filename: string; status?: string; previous_filename?: string | null }[];
                 }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
               ]);
-              if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
+              if (verifiedTargetVerifierCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
+                correctiveCompatible = true;
+                ownedContentDrift = true;
+                targetVerifierDrift = true;
+                combinedMainSha = currentMainSha;
+              } else if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
                 correctiveCompatible = true;
                 combinedMainSha = currentMainSha;
               }
@@ -827,7 +833,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       console.log(`Waiting: ${task.id} current-main ancestry or bounded corrective provenance cannot be proved.`);
       return;
     }
-    console.log(`Verified ${ownedContentDrift ? 'centrally owned disjoint content drift' : combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
+    console.log(`Verified ${targetVerifierDrift ? 'exact central verifier retry with disjoint corrective drift' : ownedContentDrift ? 'centrally owned disjoint content drift' : combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
   }
 
   // Fail closed on unreviewed content. Read the actual PR files, not its task label.
@@ -924,7 +930,8 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
         || currentTask.deliveryHandoff.baseSha !== handoff.baseSha
         || currentTask.deliveryHandoff.prUrl !== handoff.prUrl
         || currentTask.deliveryHandoff.validationSummary !== handoff.validationSummary
-        || (currentTask.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event))
+        || (targetVerifierDrift ? !verifiedTargetVerifierRetryReceipt(currentTask)
+          : (currentTask.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event)))
         || currentTask.gitOperationCheckpoint?.phase !== 'handed_off'
         || currentTask.gitOperationCheckpoint.headSha !== handoff.headSha
         || currentTask.gitOperationCheckpoint.baseSha !== handoff.baseSha
