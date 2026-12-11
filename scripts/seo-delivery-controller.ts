@@ -10,7 +10,7 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -252,7 +252,8 @@ function retryableSiteBuildEnvironmentFailure(task: SeoTaskRecord): boolean {
     && task.executionClaim === null
     && h?.state === 'ci_failed'
     && Boolean(h.prNumber && h.prUrl && h.headSha && h.branch)
-    && Boolean(ogError || chmodError || locklessBuildError)
+    && Boolean(ogError || chmodError || locklessBuildError || (centralTargetVerifierRetry(task)
+      && (!task.gitOperationCheckpoint || task.gitOperationCheckpoint.phase === 'handed_off')))
     && !preparedHandoffHasRecordedRefusal(task);
 }
 
@@ -278,11 +279,12 @@ async function resumeSiteBuildEnvironmentFailure(task: SeoTaskRecord): Promise<S
     deliveryHandoff: nextHandoff(h, { state: 'pr_open', lastError: '' }),
     appendHistory: {
       actor: 'seo_delivery_controller',
-      event: h.lastError === 'Central site CI: Central CI requires a committed package-lock.json'
+      event: centralTargetVerifierRetry(current) ? 'central_ci_target_verifier_retry'
+        : h.lastError === 'Central site CI: Central CI requires a committed package-lock.json'
         ? 'central_ci_lockless_npm_retry'
         : h.lastError.includes('chmod: changing permissions of')
           ? 'central_ci_checkout_permission_retry' : 'central_ci_og_permission_retry',
-      detail: `Retrying PR #${pr.number} at exact ${h.headSha} once after central isolated build handling was corrected; no Worker ref/source write.`
+      detail: `Retrying PR #${pr.number} at exact ${h.headSha} once after the recorded central validator or isolated build defect was corrected; no Worker ref/source write.`
     }
   });
 }

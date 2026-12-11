@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { approvedStaticNodeProfile } from './seo-static-node-profile.js';
+import { isSitemapTarget, sitemapFileSegments, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
 
 const SAFE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -204,17 +205,34 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     }
     if (!(await exists(output))) throw Error('Build succeeded without the expected generated HTML directory');
 
+    const sitemapPages = new Set<string>();
+    const companions: {raw:string; noindex:boolean}[] = [];
+    let sitemapCount = 0;
     for (const raw of task.targetUrls) {
       const url = new URL(raw);
       if (url.protocol !== 'https:') throw Error('Target URL must use HTTPS');
+      if (isSitemapTarget(raw)) {
+        const pages = await verifySitemapTarget(raw, async child => {
+          const file = join(output, ...sitemapFileSegments(child));
+          if (!resolve(file).startsWith(resolve(output) + '/') || !(await stat(file)).isFile()) {
+            throw Error('Missing generated sitemap XML at ' + child.pathname);
+          }
+          return readFile(file, 'utf8');
+        }, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+        pages.forEach(page => sitemapPages.add(page));
+        sitemapCount++;
+        continue;
+      }
       const candidates = htmlPath(output, url.pathname);
       const file = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
       if (file < 0) throw Error(`No generated HTML for target ${url.pathname}`);
       const html = await readFile(candidates[file], 'utf8');
       // Optional text/link assertions supplement real build, route and canonical checks.
       verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+      companions.push({raw, noindex: robotsNoindex(html)});
     }
-    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'Yohaku static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target/canonical checks.`;
+    if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
+    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'Yohaku static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target checks (HTML/canonical and ${sitemapCount} sitemap XML).`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }

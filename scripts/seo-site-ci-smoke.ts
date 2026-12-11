@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isSitemapTarget, parseDeliverySitemap, verifySitemapTarget, verifySitemapCompanions, robotsNoindex, sitemapFileSegments } from './seo-sitemap-evidence.js';
 import { verifyGeneratedPage } from './seo-site-ci.js';
 import { approvedStaticNodeProfile, YOHaku_BUILD } from './seo-static-node-profile.js';
 
@@ -66,3 +67,48 @@ for (const pkg of [
 assert.doesNotThrow(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/c/work/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []));
 assert.throws(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []), /Canonical mismatch/);
 console.log('Yohaku static Node allowlist and canonical rejection smoke passed');
+
+
+const smOrigin = 'https://example.com';
+const smRoot = smOrigin + '/sitemap-index.xml';
+const smChild = smOrigin + '/sitemap-0.xml';
+const namespace = 'http://www.sitemaps.org/schemas/sitemap/0.9';
+const urlset = (urls: string[]) => '<urlset xmlns="' + namespace + '">' + urls.map(u => '<url><loc>' + u + '</loc></url>').join('') + '</urlset>';
+const index = '<sitemapindex xmlns="' + namespace + '"><sitemap><loc>' + smChild + '</loc></sitemap></sitemapindex>';
+const body = urlset([smOrigin + '/guides/a/', smOrigin + '/guides/b/?a=1&amp;b=2']);
+assert.equal(isSitemapTarget(smRoot), true);
+assert.equal(isSitemapTarget(smOrigin + '/guides/a/'), false);
+assert.deepEqual(sitemapFileSegments(new URL(smChild)), ['sitemap-0.xml']);
+assert.throws(() => sitemapFileSegments(new URL(smOrigin + '/%2f/sitemap.xml')), /Unsafe/);
+assert.deepEqual(parseDeliverySitemap(body, smOrigin).entries, [smOrigin + '/guides/a/', smOrigin + '/guides/b/?a=1&b=2']);
+for (const invalid of [
+  '<html><body>wrong</body></html>',
+  '<urlset/>',
+  '<!DOCTYPE urlset [<!ENTITY x SYSTEM "file:///etc/passwd">]>' + body,
+  body.replace('</urlset>', ''),
+  urlset([]),
+  urlset([smOrigin + '/a', smOrigin + '/a']),
+  urlset(['https://elsewhere.example/a']),
+  urlset([smOrigin + '/a#frag']),
+  body.replace('<loc>', '<loc><b/>'),
+]) assert.throws(() => parseDeliverySitemap(invalid, smOrigin));
+const loaded: string[] = [];
+const pages = await verifySitemapTarget(smRoot, async child => {
+  loaded.push(child.href);
+  return child.href === smRoot ? index : body;
+}, [{url:smRoot, containsText:'sitemapindex', internalLinks:[smOrigin + '/guides/a/']}]);
+assert.deepEqual(loaded, [smRoot,smChild]);
+assert.ok(pages.has(smOrigin + '/guides/a'));
+await assert.rejects(verifySitemapTarget(smRoot, async child => child.href === smRoot ? index : '<html/>', []));
+await assert.rejects(verifySitemapTarget(smRoot, async () => index, []), /Nested/);
+assert.doesNotThrow(() => verifySitemapCompanions(pages, [
+  {raw:smOrigin + '/guides/a/', noindex:false},
+  {raw:smOrigin + '/search/', noindex:true}
+]));
+assert.throws(() => verifySitemapCompanions(pages, [{raw:smOrigin + '/guides/a/', noindex:true}]), /indexability mismatch/);
+assert.throws(() => verifySitemapCompanions(pages, [{raw:smOrigin + '/missing/', noindex:false}]), /indexability mismatch/);
+assert.equal(robotsNoindex('<meta content="noindex, follow" name="robots">'),true);
+assert.equal(robotsNoindex('<meta name="description" content="noindex">'),false);
+assert.throws(() => verifySitemapCompanions(new Set(), [], {id:'72fb7b13-26a8-4f07-901e-eea740ae2004',repo:'nomuonji/bloom-life',siteId:'bloom-life'}), /requires noindex/);
+assert.throws(() => verifySitemapCompanions(new Set(), [], {id:'011bea99-1feb-45b1-ba25-08a3ff34acc2',repo:'nomuonji/kaisha-compass',siteId:'kaisha-compass'}), /route family missing/);
+console.log('Sitemap target XML/index/companion regression passed');
