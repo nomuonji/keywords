@@ -123,12 +123,53 @@ type ContentDelta = {
   files?: readonly {filename: string; status?: string; previous_filename?: string | null}[];
 };
 
+
+/**
+ * Recognize bounded source-only scope profiles for centrally owned PRs.
+ * This is called only inside the full ownership/ancestor/receipt gate.
+ * Do not admit generic code changes, config, dependency, workflow, generated
+ * output or new data files. Technical scopes reflect existing reviewed build
+ * contracts: BUNGU's build runs check-affiliate-cards, Yohaku has its fixed
+ * dependency-free profile, and Job World has its existing SEO/Next build.
+ */
+export function ownedDisjointSourceScope(
+  task: Pick<SeoTaskRecord,'repo'|'siteId'|'taskType'>,
+  workerFiles: NonNullable<ContentDelta['files']>,
+  mainFiles: NonNullable<ContentDelta['files']>
+): boolean {
+  const markdown = /^(?:src\/content\/|content\/posts\/|docs\/).+\.(?:md|mdx)$/;
+  const landing = /^content\/landing\/[^/]+\.json$/;
+  const modified = (f: {status?: string; previous_filename?: string | null}) =>
+    f.status === 'modified' && !f.previous_filename;
+  const contentMain = mainFiles.every(f => modified(f) && (markdown.test(f.filename) || landing.test(f.filename)));
+  if (contentMain && workerFiles.every(f => modified(f) && markdown.test(f.filename))) return true;
+  if (task.repo === 'nomuonji/bungu-blog' && task.siteId === 'wiki-bungu' && task.taskType === 'technical') {
+    const expected = new Map([
+      ['scripts/check-affiliate-cards.mjs','modified'],
+      ['src/components/AffiliateBox.astro','modified'],
+      ['src/lib/purchase-link-label.mjs','added']
+    ]);
+    return contentMain && workerFiles.length === expected.size
+      && workerFiles.every(f => !f.previous_filename && expected.get(f.filename) === f.status);
+  }
+  if (task.repo === 'nomuonji/yohaku-blog' && task.siteId === 'yohaku' && task.taskType === 'technical') {
+    return contentMain && workerFiles.length === 1 && workerFiles[0].filename === 'build.mjs' && modified(workerFiles[0]);
+  }
+  if (task.repo === 'nomuonji/job-world' && task.siteId === 'wiki-job-world' && task.taskType === 'revise') {
+    const jobs = /^src\/data\/jobs\/[a-z0-9-]+\.json$/;
+    const botState = /^sns-bot\/[A-Za-z0-9_-]+_state\.json$/;
+    return workerFiles.length === 1 && modified(workerFiles[0]) && jobs.test(workerFiles[0].filename)
+      && mainFiles.every(f => modified(f) && (jobs.test(f.filename) || botState.test(f.filename)));
+  }
+  return false;
+}
+
 /**
  * An initial prepared PR that the central controller already accepted from
  * main must not become undeliverable just because another unrelated article
  * landed. This is NOT a ref-write/recovery authority. Only the existing
  * centrally owned open PR with the full handed_off receipt can qualify.
- * Restrict to bounded modified content files, a proven original main ancestor,
+ * Restrict to bounded approved source profiles, a proven original main ancestor,
  * one exact task commit, no prior failed/refused operation, no overlap, and
  * independently build the combined current-main tree before merge.
  */
@@ -163,19 +204,15 @@ export function verifiedOwnedContentMainDrift(
       || mainDelta.behind_by !== 0 || mainDelta.merge_base_commit?.sha !== h.baseSha) return false;
   const workerFiles = workerDelta.files ?? [], mainFiles = mainDelta.files ?? [];
   const workerPaths = workerFiles.map(f => f.filename), mainPaths = mainFiles.map(f => f.filename);
-  // Content-only initial scope. No code, dependencies, rename/delete, generated
-  // assets, unknown file type or incomplete comparison is admitted here.
-  const markdown = /^(?:src\/content\/|content\/posts\/|docs\/).+\.(?:md|mdx)$/;
-  const landing = /^content\/landing\/[^/]+\.json$/;
-  const modified = (f: {status?: string; previous_filename?: string | null}) =>
-    f.status === 'modified' && !f.previous_filename;
+  // No dependency/config/workflow changes, rename/delete, unknown scope or
+  // incomplete comparison. Approved technical profiles still require the
+  // same full ownership, ancestor and exact combined-build evidence.
   return workerPaths.length > 0 && workerPaths.length <= 10
     && mainPaths.length > 0 && mainPaths.length <= 10
     && preparedRefHandoffScopeError(workerPaths) === null
     && preparedRefHandoffScopeError(mainPaths) === null
     && gitOperationPathsError(task, workerPaths) === null
-    && workerFiles.every(f => modified(f) && markdown.test(f.filename))
-    && mainFiles.every(f => modified(f) && (markdown.test(f.filename) || landing.test(f.filename)))
+    && ownedDisjointSourceScope(task, workerFiles, mainFiles)
     && mainPaths.every(path => !workerPaths.includes(path));
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -504,3 +504,44 @@ assert.equal(deliveryBuildReceipt({targetUrls:[acceptanceUrl]},base,advancedMain
 assert.notEqual(deliveryBuildReceipt(acceptanceA,base,advancedMain),legacyReceipt);
 assert.match(deliveryBuildReceipt(acceptanceA,base,advancedMain),/;acceptanceSha256=[a-f0-9]{64}$/);
 console.log('Acceptance contract is invariant to Firestore map key order; changed assertions cannot reuse CI receipts');
+
+
+// Observed clean, centrally owned PRs that drifted over unrelated source
+// changes. Keep the full immutable checkpoint and approval gate in the test.
+const ownedProfileTask=(repo:string,siteId:string,taskType:SeoTaskRecord['taskType'],paths:string[])=>{
+  const handoff={...ownedTask.deliveryHandoff,prUrl:'https://github.com/'+repo+'/pull/35'};
+  return {...ownedTask,repo,siteId,taskType,deliveryHandoff:handoff,
+    gitOperationCheckpoint:{...ownedTask.gitOperationCheckpoint!,paths}} as SeoTaskRecord;
+};
+const bunguFiles=[
+  {filename:'scripts/check-affiliate-cards.mjs',status:'modified'},
+  {filename:'src/components/AffiliateBox.astro',status:'modified'},
+  {filename:'src/lib/purchase-link-label.mjs',status:'added'}
+];
+const bunguTask=ownedProfileTask('nomuonji/bungu-blog','wiki-bungu','technical',bunguFiles.map(f=>f.filename));
+const bunguDelta={...ownedWorker,files:bunguFiles};
+const bunguMain={...ownedMain,ahead_by:6,files:[{filename:'src/content/blog/other.mdx',status:'modified'}]};
+assert.equal(verifiedOwnedContentMainDrift(bunguTask,advancedMain,ownedCommit,bunguDelta,bunguMain),true);
+assert.equal(verifiedOwnedContentMainDrift({...bunguTask,repo:'nomuonji/other'},advancedMain,ownedCommit,bunguDelta,bunguMain),false);
+assert.equal(ownedDisjointSourceScope(bunguTask,bunguFiles.slice(1),bunguMain.files),false);
+assert.equal(ownedDisjointSourceScope(bunguTask,[...bunguFiles,{filename:'scripts/other.mjs',status:'added'}],bunguMain.files),false);
+assert.equal(ownedDisjointSourceScope(bunguTask,bunguFiles.map(f=>({...f,status:'modified'})),bunguMain.files),false);
+assert.equal(ownedDisjointSourceScope(bunguTask,bunguFiles,[{filename:'package.json',status:'modified'}]),false);
+
+const yohakuFiles=[{filename:'build.mjs',status:'modified'}];
+const yohakuTask=ownedProfileTask('nomuonji/yohaku-blog','yohaku','technical',['build.mjs']);
+const yohakuMain={...ownedMain,ahead_by:4,files:[{filename:'content/landing/20s-self-investment.json',status:'modified'},{filename:'content/posts/other.md',status:'modified'}]};
+assert.equal(verifiedOwnedContentMainDrift(yohakuTask,advancedMain,ownedCommit,{...ownedWorker,files:yohakuFiles},yohakuMain),true);
+assert.equal(verifiedOwnedContentMainDrift(yohakuTask,advancedMain,ownedCommit,{...ownedWorker,files:yohakuFiles},{...yohakuMain,files:yohakuFiles}),false);
+assert.equal(ownedDisjointSourceScope(yohakuTask,[{filename:'scripts/other.mjs',status:'modified'}],yohakuMain.files),false);
+
+const jobFiles=[{filename:'src/data/jobs/aerospace.json',status:'modified'}];
+const jobTask=ownedProfileTask('nomuonji/job-world','wiki-job-world','revise',jobFiles.map(f=>f.filename));
+const jobMain={...ownedMain,ahead_by:3,files:[{filename:'src/data/jobs/it.json',status:'modified'},{filename:'sns-bot/threads_state.json',status:'modified'}]};
+assert.equal(verifiedOwnedContentMainDrift(jobTask,advancedMain,ownedCommit,{...ownedWorker,files:jobFiles},jobMain),true);
+assert.equal(verifiedOwnedContentMainDrift(jobTask,advancedMain,ownedCommit,{...ownedWorker,files:jobFiles},{...jobMain,files:jobFiles}),false);
+assert.equal(ownedDisjointSourceScope(jobTask,jobFiles,[{filename:'src/data/generated/neighbors.json',status:'modified'}]),false);
+assert.equal(ownedDisjointSourceScope(jobTask,[{filename:'src/data/jobs/aerospace.json',status:'added'}],jobMain.files),false);
+assert.equal(ownedDisjointSourceScope(jobTask,jobFiles,[{filename:'sns-bot/threads_state.json',status:'renamed',previous_filename:'src/data/jobs/aerospace.json'}]),false);
+assert.equal(verifiedOwnedContentMainDrift({...jobTask,history:[...jobTask.history,incident]},advancedMain,ownedCommit,{...ownedWorker,files:jobFiles},jobMain),false);
+console.log('Owned source profiles allow only reviewed disjoint BUNGU, Yohaku and Job World shapes');
