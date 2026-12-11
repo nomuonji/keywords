@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
+import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -1115,7 +1116,7 @@ export async function seoTaskCreate(input: unknown) {
   // silently route the rejected action back to another scheduled Worker.
   const safetyRefusedDuplicate = existing.find(task =>
     task.dedupeKey === args.dedupeKey &&
-    task.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')
+    hasRecordedSeoTaskRefusal(task)
   );
   if (safetyRefusedDuplicate) {
     throw new Error(`Safety-rejected SEO task ${safetyRefusedDuplicate.id} cannot be recreated under the same dedupeKey; independent review is required`);
@@ -1207,7 +1208,7 @@ export async function seoTaskClaim(input: unknown) {
   if (!previous) throw new Error('SEO task not found');
   const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and retry the claim');
-  if (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')) {
+  if (hasRecordedSeoTaskRefusal(current)) {
     throw new Error('Safety-rejected SEO task cannot be reclaimed or continued by a scheduled Worker');
   }
   if (!['ready', 'issued', 'in_progress'].includes(current.status)) {
@@ -1333,7 +1334,7 @@ export async function seoTaskUpdate(input: unknown) {
     allocationPolicyRevision = macroPolicy.revision;
   }
   const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, ...patch } = args;
-  if (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled') &&
+  if (hasRecordedSeoTaskRefusal(current) &&
       patch.status && !['cancelled', 'superseded'].includes(patch.status)) {
     throw new Error('Safety-rejected SEO task cannot be restarted by changing its status; independent review is required');
   }
@@ -1376,6 +1377,7 @@ export async function seoTaskUpdate(input: unknown) {
     && deliveryPatch.validationSummary.startsWith(directMarker)
     && appendHistory?.event === 'direct_repository_batch_merged'
     && current.repo !== 'nomuonji/moteru-lab'
+    && !hasRecordedSeoTaskRefusal(current)
     && !current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event));
   if (directIntent && (patch.status === 'completed' || deliveryPatch) && !directMerged) {
     throw new Error('Direct repository batch requires matching same-run merged receipt; no central dispatch or bare completion');
@@ -1399,6 +1401,7 @@ export async function seoTaskUpdate(input: unknown) {
     if (checkpointPatch.phase === 'started') {
       if (checkpointPatch.detail.startsWith(directMarker) &&
           (current.deliveryHandoff.state !== 'none' || previousCheckpoint || current.repo === 'nomuonji/moteru-lab' ||
+          hasRecordedSeoTaskRefusal(current) ||
           current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event)))) {
         throw new Error('Direct repository batch requires fresh unrefused unowned scope');
       }
@@ -1441,7 +1444,7 @@ export async function seoTaskUpdate(input: unknown) {
     throw new Error('New claims require durable started, handoff_intent and handed_off receipts');
   }
   if (deliveryPatch?.state === 'push_pending'
-      && (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')
+      && (hasRecordedSeoTaskRefusal(current)
           || previousCheckpoint?.phase === 'refused' || previousCheckpoint?.phase === 'review_required')) {
     throw new Error('Unresolved safety or authorization review prohibits handoff');
   }

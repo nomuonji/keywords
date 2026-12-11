@@ -189,6 +189,23 @@ try {
   assert.equal(safetyCancelled.status, 'cancelled');
   assert.equal(safetyCancelled.executionClaim, null);
   await assert.rejects(seoTaskCreate(rejectedFixture), /Safety-rejected SEO task/);
+  // Historical Worker refusal used a different stable event than the older
+  // safety-cancelled event. Preserve the same quarantine on all entry points.
+  const workerRefusedFixture = {...rejectedFixture, dedupeKey:'site-a:revise:worker-operation-refused'};
+  const workerRefusedReady = await seoTaskCreate(workerRefusedFixture);
+  const workerRefusedCancelled = await seoTaskUpdate({
+    id:workerRefusedReady.id,expectedRevision:workerRefusedReady.revision,status:'cancelled',
+    appendHistory:{actor:'site-operations-smoke',event:'worker_operation_refused',detail:'Synthetic explicit checkpoint write refusal; no retry.'}
+  });
+  await assert.rejects(seoTaskCreate(workerRefusedFixture), /Safety-rejected SEO task/);
+  await assert.rejects(seoTaskUpdate({id:workerRefusedCancelled.id,expectedRevision:workerRefusedCancelled.revision,status:'ready'}),/Safety-rejected SEO task cannot be restarted/);
+  await assert.rejects(seoTaskClaim({id:workerRefusedCancelled.id,expectedRevision:workerRefusedCancelled.revision,runId:'smoke-worker-refusal-run-001'}),/Safety-rejected SEO task cannot be reclaimed/);
+  const {hasRecordedSeoTaskRefusal}=await import('../packages/commands/src/seo-task-refusal.js');
+  const {preparedHandoffHasRecordedRefusal}=await import('./seo-prepared-ref-handoff-gate.js');
+  assert.equal(preparedHandoffHasRecordedRefusal(workerRefusedCancelled),true);
+  assert.equal(hasRecordedSeoTaskRefusal({history:[{event:'confirmed_refused_execution_cancelled'}]}),true);
+  assert.equal(hasRecordedSeoTaskRefusal({gitOperationCheckpoint:{phase:'refused'}}),true);
+  assert.equal(hasRecordedSeoTaskRefusal({history:[{event:'worker_reclaimed_checkpoint_review_required'},{event:'merge_transport_error'}],gitOperationCheckpoint:{phase:'handoff_intent'}}),false);
   await assert.rejects(seoTaskUpdate({
     id: safetyCancelled.id, expectedRevision: safetyCancelled.revision, status: 'ready'
   }), /Safety-rejected SEO task cannot be restarted/);
