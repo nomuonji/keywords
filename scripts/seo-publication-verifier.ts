@@ -12,8 +12,8 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject
+  boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  legacyPagesHtmlTarget, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -145,10 +145,11 @@ function listPagesProjects(): Promise<PagesProject[]> {
 
 // Use only the currently canonical deployment of a uniquely bound GitHub
 // Pages project. A historical successful deploy cannot prove the live origin.
-async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<{ sha: string; at: string } | null> {
+async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<ProductionProof | null> {
   if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
   const hostname = new URL(productionUrl).hostname;
-  const candidate = boundGitHubPagesProject(await listPagesProjects(), task.repo, hostname);
+  const projects = await listPagesProjects();
+  const candidate = boundGitHubPagesProject(projects, task.repo, hostname);
   if (!candidate) return null;
   const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
   if (current.name !== candidate.name || !boundGitHubPagesProject([current], task.repo, hostname)) return null;
@@ -156,15 +157,18 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   if (!sha) return null;
   const proof = exactGitHubPagesProduction(current, sha);
   if (!proof) return null;
-  if (sha === task.resultCommitSha) return proof;
-  const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
-  return relation.status === 'ahead' ? proof : null;
+  if (sha !== task.resultCommitSha) {
+    const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
+    if (relation.status !== 'ahead') return null;
+  }
+  const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
+  return legacyPagesOrigin ? {...proof, legacyPagesOrigin} : proof;
 }
 
 export async function productionDeployment(
   task: Pick<SeoTaskRecord, 'id' | 'repo' | 'resultCommitSha'>,
   site: { deploymentProvider: string; productionUrl: string }
-): Promise<{ sha: string; at: string } | null> {
+): Promise<ProductionProof | null> {
   try {
     if (site.deploymentProvider === 'cloudflare_pages') {
       // An explicitly registered Pages origin cannot be verified by an
@@ -260,17 +264,21 @@ export async function hasCompleteVerifiedReceipt(
   }
 }
 
-export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string): Promise<string> {
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
   const sitemapPages = new Set<string>();
   const companions: {raw:string; noindex:boolean}[] = [];
   let sitemapCount = 0;
+  const mapped: string[] = [];
   for (const raw of task.targetUrls) {
-    const url = new URL(raw);
+    let url = new URL(raw);
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password || url.href.includes('#')) {
-      throw Error('target_outside_registered_site');
+      const replacement = !isSitemapTarget(raw) && legacyPagesHtmlTarget(raw, productionUrl, legacyPagesOrigin, checks.length > 0);
+      if (!replacement || replacement.origin !== origin || replacement.pathname !== url.pathname) throw Error('target_outside_registered_site');
+      mapped.push(raw + ' -> ' + replacement.href);
+      url = replacement;
     }
     const accepted = checks.filter(check => check.url === raw);
     if (isSitemapTarget(raw)) {
@@ -302,7 +310,8 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     }
   }
   if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
-  return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}`;
+  const aliasReceipt = mapped.length ? '; bound legacy Pages HTML targets: ' + mapped.join(', ') : '';
+  return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}` + aliasReceipt;
 }
 
 async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
@@ -334,7 +343,7 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
   }
   let detail: string;
   try {
-    detail = await publicEvidence(task, site.productionUrl);
+    detail = await publicEvidence(task, site.productionUrl, deployed.legacyPagesOrigin);
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error);
     const current = await seoTaskGet({ id: task.id });
