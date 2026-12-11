@@ -1,0 +1,89 @@
+import { pathToFileURL } from 'node:url';
+import { seoTaskGet, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
+import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
+import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
+
+type Task = Pick<SeoTaskRecord,'id'|'revision'|'repo'|'siteId'|'status'|'history'|'executionClaim'|'gitOperationCheckpoint'|'deliveryHandoff'>;
+type Site = {id:string; status:string; repository:string};
+type Read = (path:string)=>Promise<unknown>;
+type Obj = Record<string,unknown>;
+const obj=(v:unknown):Obj=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Obj:{};
+const sha=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
+const allowedEvents=new Set(['ready','worker_claimed','git_checkpoint_started','worker_reclaimed_checkpoint_review_required','recovery_readonly_diagnosis','allocation_classified']);
+const safePath=(p:string)=>!!p&&p.length<=240&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&!/[\u0000-\u001f\u007f]/.test(part));
+
+/** This packet is NOT an authorization, approval, write receipt or proof
+ * that no dangling Git objects exist. It is a bounded read-only observation
+ * for a separate authorized Manager/owner's retirement decision. */
+export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
+  const cp=task.gitOperationCheckpoint, h=task.deliveryHandoff, claim=task.executionClaim;
+  const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
+  if (task.status!=='in_progress'||site.status!=='active'||site.id!==task.siteId||site.repository!==task.repo
+      ||!/^nomuonji\/[A-Za-z0-9_.-]+$/.test(task.repo)||task.repo==='nomuonji/moteru-lab'
+      ||!(/^[A-Za-z0-9_-]{1,100}$/.test(task.id))) return blocked('inactive, restricted, or mismatched task/site');
+  if (!cp||cp.phase!=='started'||cp.transport!=='prepared'||cp.headSha!==null||!sha(cp.baseSha)
+      ||cp.branch!=='seo/'+task.id||!cp.paths.length||cp.paths.length>50
+      ||new Set(cp.paths).size!==cp.paths.length||!cp.paths.every(safePath)) return blocked('not a never-handed-off prepared start');
+  if (!claim||!Number.isFinite(clock)||!Number.isFinite(Date.parse(claim.expiresAt))||Date.parse(claim.expiresAt)>clock
+      ||!Number.isFinite(Date.parse(cp.updatedAt))||Date.parse(cp.updatedAt)>clock) return blocked('active or unproven expired claim');
+  if (h.state!=='none'||h.branch||h.headSha||h.baseSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError||h.validationSummary
+      ||hasRecordedSeoTaskRefusal(task)||!task.history.some(e=>e.event==='git_checkpoint_started')
+      ||task.history.some(e=>!allowedEvents.has(e.event))) return blocked('handoff, refusal, or unclassified history');
+  const prefix='/repos/'+task.repo;
+  const repoInfo=obj(await read(prefix));
+  if (repoInfo.full_name!==task.repo||repoInfo.archived===true||typeof repoInfo.default_branch!=='string'
+      ||!['main','master'].includes(repoInfo.default_branch)) return blocked('repository identity/default branch unproven');
+  const mainPath=prefix+'/git/ref/heads/'+repoInfo.default_branch;
+  const getMain=async()=>{const r=obj(await read(mainPath));return r.ref==='refs/heads/'+repoInfo.default_branch&&sha(obj(r.object).sha)?obj(r.object).sha as string:null;};
+  const refPath=prefix+'/git/matching-refs/heads/'+cp.branch;
+  const prPath=prefix+'/pulls?state=all&head='+encodeURIComponent('nomuonji:'+cp.branch)+'&per_page=100';
+  const noRemote=async()=> {
+    const refs=await read(refPath),prs=await read(prPath);
+    return Array.isArray(refs)&&refs.length===0&&Array.isArray(prs)&&prs.length===0;
+  };
+  const current=await getMain();
+  if (!current||!await noRemote()) return blocked('existing or unproven branch/PR');
+  const fingerprints:{path:string;blob:string}[]=[];
+  for (const path of cp.paths) {
+    const file=prefix+'/contents/'+path.split('/').map(encodeURIComponent).join('/');
+    const before=obj(await read(file+'?ref='+cp.baseSha));
+    const after=obj(await read(file+'?ref='+current));
+    if(before.type!=='file'||after.type!=='file'||before.path!==path||after.path!==path
+       ||!sha(before.sha)||before.sha!==after.sha) return blocked('target changed or unproven: '+path);
+    fingerprints.push({path,blob:before.sha});
+  }
+  // Re-read durable identity and Git immediately before returning a packet.
+  // A stale packet must never be applied as a state transition.
+  const latest=await readTask();
+  if(latest.id!==task.id||latest.revision!==task.revision||latest.status!==task.status
+     ||latest.repo!==task.repo||latest.siteId!==task.siteId
+     ||JSON.stringify(latest.gitOperationCheckpoint)!==JSON.stringify(cp)
+     ||JSON.stringify(latest.executionClaim)!==JSON.stringify(claim)
+     ||JSON.stringify(latest.deliveryHandoff)!==JSON.stringify(h)
+     ||JSON.stringify(latest.history)!==JSON.stringify(task.history)
+     ||await getMain()!==current||!await noRemote()) return blocked('task/ref changed during observation');
+  return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
+    observedAt:new Date(clock).toISOString(),checkpointRunId:cp.runId,expiredClaimAt:claim.expiresAt,branch:cp.branch,
+    originalBase:cp.baseSha,currentMain:current,paths:fingerprints,branchMatches:0,allStatePullRequests:0,
+    disposition:'independent_manager_or_owner_decision_required',limitations:'No reachable task ref or PR observed; unchanged target blobs. Dangling objects and historical actions cannot be excluded. No restart, handoff, cancellation, supersession, or new Task is authorized by this packet.'};
+}
+
+async function main() {
+  const id=process.argv[2];
+  if(!id||process.argv.length!==3||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id>');
+  const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
+  if(!token) throw Error('Existing authorized GitHub read credential required');
+  const read:Read=async(path)=>{
+    const response=await fetch('https://api.github.com'+path,{method:'GET',headers:{accept:'application/vnd.github+json',authorization:'Bearer '+token,'x-github-api-version':'2022-11-28'},redirect:'error',signal:AbortSignal.timeout(12000)});
+    if(!response.ok) throw Error('GitHub recovery evidence HTTP '+response.status);
+    if(response.headers.get('link')?.includes('rel="next"')) throw Error('GitHub recovery evidence listing incomplete');
+    return response.json();
+  };
+  const task=await seoTaskGet({id});
+  const site=await siteRegistryGet({id:task.siteId});
+  const packet=await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
+  console.log(JSON.stringify(packet,null,2));
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
+  main().catch(error=>{console.error(String(error));process.exitCode=1;});
+}

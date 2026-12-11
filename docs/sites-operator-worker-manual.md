@@ -41,6 +41,20 @@ recording is also refused, report without rerouting. Other Tasks remain executab
 Legacy in-progress Tasks remain compatible; no past refusal becomes authorized
 merely because it is absent from history. Scheduled tasks must not be modified.
 
+## Interrupted prepared-start retirement review
+
+Never resume an expired `started` or `handoff_intent` operation by changing its run ID, deleting its checkpoint, replacing its branch, creating a duplicate Task, or submitting an old prepared commit.
+
+For a narrow never-handed-off `prepared/started` record with no head SHA, expired claim and no recorded refusal or unexplained history, an authorized Manager/owner may request a read-only packet using the existing GitHub read credential:
+
+`npx tsx scripts/seo-interrupted-recovery.ts <exact-task-id>`
+
+The packet checks active registry identity, exact repository/default HEAD, the full old task branch prefix, all-state PRs, unchanged per-path blobs between old base and current main, and re-reads the Task revision and remote evidence. A 403/404 or truncated/ambiguous response is not a proof. The packet is not an approval: absence of reachable ref/PR does not establish absence of dangling objects or every past action.
+
+A **separate authorized Manager/owner** must assess the original operation/refusal/closure history and the still-current source defect. Only an independently authorized retirement may use the existing `seo_task_update` terminal transition, with the exact current revision, original checkpoint and handoff untouched, and an explicit reason/evidence in history. Do not self-approve as the interrupted Worker. Do not mark completed. A successor, if independently authorized and still necessary, is a fresh scoped planning decision against current main, not a re-send of the old operation. Do not create it from the packet alone. Existing owner/site-specific approvals and refusal boundaries remain binding. No new scheduled job or credential.
+
+Cases with an existing branch, any PR (including closed), handoff intent, unknown history, changed target blobs, or prior refusal are outside this packet and require separate explicit reconciliation. Do not modify records just to reduce backlog counts.
+
 ## Central CI and event handoff (2026-10-16)
 
 After source and acceptance readback, save the existing `seo_task_update` `push_pending` checkpoint once and stop. The Sites Operator backend sends an opaque Task-ID wakeup after the durable save. A failed or missing event credential does not undo the Task; the existing 30-minute central cron retries. Workers do not dispatch Actions, create PRs or merge.
