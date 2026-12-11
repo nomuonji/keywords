@@ -791,35 +791,35 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
           }
         }
         if (!ownedContentDrift) {
-        const net = await gh<{
-          status: string; ahead_by: number; behind_by: number;
-          merge_base_commit: { sha: string };
-          files: { filename: string }[];
-        }>(api(task.repo, `/compare/${currentMainSha}...${handoff.headSha}`));
-        correctiveCompatible = verifiedCorrectiveMainNetDiff(task, currentMainSha, net);
-        if (!correctiveCompatible && net.status === 'diverged'
-            && net.ahead_by >= 1 && net.ahead_by <= 10
-            && net.behind_by >= 1 && net.behind_by <= 10) {
-          const fork = net.merge_base_commit?.sha;
-          if (fork && /^[a-f0-9]{40}$/.test(fork)) {
-            const [sourceDelta, mainDelta] = await Promise.all([
-              gh<{
-                status: string; ahead_by: number; behind_by: number;
-                merge_base_commit: { sha: string };
-                files: { filename: string }[];
-              }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
-              gh<{
-                status: string; ahead_by: number; behind_by: number;
-                merge_base_commit: { sha: string };
-                files: { filename: string }[];
-              }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
-            ]);
-            if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
-              correctiveCompatible = true;
-              combinedMainSha = currentMainSha;
+          const net = await gh<{
+            status: string; ahead_by: number; behind_by: number;
+            merge_base_commit: { sha: string };
+            files: { filename: string }[];
+          }>(api(task.repo, `/compare/${currentMainSha}...${handoff.headSha}`));
+          correctiveCompatible = verifiedCorrectiveMainNetDiff(task, currentMainSha, net);
+          if (!correctiveCompatible && net.status === 'diverged'
+              && net.ahead_by >= 1 && net.ahead_by <= 10
+              && net.behind_by >= 1 && net.behind_by <= 10) {
+            const fork = net.merge_base_commit?.sha;
+            if (fork && /^[a-f0-9]{40}$/.test(fork)) {
+              const [sourceDelta, mainDelta] = await Promise.all([
+                gh<{
+                  status: string; ahead_by: number; behind_by: number;
+                  merge_base_commit: { sha: string };
+                  files: { filename: string }[];
+                }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
+                gh<{
+                  status: string; ahead_by: number; behind_by: number;
+                  merge_base_commit: { sha: string };
+                  files: { filename: string }[];
+                }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
+              ]);
+              if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
+                correctiveCompatible = true;
+                combinedMainSha = currentMainSha;
+              }
             }
           }
-        }
         }
       }
     }
@@ -918,6 +918,13 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     if (latestSite.status !== 'active' || latestSite.repository !== task.repo
         || currentTask.executionClaim !== null || preparedHandoffHasRecordedRefusal(currentTask)
         || currentTask.deliveryHandoff.lastError || gitOperationPathsError(currentTask, reviewFiles.map(f => f.filename))
+        || currentTask.deliveryHandoff.branch !== handoff.branch
+        || currentTask.deliveryHandoff.baseSha !== handoff.baseSha
+        || currentTask.deliveryHandoff.prUrl !== handoff.prUrl
+        || currentTask.deliveryHandoff.validationSummary !== handoff.validationSummary
+        || JSON.stringify(currentTask.targetUrls) !== JSON.stringify(task.targetUrls)
+        || JSON.stringify(currentTask.acceptanceChecks ?? []) !== JSON.stringify(task.acceptanceChecks ?? [])
+        || (currentTask.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event))
         || currentTask.gitOperationCheckpoint?.phase !== 'handed_off'
         || currentTask.gitOperationCheckpoint.headSha !== handoff.headSha
         || currentTask.gitOperationCheckpoint.baseSha !== handoff.baseSha
