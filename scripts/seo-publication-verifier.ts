@@ -1,4 +1,5 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
+import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
@@ -165,11 +166,27 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   return legacyPagesOrigin ? {...proof, legacyPagesOrigin} : proof;
 }
 
+async function readWorkersProof(path: string): Promise<unknown> {
+  // Only the fixed read paths in freeConsultWorkerProduction are used. Never
+  // pass the token to a public origin or alternate credential after denial.
+  const response = await fetch('https://api.cloudflare.com/client/v4/accounts/'+cloudflareAccountId+path, {
+    headers: { authorization: 'Bearer '+cloudflareApiToken, accept:'application/json' },
+    redirect:'error', signal:AbortSignal.timeout(12_000)
+  });
+  if (!response.ok) throw Error('Cloudflare Workers evidence HTTP '+response.status);
+  return response.json();
+}
+
 export async function productionDeployment(
   task: Pick<SeoTaskRecord, 'id' | 'repo' | 'resultCommitSha'>,
   site: { deploymentProvider: string; productionUrl: string }
 ): Promise<ProductionProof | null> {
   try {
+    if (task.repo === FREE_CONSULT_WORKER.repo || site.productionUrl === FREE_CONSULT_WORKER.origin) {
+      if (task.repo !== FREE_CONSULT_WORKER.repo || site.productionUrl !== FREE_CONSULT_WORKER.origin
+          || site.deploymentProvider !== 'other' || !cloudflareAccountId || !cloudflareApiToken) return null;
+      return await freeConsultWorkerProduction(task, readWorkersProof, comparePublicationCommits);
+    }
     if (site.deploymentProvider === 'cloudflare_pages') {
       // An explicitly registered Pages origin cannot be verified by an
       // unrelated GitHub deployment if Pages binding or proof is missing.
@@ -377,7 +394,7 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
   }
   await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
     deploymentVerification: { status: 'verified', checkedAt: new Date().toISOString(),
-      productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` }
+      productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` + (deployed.providerDetail ? '; '+deployed.providerDetail : '') }
   });
   await connectEvent(task, deployed.at);
   console.log(`${task.id}: verified ${deployed.sha}; optimization window linked where uniquely matched.`);
