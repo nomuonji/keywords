@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -425,3 +425,36 @@ assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,deliveryHa
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,targetUrls:[]}),false);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,deliveryHandoff:{lastError:'permission denied'}}),false);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,history:[{event:'central_ci_target_verifier_retry',detail:'attempted'}]}),false);
+
+
+// Real observed case: ordinary owned PR, another article lands after central
+// reconciliation. The exact current-main combined build remains mandatory.
+const ownedTask = {
+  ...checkedFixture, executionClaim:null,
+  deliveryHandoff:{...checkedFixture.deliveryHandoff,state:'pr_open',prNumber:35,prUrl:'https://github.com/nomuonji/site-a/pull/35'},
+  history:[
+    {actor:'seo_delivery_controller',event:'delivery_push_reconciled',at:rollout,detail:'Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for seo/fresh-task-01@'+'c'.repeat(40)+'.'},
+    {actor:'seo_delivery_controller',event:'delivery_pr_opened',at:rollout,detail:'PR #35 opened for seo/fresh-task-01 -> main; central delivery will verify exact Git ref and mergeability without peripheral Actions.'}
+  ]
+} as SeoTaskRecord;
+const ownedCommit={message:'[CF-Pages-Skip] article repair',parents:[{sha:base}]};
+const ownedWorker={status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[{filename:'src/content/article.md',status:'modified'}]};
+const ownedMain={...ownedWorker,ahead_by:2,files:[{filename:'src/content/other.md',status:'modified'}]};
+assert.equal(verifiedOwnedContentMainDrift(ownedTask,advancedMain,ownedCommit,ownedWorker,ownedMain),true);
+const ownedGate=(t=ownedTask,w=ownedWorker,m=ownedMain,commit=ownedCommit)=>verifiedOwnedContentMainDrift(t,advancedMain,commit,w,m);
+assert.equal(ownedGate({...ownedTask,history:[]}),false);
+assert.equal(ownedGate({...ownedTask,executionClaim:task.executionClaim}),false);
+assert.equal(ownedGate({...ownedTask,deliveryHandoff:{...ownedTask.deliveryHandoff,state:'push_pending'}}),false);
+assert.equal(ownedGate({...ownedTask,gitOperationCheckpoint:{...ownedTask.gitOperationCheckpoint!,phase:'handoff_intent'}}),false);
+assert.equal(ownedGate({...ownedTask,history:[...ownedTask.history,incident]}),false);
+assert.equal(ownedGate({...ownedTask,history:[...ownedTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,files:ownedWorker.files}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,files:[{filename:'src/content/other.md',status:'renamed',previous_filename:'src/content/article.md'}]}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,files:[{filename:'package.json',status:'modified'}]}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,files:[]}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,behind_by:1}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,{...ownedMain,ahead_by:11}),false);
+assert.equal(ownedGate(ownedTask,{...ownedWorker,files:[{filename:'src/content/unexpected.md',status:'modified'}]}),false);
+assert.equal(ownedGate(ownedTask,ownedWorker,ownedMain,{...ownedCommit,parents:[{sha:advancedMain}]}),false);
+assert.match(controller,/verifySeoSiteBuild\(task, handoff.headSha, combinedMainSha\)/);
+console.log('Centrally owned initial content PR disjoint drift regression passed');
