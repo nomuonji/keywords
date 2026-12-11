@@ -28,6 +28,8 @@ for (const href of ['https://evil.example' + category, category + 'extra', categ
 }
 for (const fake of [
   '<span>' + category + '</span>',
+  '<a-card href="' + category + '">fake</a-card>',
+  '<template><a href="' + category + '">fake</a></template>',
   '<!-- <a href="' + category + '">fake</a> -->',
   '<script>const x = \'<a href="' + category + '">fake</a>\';</script>',
   '<a data-href="' + category + '" href="/other/">fake</a>',
