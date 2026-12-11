@@ -5,6 +5,7 @@ import {
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { reportFirestoreQuota } from './seo-delivery-throughput.js';
+import { isSitemapTarget, sitemapXmlContentType, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
 
 const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, line => {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
@@ -258,16 +259,29 @@ export async function hasCompleteVerifiedReceipt(
   }
 }
 
-export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
+  const sitemapPages = new Set<string>();
+  const companions: {raw:string; noindex:boolean}[] = [];
+  let sitemapCount = 0;
   for (const raw of task.targetUrls) {
     const url = new URL(raw);
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password || url.href.includes('#')) {
       throw Error('target_outside_registered_site');
     }
     const accepted = checks.filter(check => check.url === raw);
+    if (isSitemapTarget(raw)) {
+      const pages = await verifySitemapTarget(raw, async child => {
+        const {response} = await fetchPublicTarget(child);
+        if (!response.ok || !sitemapXmlContentType(response.headers.get('content-type'))) throw Error(`public_sitemap_http_or_content_type_${response.status}`);
+        return response.text();
+      }, accepted);
+      pages.forEach(page => sitemapPages.add(page));
+      sitemapCount++;
+      continue;
+    }
     // Legacy tasks may have no Manager text assertions. Verify actual live HTML
     // and canonical anyway; optional text/link assertions run when provided.
     const { response, finalUrl } = await fetchPublicTarget(url);
@@ -276,6 +290,7 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     if (html.length < 300 || !/<(?:main|article|body)\b/i.test(html)) throw Error('public_body_missing');
     const actual = canonical(html);
     if (!actual || new URL(actual, finalUrl).href !== finalUrl.href) throw Error('public_canonical_mismatch');
+    companions.push({raw, noindex: robotsNoindex(html) || /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(response.headers.get('x-robots-tag') ?? '')});
     for (const check of accepted) {
       if (!html.includes(check.containsText)) throw Error('public_acceptance_text_missing');
       for (const link of check.internalLinks) {
@@ -284,7 +299,8 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
       }
     }
   }
-  return `public HTTP/body/canonical passed for ${task.targetUrls.length} target(s); ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}`;
+  if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
+  return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}`;
 }
 
 async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
