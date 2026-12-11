@@ -11,7 +11,7 @@ import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-m
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -867,14 +867,15 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
 
   // GitHub mergeability only proves that git can merge. Build the exact
   // immutable PR head and inspect generated target HTML before merge.
-  const receipt = `head=${handoff.headSha};${combinedMainSha ? `combinedMain=${combinedMainSha};` : ''}urls=${task.targetUrls.join('|')}`;
+  const receipt = deliveryBuildReceipt(task, handoff.headSha!, combinedMainSha);
   if (!(task.history ?? []).some(entry => entry.event === 'central_ci_passed' && entry.detail.startsWith(receipt + ';'))) {
     try {
       const summary = await verifySeoSiteBuild(task, handoff.headSha, combinedMainSha);
       console.log(summary);
       if (!dryRun) {
         const current = await seoTaskGet({ id: task.id });
-        if (current.status !== 'in_progress' || current.deliveryHandoff.headSha !== handoff.headSha) return;
+        if (current.status !== 'in_progress' || current.deliveryHandoff.headSha !== handoff.headSha
+            || acceptanceContract(current) !== acceptanceContract(task)) return;
         await seoTaskUpdate({
           id: task.id, expectedRevision: current.revision,
           claimRunId: current.executionClaim?.runId,
@@ -908,7 +909,8 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   // or an updated handoff/claim by another actor.
   const currentTask = await seoTaskGet({ id: task.id });
   if (currentTask.status !== 'in_progress' || currentTask.deliveryHandoff.headSha !== handoff.headSha
-      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open') {
+      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open'
+      || acceptanceContract(currentTask) !== acceptanceContract(task)) {
     console.log(`Waiting: ${task.id} delivery Task changed before merge; refusing stale PR action.`);
     return;
   }
@@ -922,8 +924,6 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
         || currentTask.deliveryHandoff.baseSha !== handoff.baseSha
         || currentTask.deliveryHandoff.prUrl !== handoff.prUrl
         || currentTask.deliveryHandoff.validationSummary !== handoff.validationSummary
-        || JSON.stringify(currentTask.targetUrls) !== JSON.stringify(task.targetUrls)
-        || JSON.stringify(currentTask.acceptanceChecks ?? []) !== JSON.stringify(task.acceptanceChecks ?? [])
         || (currentTask.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event))
         || currentTask.gitOperationCheckpoint?.phase !== 'handed_off'
         || currentTask.gitOperationCheckpoint.headSha !== handoff.headSha
