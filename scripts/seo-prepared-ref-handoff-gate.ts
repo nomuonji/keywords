@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 /**
@@ -195,6 +196,27 @@ export function ownedContentReleaseIdentity(
     && pr.head.sha === h.headSha && pr.head.ref === h.branch
     && pr.base.ref === defaultBranch
     && /^[a-f0-9]{40}$/.test(builtMainSha) && liveMainSha === builtMainSha;
+}
+
+
+/** Firestore map property order is not stable between reads. Compare the
+ * typed acceptance contract by value, not JSON object's insertion order.
+ * Keep array order and all three schema fields, including link assertions. */
+export function acceptanceContract(task: Pick<SeoTaskRecord,'targetUrls'|'acceptanceChecks'>): string {
+  return JSON.stringify([task.targetUrls, (task.acceptanceChecks ?? []).map(check =>
+    [check.url, check.containsText, check.internalLinks])]);
+}
+
+/** Bind new nonempty acceptance receipts to the exact checked assertions.
+ * Legacy empty-check receipts retain their previous identity. */
+export function deliveryBuildReceipt(
+  task: Pick<SeoTaskRecord,'targetUrls'|'acceptanceChecks'>,
+  head: string, combinedMain?: string
+): string {
+  const scope = (task.acceptanceChecks?.length ?? 0) > 0
+    ? ';acceptanceSha256=' + createHash('sha256').update(acceptanceContract(task)).digest('hex') : '';
+  return 'head=' + head + ';' + (combinedMain ? 'combinedMain=' + combinedMain + ';' : '')
+    + 'urls=' + task.targetUrls.join('|') + scope;
 }
 
 /**
