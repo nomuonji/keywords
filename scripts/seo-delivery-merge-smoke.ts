@@ -416,11 +416,12 @@ const historicalVerifierFailure={
   id:'72fb7b13-26a8-4f07-901e-eea740ae2004',
   repo:'nomuonji/bloom-life',
   targetUrls:['https://bloom.antonbase.com/sitemap-index.xml'],
-  deliveryHandoff:{lastError:'Central site CI: No generated HTML for target /sitemap-index.xml'},
+  deliveryHandoff:{lastError:'Central site CI: No generated HTML for target /sitemap-index.xml',headSha:'e9b7a04833b03e399b2653e00678a9797f8ad8c6'},
   history:[] as {event:string;detail:string}[]
 };
 assert.equal(centralTargetVerifierRetry(historicalVerifierFailure),true);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,repo:'other/repo'}),false);
+assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,deliveryHandoff:{...historicalVerifierFailure.deliveryHandoff,headSha:'f'.repeat(40)}}),false);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,targetUrls:[]}),false);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,deliveryHandoff:{lastError:'permission denied'}}),false);
 assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,history:[{event:'central_ci_target_verifier_retry',detail:'attempted'}]}),false);
