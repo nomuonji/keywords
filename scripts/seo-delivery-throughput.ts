@@ -75,3 +75,22 @@ export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
     used:()=>used
   };
 }
+
+
+// These failures were recorded before the two controller-side validator fixes.
+// Retry the same existing PR once, not a Worker mutation or a bypass. The
+// caller still verifies active site, exact head, ref, PR and refusal history.
+export function centralTargetVerifierRetry(task: {
+  id: string; repo: string; targetUrls: readonly string[];
+  deliveryHandoff?: { lastError?: string; headSha?: string | null };
+  history?: readonly { event: string; detail: string }[];
+}): boolean {
+  const affected = [
+    ['d0355492-ba55-4d8f-8773-b7d75cc08977','nomuonji/kampo-wiki','Central site CI: Required internal link missing at /kampo-basics/what-is-kampo/','https://kampo.antonbase.com/kampo-basics/what-is-kampo/'],
+    ['72fb7b13-26a8-4f07-901e-eea740ae2004','nomuonji/bloom-life','Central site CI: No generated HTML for target /sitemap-index.xml','https://bloom.antonbase.com/sitemap-index.xml'],
+    ['011bea99-1feb-45b1-ba25-08a3ff34acc2','nomuonji/kaisha-compass','Central site CI: No generated HTML for target /sitemap.xml','https://kaisha-compass.antonbase.com/sitemap.xml']
+  ];
+  return affected.some(([id,repo,error,target]) => task.id===id && task.repo===repo
+    && task.deliveryHandoff?.lastError===error && task.targetUrls.includes(target))
+    && !task.history?.some(e => e.event === 'central_ci_target_verifier_retry');
+}
