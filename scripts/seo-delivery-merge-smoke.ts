@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -589,3 +589,47 @@ assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSour
 assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,files:[{filename:'docs/other.md',status:'renamed'}]}),false);
 assert.equal(verifiedTargetVerifierCorrectiveDrift(kampoTask,kampoFork,kampoSource,{...kampoMain,merge_base_commit:{sha:base}}),false);
 console.log('Exact verifier retry preserves full corrective scope and disjoint combined-build gate');
+
+
+// Dirty PR recovery: retain the original PR and review history, never force
+// the old ref. An exact two-parent child proves the whole new main delta.
+const dirtyPr={...releasePr,mergeable:false,mergeable_state:'dirty'};
+const dirtyTask=ownedTask;
+const conflictReceipt=correctiveConflictReceipt(dirtyTask,dirtyPr,'main',advancedMain);
+assert.ok(conflictReceipt?.startsWith(CORRECTIVE_MAIN_MERGE_MARKER));
+assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable:null},'main',advancedMain),null);
+assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable_state:'unknown'},'main',advancedMain),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,executionClaim:task.executionClaim},dirtyPr,'main',advancedMain),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,gitOperationCheckpoint:{...dirtyTask.gitOperationCheckpoint!,phase:'started'}},dirtyPr,'main',advancedMain),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,history:[...dirtyTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]},dirtyPr,'main',advancedMain),null);
+const previousHead=dirtyTask.deliveryHandoff.headSha!;
+const correctedHead='e'.repeat(40);
+const correctedTask={
+ ...dirtyTask,executionClaim:task.executionClaim,
+ deliveryHandoff:{...dirtyTask.deliveryHandoff,state:'push_pending',baseSha:previousHead,headSha:correctedHead,
+  validationSummary:'Action-Ref-Handoff: v1\n'+CORRECTIVE_MAIN_MERGE_MARKER+'fresh main scope proof'},
+ gitOperationCheckpoint:{...dirtyTask.gitOperationCheckpoint!,baseSha:previousHead,headSha:correctedHead,runId:task.executionClaim!.runId,detail:CORRECTIVE_MAIN_MERGE_MARKER+'same-run readback'},
+ history:[...dirtyTask.history,{actor:'seo_delivery_controller',event:'delivery_failed',detail:conflictReceipt!,at:rollout},
+   {actor:'chatgpt_seo_worker',event:'delivery_push_pending',detail:'Corrective same PR',at:rollout}]
+} as SeoTaskRecord;
+const correctedCommit={message:'[CF-Pages-Skip] corrective main merge',parents:[{sha:previousHead},{sha:advancedMain}]};
+const correctedNet={...ownedWorker,ahead_by:3,merge_base_commit:{sha:advancedMain}};
+const correctionGate=(t=correctedTask,p=dirtyPr,actual:string|null=previousHead,commit=correctedCommit,net=correctedNet,main=advancedMain)=>
+ verifiedCorrectiveMainMerge(t,main,actual,p,'main',commit,net);
+assert.equal(isCorrectiveMainMerge(correctedTask),true);
+assert.equal(correctionGate(),true);
+assert.equal(correctionGate(correctedTask,dirtyPr,null),false);
+assert.equal(correctionGate(correctedTask,{...dirtyPr,number:36}),false);
+assert.equal(correctionGate(correctedTask,{...dirtyPr,state:'closed'}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,{...correctedCommit,parents:correctedCommit.parents.slice(0,1)}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,{...correctedCommit,parents:[{sha:previousHead},{sha:base}]}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,behind_by:1}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'package.json',status:'modified'}]}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'src/content/other.md',status:'modified'}]}),false);
+assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'src/content/article.md',status:'deleted'}]}),false);
+assert.equal(correctionGate({...correctedTask,history:correctedTask.history.filter(e=>e.event!=='delivery_failed')}),false);
+assert.equal(correctionGate({...correctedTask,history:[...correctedTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
+const correctedOpen={...correctedTask,executionClaim:null,deliveryHandoff:{...correctedTask.deliveryHandoff,state:'pr_open'}} as SeoTaskRecord;
+assert.equal(correctionGate(correctedOpen,{...dirtyPr,mergeable:true,head:{...dirtyPr.head,sha:correctedHead}},correctedHead),true);
+assert.equal(correctionGate(correctedOpen,{...dirtyPr,mergeable:true,head:{...dirtyPr.head,sha:correctedHead}},correctedHead,correctedCommit,correctedNet,base),false);
+console.log('Dirty existing PR recovery preserves exact scope, old PR, and current-main ancestry');
