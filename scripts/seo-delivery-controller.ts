@@ -763,7 +763,9 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       const liveMain=await branchSha(task.repo,base);
       const actual=await branchSha(task.repo,handoff.branch);
       const latestPr=await pullByNumber(task.repo,pr.number);
-      const receipt=correctiveConflictReceipt(current,latestPr,base,liveMain);
+      const oldFiles=await gh<{filename:string;status?:string;previous_filename?:string|null}[]>(api(task.repo,`/pulls/${pr.number}/files?per_page=100&page=1`));
+      const receipt=typeof latestPr.changed_files==='number' && latestPr.changed_files===oldFiles.length && oldFiles.length<=50
+        ? correctiveConflictReceipt(current,latestPr,base,liveMain,oldFiles) : null;
       if (receipt && current.revision===task.revision && actual===handoff.headSha
           && current.deliveryHandoff.headSha===handoff.headSha
           && site.status==='active' && site.repository===task.repo) {
