@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { matchingPagesProject, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -29,6 +29,22 @@ assert.deepEqual(duePublicationBatch(backlog,clock,0),[]);
 assert.deepEqual(duePublicationBatch([{...backlog[0],deploymentVerification:{checkedAt:new Date(clock-60_000).toISOString()}}],clock,12),[]);
 assert.equal(duePublicationBatch([{...backlog[0],deploymentVerification:{checkedAt:new Date(clock-86_400_000).toISOString()}}],clock,12).length,1);
 console.log('Publication evidence filters production deployments and rotates due backlog without extra database writes.');
+
+// Model the actual race between an in-flight public probe and a newer
+// receipt. Both the success and failure writer use the exact-snapshot guard.
+const probe = {id:'task-1',revision:7,repo:'nomuonji/site',siteId:'site',status:'completed',resultCommitSha:sha,deploymentVerification:{status:'pending'}};
+assert.equal(publicationAttemptStillCurrent(probe, {...probe}), true);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, revision:8, deploymentVerification:{status:'verified'}}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, deploymentVerification:{status:'verified'}}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, revision:8, deploymentVerification:{status:'failed'}}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, resultCommitSha:'b'.repeat(40)}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, status:'superseded'}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, repo:'other/site'}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, siteId:'other'}), false);
+assert.equal(publicationAttemptStillCurrent(probe, {...probe, id:'task-2'}), false);
+const failedProbe = {...probe, deploymentVerification:{status:'failed'}};
+assert.equal(publicationAttemptStillCurrent(failedProbe, {...failedProbe}), true);
+console.log('Publication probes cannot overwrite a newer or already verified receipt.');
 
 assert.deepEqual(publicationTargetIds(undefined), []);
 assert.deepEqual(publicationTargetIds('task_1,task-2,task_1'), ['task_1', 'task-2']);
