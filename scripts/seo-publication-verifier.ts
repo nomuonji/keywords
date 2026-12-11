@@ -1,3 +1,4 @@
+import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
@@ -291,11 +292,12 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     const actual = canonical(html);
     if (!actual || new URL(actual, finalUrl).href !== finalUrl.href) throw Error('public_canonical_mismatch');
     companions.push({raw, noindex: robotsNoindex(html) || /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(response.headers.get('x-robots-tag') ?? '')});
+    const destinations = generatedAnchorDestinations(html, finalUrl.href);
     for (const check of accepted) {
       if (!html.includes(check.containsText)) throw Error('public_acceptance_text_missing');
       for (const link of check.internalLinks) {
-        const path = new URL(link).pathname;
-        if (!html.includes(link) && !html.includes(path)) throw Error('public_internal_link_missing');
+        const expected = linkIdentity(link, finalUrl.href);
+        if (!expected || !destinations.has(expected)) throw Error('public_internal_link_missing');
       }
     }
   }

@@ -396,3 +396,36 @@ try {
   await assert.rejects(publicEvidence(mixedTask,site.productionUrl),/outside registered site/);
 } finally {globalThis.fetch=existingFetch;}
 console.log('Publication XML target and child verification regression passed');
+
+
+// Production acceptance must mean the same actual link destination as
+// generated-page CI, not a coincidental string in the served document.
+const anchorPage = 'https://docs.example.org/anchor-check/';
+const requiredAnchor = 'https://docs.example.org/category/%E7%94%9F%E8%96%AC/';
+const anchorTask = {targetUrls:[anchorPage],acceptanceChecks:[{url:anchorPage,containsText:'Required text',internalLinks:[requiredAnchor]}]};
+let anchorMarkup = '<a href="/category/生薬">guide</a>';
+try {
+  globalThis.fetch = async (input,init) => {
+    assert.equal(String(input),anchorPage);
+    assert.equal(init?.headers,undefined);
+    const response = new Response('<link rel="canonical" href="'+anchorPage+'"><main>Required text '+ 'body '.repeat(100)+anchorMarkup+'</main>',{headers:{'content-type':'text/html'}});
+    Object.defineProperty(response,'url',{value:anchorPage});
+    return response;
+  };
+  await publicEvidence(anchorTask,site.productionUrl);
+  anchorMarkup = '<a href="/category/%e7%94%9f%e8%96%ac/">guide</a>';
+  await publicEvidence(anchorTask,site.productionUrl);
+  for (const wrong of [
+    requiredAnchor,
+    '<a href="https://elsewhere.example/category/生薬/">wrong host</a>',
+    '<a href="/category/生薬/?wrong=1">wrong query</a>',
+    '<a data-href="/category/生薬/">not a link</a>',
+    '<!-- <a href="/category/生薬/">comment</a> -->',
+    '<script>const fake = \'<a href="/category/生薬/">fake</a>\';</script>',
+    '<template><a href="/category/生薬/">not active</a></template>'
+  ]) {
+    anchorMarkup=wrong;
+    await assert.rejects(publicEvidence(anchorTask,site.productionUrl),/public_internal_link_missing/);
+  }
+} finally {globalThis.fetch=existingFetch;}
+console.log('Publication link acceptance matches actual anchors and generated CI URL identity');
