@@ -73,7 +73,7 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
-export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string};
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string};
 
 /** Resolve only historical HTML targets with no Manager assertions. Never
  * rewrite sitemap, query, path, links or stored Task target identity. */

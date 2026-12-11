@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
@@ -74,6 +75,49 @@ assert.equal(publicationAttemptStillCurrent(probe, {...probe, id:'task-2'}), fal
 const failedProbe = {...probe, deploymentVerification:{status:'failed'}};
 assert.equal(publicationAttemptStillCurrent(failedProbe, {...failedProbe}), true);
 console.log('Publication probes cannot overwrite a newer or already verified receipt.');
+
+// Actual Workers API response shapes, with synthetic identities and no network.
+const workerVersion='11111111-1111-4111-8111-111111111111';
+const workerDeployment='22222222-2222-4222-8222-222222222222';
+const workerBuild='33333333-3333-4333-8333-333333333333';
+const workerBinding={provider_type:'github',provider_account_name:'nomuonji',repo_name:'free-consult-blog'};
+const workerDomain={success:true,result_info:{page:1,count:1,total_count:1},result:[{hostname:FREE_CONSULT_WORKER.hostname,service:FREE_CONSULT_WORKER.script,enabled:true,environment:'production'}]};
+const workerRelease={id:workerDeployment,created_on:'2026-12-10T19:24:42Z',strategy:'percentage',versions:[{version_id:workerVersion,percentage:100}]};
+const workerReleases={success:true,result_info:{page:1,per_page:2,count:2,total_count:171},result:{deployments:[workerRelease,{...workerRelease,created_on:'2026-12-02T07:35:52Z'}]}};
+const workerBuildEntry={build_uuid:workerBuild,status:'stopped',build_outcome:'success',created_on:'2026-12-10T19:22:40Z',stopped_on:'2026-12-10T19:24:49Z',build_trigger_metadata:{...workerBinding,branch:'main',commit_hash:sha,build_trigger_source:'push_event'},trigger:{repo_connection:workerBinding}};
+const workerBuilds={success:true,result:{builds:{[workerVersion]:workerBuildEntry}}};
+const workerTask={repo:FREE_CONSULT_WORKER.repo,resultCommitSha:sha};
+function workerReader(domain:unknown=workerDomain,releases:unknown=workerReleases,builds:unknown=workerBuilds,finalReleases:unknown=releases) {
+  let deploymentReads=0;
+  return async (path:string) => {
+    if (path==='/workers/domains?hostname=consult.antonbase.com') return domain;
+    if (path==='/workers/scripts/free-consult-blog/deployments?page=1&per_page=2') return ++deploymentReads===1 ? releases : finalReleases;
+    assert.equal(path,'/builds/builds?version_ids='+workerVersion);
+    return builds;
+  };
+}
+const noCompare=async()=>{throw Error('unexpected compare');};
+assert.deepEqual(await freeConsultWorkerProduction(workerTask,workerReader(),noCompare),{sha,at:workerBuildEntry.stopped_on,providerDetail:'Cloudflare Workers deployment='+workerDeployment+'; version='+workerVersion+'; build='+workerBuild});
+const split={...workerReleases,result:{deployments:[{...workerRelease,versions:[{version_id:workerVersion,percentage:90},{version_id:workerBuild,percentage:10}]},workerReleases.result.deployments[1]]}};
+assert.equal(await freeConsultWorkerProduction(workerTask,workerReader(workerDomain,split),noCompare),null);
+assert.equal(await freeConsultWorkerProduction(workerTask,workerReader({...workerDomain,result:[{...workerDomain.result[0],enabled:false}]}),noCompare),null);
+assert.equal(await freeConsultWorkerProduction(workerTask,workerReader({...workerDomain,result_info:{...workerDomain.result_info,total_count:2}}),noCompare),null);
+assert.equal(await freeConsultWorkerProduction(workerTask,workerReader(workerDomain,workerReleases,workerBuilds,{...workerReleases,result:{deployments:[{...workerRelease,id:workerBuild},workerReleases.result.deployments[1]]}}),noCompare),null);
+for (const bad of [
+  {...workerBuildEntry,build_outcome:'fail'},
+  {...workerBuildEntry,status:'running'},
+  {...workerBuildEntry,preview_url:'https://preview.example'},
+  {...workerBuildEntry,pull_request:{id:1}},
+  {...workerBuildEntry,build_trigger_metadata:{...workerBuildEntry.build_trigger_metadata,branch:'preview'}},
+  {...workerBuildEntry,build_trigger_metadata:{...workerBuildEntry.build_trigger_metadata,provider_account_name:'other'}},
+  {...workerBuildEntry,trigger:{repo_connection:{...workerBinding,repo_name:'other'}}},
+  {...workerBuildEntry,stopped_on:'2026-12-10T19:00:00Z'}
+]) assert.equal(await freeConsultWorkerProduction(workerTask,workerReader(workerDomain,workerReleases,{success:true,result:{builds:{[workerVersion]:bad}}}),noCompare),null);
+assert.equal(await freeConsultWorkerProduction(workerTask,workerReader(workerDomain,workerReleases,{success:true,result:{builds:{[workerBuild]:workerBuildEntry}}}),noCompare),null);
+assert.equal((await freeConsultWorkerProduction({...workerTask,resultCommitSha:'b'.repeat(40)},workerReader(),async()=>({status:'ahead'})))?.sha,sha);
+assert.equal(await freeConsultWorkerProduction({...workerTask,resultCommitSha:'b'.repeat(40)},workerReader(),async()=>({status:'diverged'})),null);
+assert.equal(await freeConsultWorkerProduction({...workerTask,repo:'other/repo'},workerReader(),noCompare),null);
+console.log('Worker proof binds exact production domain, 100% deployed version and GitHub main build; rollbacks, previews and ambiguous evidence fail closed.');
 
 assert.deepEqual(publicationTargetIds(undefined), []);
 assert.deepEqual(publicationTargetIds('task_1,task-2,task_1'), ['task_1', 'task-2']);
