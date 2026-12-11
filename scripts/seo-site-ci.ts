@@ -61,7 +61,7 @@ function generatedAnchorDestinations(html: string, base: string): Set<string> {
   const destinations = new Set<string>();
   // Match complete tags respecting quoted attributes; skip comments and
   // raw-text elements so markup-shaped strings are not treated as links.
-  const tags = /<!--[\s\S]*?-->|<(script|style|textarea|title)\b(?:[^"'<>]|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<a\b((?:[^"'<>]|"[^"]*"|'[^']*')*)>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
+  const tags = /<!--[\s\S]*?-->|<(script|style|textarea|title|template)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>[\s\S]*?<\/\1\s*>|<a(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi;
   for (const tag of html.matchAll(tags)) {
     if (tag[2] === undefined) continue;
     const attrs = /([^\s=/"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/g;
@@ -69,7 +69,8 @@ function generatedAnchorDestinations(html: string, base: string): Set<string> {
       if (attr[1].toLowerCase() !== 'href') continue;
       const raw = attr[2] ?? attr[3] ?? attr[4];
       if (raw !== undefined) {
-        const value = raw.replace(/&amp;/gi, '&').replace(/&#(?:x([0-9a-f]+)|([0-9]+));/gi, (entity, hex, dec) => {
+        const value = raw.replace(/&amp;|&#(?:x([0-9a-f]+)|([0-9]+));/gi, (entity, hex, dec) => {
+          if (entity.toLowerCase() === '&amp;') return '&';
           const code = hex ? parseInt(hex, 16) : Number(dec);
           return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
         });
