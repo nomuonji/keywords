@@ -481,14 +481,24 @@ try {
       executionClaim: field({ ...interruptedStart.executionClaim, expiresAt: '2000-01-01T00:00:00.000Z' })
     }
   });
+  await assert.rejects(seoTaskClaim({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    actor: 'seo_worker', runId: 'interrupted-worker-001'
+  }), /fresh read-only recovery run/);
   const reclaimed = await seoTaskClaim({
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
     actor: 'seo_worker', runId: 'replacement-worker-002'
   });
   assert.equal(reclaimed.recoveryRequired, true);
   assert.equal(reclaimed.gitOperationCheckpoint?.phase, 'started');
-  await assert.rejects(seoTaskUpdate({
+  const refreshedRecovery = await seoTaskClaim({
     id: interruptedReady.id, expectedRevision: reclaimed.revision,
+    actor: 'seo_worker', runId: 'replacement-worker-002'
+  });
+  assert.equal(refreshedRecovery.recoveryRequired, true, 'same-run refresh must preserve read-only recovery');
+  assert.deepEqual(refreshedRecovery.gitOperationCheckpoint, reclaimed.gitOperationCheckpoint);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: refreshedRecovery.revision,
     claimRunId: 'replacement-worker-002',
     gitOperationCheckpoint: {
       ...reclaimed.gitOperationCheckpoint!,
@@ -512,6 +522,10 @@ try {
   assert.equal(handedOffTask.status, 'in_progress');
   assert.equal(handedOffTask.deliveryHandoff.state, 'branch_ready');
   assert.equal(handedOffTask.executionClaim, null, 'branch_ready must release Worker lease');
+  await assert.rejects(seoTaskClaim({
+    id: readyTask.id, expectedRevision: handedOffTask.revision,
+    actor: 'seo_worker', runId: 'central-branch-race-001'
+  }), /Pending centralized Actions handoff/);
 
   const prOpenTask = await seoTaskUpdate({
     id: readyTask.id,
@@ -528,6 +542,10 @@ try {
   assert.equal(prOpenTask.status, 'in_progress');
   assert.equal(prOpenTask.deliveryHandoff.prNumber, 123);
   assert.equal(prOpenTask.executionClaim, null);
+  await assert.rejects(seoTaskClaim({
+    id: readyTask.id, expectedRevision: prOpenTask.revision,
+    actor: 'seo_worker', runId: 'central-pr-race-001'
+  }), /Pending centralized Actions handoff/);
 
   const completedTask = await seoTaskUpdate({
     id: readyTask.id,

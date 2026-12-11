@@ -1213,12 +1213,14 @@ export async function seoTaskClaim(input: unknown) {
   if (!['ready', 'issued', 'in_progress'].includes(current.status)) {
     throw new Error('SEO task is not claimable in its current status');
   }
-  // Prepared commits belong to central delivery regardless of Worker runtime.
+  // Central delivery owns reconciled branches and open PRs, not Worker leases.
   // A runId/actor is not an authorization to reclaim a pending prepared ref.
-  // Ordinary direct-push Groq checkpoints remain reclaimable under lease rules.
-  if (current.status === 'in_progress'
-      && current.deliveryHandoff.state === 'push_pending'
-      && current.deliveryHandoff.validationSummary?.startsWith('Action-Ref-Handoff: v1\n')) {
+  // Preserve the existing legacy push_pending recovery contract.
+  if (current.status === 'in_progress' && (
+      ['branch_ready', 'pr_open'].includes(current.deliveryHandoff.state)
+      || (current.deliveryHandoff.state === 'push_pending'
+          && current.deliveryHandoff.validationSummary?.startsWith('Action-Ref-Handoff: v1\n'))
+  )) {
     throw new Error('Pending centralized Actions handoff cannot be reclaimed by any Worker lane');
   }
 
@@ -1235,7 +1237,17 @@ export async function seoTaskClaim(input: unknown) {
 
   const sameRun = current.executionClaim?.runId === requestedRunId;
   const reclaimed = current.status === 'in_progress' && !sameRun;
-  const recoveryRequired = reclaimed && ['started', 'handoff_intent', 'refused', 'review_required'].includes(current.gitOperationCheckpoint?.phase ?? '');
+  const checkpoint = current.gitOperationCheckpoint;
+  const unresolved = ['started', 'handoff_intent', 'refused', 'review_required'].includes(checkpoint?.phase ?? '');
+  // Reusing an expired original run ID is not proof that its interrupted
+  // operation is safe to replay. Require a distinct read-only recovery run.
+  if (unresolved && checkpoint?.runId === requestedRunId && (!sameRun || !active)) {
+    throw new Error('Unresolved Git checkpoint: use a fresh read-only recovery run; do not reuse the interrupted run ID');
+  }
+  // A recovery run stays read-only on a subsequent same-run claim refresh.
+  // Never clear the signal just because its diagnostic lease already exists.
+  const recoveryRequired = unresolved && (reclaimed || checkpoint?.runId !== requestedRunId
+    || ['refused', 'review_required'].includes(checkpoint?.phase ?? ''));
   const claimedAt = sameRun ? current.executionClaim!.claimedAt : t;
   const claim = executionClaim(requestedRunId, args.actor, claimedAt, t, args.leaseMinutes);
   const history = [...(current.history ?? []), {
