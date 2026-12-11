@@ -1,4 +1,5 @@
 import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
+import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
 import { createHash } from 'node:crypto';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -432,11 +433,9 @@ export function gitOperationPathsError(task: SeoTaskRecord, changed: readonly st
 }
 
 export function preparedHandoffHasRecordedRefusal(
-  task: Pick<SeoTaskRecord, 'id' | 'history'>
+  task: Pick<SeoTaskRecord, 'id' | 'history'> & Partial<Pick<SeoTaskRecord, 'gitOperationCheckpoint'>>
 ): boolean {
-  return (task.history ?? []).some(({ event }) =>
-    /^(?:safety|authorization|permission|authz|tool_safety|worker_safety)(?:_[a-z0-9]+)*_(?:rejected|rejection|refused|refusal|denied|blocked)(?:_[a-z0-9]+)*$/i.test(event)
-  );
+  return hasRecordedSeoTaskRefusal(task);
 }
 
 export function preparedRefHandoffPreflight(
