@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -479,3 +479,28 @@ assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,number:36},'mai
 assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,state:'closed'},'main',advancedMain,advancedMain),false);
 assert.equal(ownedContentReleaseIdentity(ownedTask,{...releasePr,merged:true},'main',advancedMain,advancedMain),false);
 console.log('Owned PR release accepts historical PR base SHA only with exact live build base and unchanged PR identity');
+
+
+// Firestore returned the same OMIYAGE revision with three different field
+// insertion orders, causing an otherwise valid release to be deferred.
+const acceptanceUrl='https://example.org/article/';
+const acceptanceA={targetUrls:[acceptanceUrl],acceptanceChecks:[{url:acceptanceUrl,containsText:'within 90 days',internalLinks:[] as string[]}]};
+const acceptanceB={targetUrls:[acceptanceUrl],acceptanceChecks:[{internalLinks:[] as string[],containsText:'within 90 days',url:acceptanceUrl}]};
+assert.notEqual(JSON.stringify(acceptanceA.acceptanceChecks),JSON.stringify(acceptanceB.acceptanceChecks));
+assert.equal(acceptanceContract(acceptanceA),acceptanceContract(acceptanceB));
+assert.equal(deliveryBuildReceipt(acceptanceA,base,advancedMain),deliveryBuildReceipt(acceptanceB,base,advancedMain));
+for(const changed of [
+  {...acceptanceA,targetUrls:['https://example.org/other/']},
+  {...acceptanceA,acceptanceChecks:[{...acceptanceA.acceptanceChecks[0],url:'https://example.org/other/'}]},
+  {...acceptanceA,acceptanceChecks:[{...acceptanceA.acceptanceChecks[0],containsText:'different text'}]},
+  {...acceptanceA,acceptanceChecks:[{...acceptanceA.acceptanceChecks[0],internalLinks:['https://example.org/required/']}]},
+  {...acceptanceA,acceptanceChecks:[]}
+]){
+  assert.notEqual(acceptanceContract(acceptanceA),acceptanceContract(changed));
+  assert.notEqual(deliveryBuildReceipt(acceptanceA,base,advancedMain),deliveryBuildReceipt(changed,base,advancedMain));
+}
+const legacyReceipt='head='+base+';combinedMain='+advancedMain+';urls='+acceptanceUrl;
+assert.equal(deliveryBuildReceipt({targetUrls:[acceptanceUrl]},base,advancedMain),legacyReceipt);
+assert.notEqual(deliveryBuildReceipt(acceptanceA,base,advancedMain),legacyReceipt);
+assert.match(deliveryBuildReceipt(acceptanceA,base,advancedMain),/;acceptanceSha256=[a-f0-9]{64}$/);
+console.log('Acceptance contract is invariant to Firestore map key order; changed assertions cannot reuse CI receipts');
