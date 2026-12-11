@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -410,3 +410,17 @@ assert.equal(recoverablePreparedSubjectError(recordedFixture, null, subjectBase,
 assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [] }), false);
 assert.equal(recordedPreparedSubjectProbe({ ...recordedFixture, history: [...recordedFixture.history, { actor: 'worker', event: 'safety_write_rejected_task_cancelled', detail: 'Denied', at: rollout }] }), false);
 assert.match(controller, /if \(h\.lastError && !misplacedMarker\) return existingSha;/);
+
+
+const historicalVerifierFailure={
+  id:'72fb7b13-26a8-4f07-901e-eea740ae2004',
+  repo:'nomuonji/bloom-life',
+  targetUrls:['https://bloom.antonbase.com/sitemap-index.xml'],
+  deliveryHandoff:{lastError:'Central site CI: No generated HTML for target /sitemap-index.xml'},
+  history:[] as {event:string;detail:string}[]
+};
+assert.equal(centralTargetVerifierRetry(historicalVerifierFailure),true);
+assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,repo:'other/repo'}),false);
+assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,targetUrls:[]}),false);
+assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,deliveryHandoff:{lastError:'permission denied'}}),false);
+assert.equal(centralTargetVerifierRetry({...historicalVerifierFailure,history:[{event:'central_ci_target_verifier_retry',detail:'attempted'}]}),false);
