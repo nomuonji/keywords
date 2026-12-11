@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -43,6 +43,21 @@ assert.deepEqual(duePublicationBatch(backlog,clock,0),[]);
 assert.deepEqual(duePublicationBatch([{...backlog[0],deploymentVerification:{checkedAt:new Date(clock-60_000).toISOString()}}],clock,12),[]);
 assert.equal(duePublicationBatch([{...backlog[0],deploymentVerification:{checkedAt:new Date(clock-86_400_000).toISOString()}}],clock,12).length,1);
 console.log('Publication evidence filters production deployments and rotates due backlog without extra database writes.');
+
+// An inactive backlog larger than the batch must not crowd out active work.
+const pausedTasks = Array.from({length:20},(_,i)=>({...backlog[i],siteId:'paused',repo:'example/paused'}));
+const activeTasks = [{...backlog[30],siteId:'active',repo:'example/live'}, {...backlog[31],siteId:'active',repo:'example/live'}];
+const mismatch = {...backlog[32],siteId:'active',repo:'example/old'};
+const absent = {...backlog[33],siteId:'missing',repo:'example/missing'};
+const registry = [{id:'active',repository:'example/live',status:'active'}, {id:'paused',repository:'example/paused',status:'paused'}];
+const mixed = [...pausedTasks,...activeTasks,mismatch,absent];
+assert.deepEqual(activePublicationTasks(mixed, registry), activeTasks);
+assert.deepEqual(duePublicationBatch(activePublicationTasks(mixed, registry),clock,12),activeTasks);
+assert.equal(activePublicationTasks(mixed,[registry[0],{...registry[1],status:'active'}]).length,22);
+assert.deepEqual(activePublicationTasks(activeTasks,[registry[0],registry[0]]),[]);
+assert.deepEqual(activePublicationTasks(mixed,[]),[]);
+assert.equal(mixed.length,24);
+assert.ok(pausedTasks.every(x=>x.deploymentVerification.checkedAt===null));
 
 // Model the actual race between an in-flight public probe and a newer
 // receipt. Both the success and failure writer use the exact-snapshot guard.

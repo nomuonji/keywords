@@ -112,6 +112,21 @@ export function publicationAttemptStillCurrent(initial: PublicationAttemptIdenti
     && current.revision === initial.revision;
 }
 
+/** A paused or rebound site is not an eligible scheduled publication target.
+ * Keep its pending receipt intact; if reactivated it becomes eligible again.
+ * Duplicate registry identity is ambiguous and must not be accepted.
+ */
+export function activePublicationTasks<T extends {siteId:string; repo:string}>(
+  tasks: readonly T[], sites: readonly {id:string; repository:string; status:string}[]
+): T[] {
+  const byId = new Map<string, (typeof sites)[number] | null>();
+  for (const site of sites) byId.set(site.id, byId.has(site.id) ? null : site);
+  return tasks.filter(task => {
+    const site = byId.get(task.siteId);
+    return site?.status === 'active' && site.repository === task.repo;
+  });
+}
+
 // Rotate across the same durable pending/failed queue rather than repeatedly
 // retrying the oldest failed proofs. No extra Firestore cursor/write is needed.
 export function duePublicationBatch<T extends { id: string; completedAt?: string | null; deploymentVerification: { checkedAt?: string | null } }>(

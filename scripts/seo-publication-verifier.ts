@@ -1,7 +1,7 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
-  seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
+  seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
@@ -12,7 +12,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
   legacyPagesHtmlTarget, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
@@ -461,7 +461,14 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     const failed = await seoTaskList({ status: 'completed', deploymentVerificationStatus: 'failed', limit: 100 });
     // Sweep different due Tasks every 2h even when a blocked Task cannot
     // produce fresh evidence (and therefore must not be rewritten to Firestore).
-    const due = duePublicationBatch([...pending.items, ...failed.items], Date.now(), 12);
+    const backlog = [...pending.items, ...failed.items];
+    // Do not let paused or rebound repositories consume the bounded batch.
+    // Re-read the exact site inside verify() before any proof or write.
+    const registry = backlog.length ? await siteRegistryList({ status: 'active', limit: 100 }) : { items: [] };
+    if (registry.items.length >= 100) throw Error('Active site registry selection may be incomplete');
+    const eligible = activePublicationTasks(backlog, registry.items);
+    console.log(`Publication backlog: ${eligible.length} active-site task(s); ${backlog.length - eligible.length} inactive/unbound task(s) left unchanged.`);
+    const due = duePublicationBatch(eligible, Date.now(), 12);
     let quotaStopped = false;
     for (const task of due) {
       try { await verify(task); }
