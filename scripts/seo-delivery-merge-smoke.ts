@@ -595,13 +595,15 @@ console.log('Exact verifier retry preserves full corrective scope and disjoint c
 // the old ref. An exact two-parent child proves the whole new main delta.
 const dirtyPr={...releasePr,mergeable:false,mergeable_state:'dirty'};
 const dirtyTask=ownedTask;
-const conflictReceipt=correctiveConflictReceipt(dirtyTask,dirtyPr,'main',advancedMain);
+const conflictReceipt=correctiveConflictReceipt(dirtyTask,dirtyPr,'main',advancedMain,ownedWorker.files);
 assert.ok(conflictReceipt?.startsWith(CORRECTIVE_MAIN_MERGE_MARKER));
-assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable:null},'main',advancedMain),null);
-assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable_state:'unknown'},'main',advancedMain),null);
-assert.equal(correctiveConflictReceipt({...dirtyTask,executionClaim:task.executionClaim},dirtyPr,'main',advancedMain),null);
-assert.equal(correctiveConflictReceipt({...dirtyTask,gitOperationCheckpoint:{...dirtyTask.gitOperationCheckpoint!,phase:'started'}},dirtyPr,'main',advancedMain),null);
-assert.equal(correctiveConflictReceipt({...dirtyTask,history:[...dirtyTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]},dirtyPr,'main',advancedMain),null);
+assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable:null},'main',advancedMain,ownedWorker.files),null);
+assert.equal(correctiveConflictReceipt(dirtyTask,{...dirtyPr,mergeable_state:'unknown'},'main',advancedMain,ownedWorker.files),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,executionClaim:task.executionClaim},dirtyPr,'main',advancedMain,ownedWorker.files),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,gitOperationCheckpoint:{...dirtyTask.gitOperationCheckpoint!,phase:'started'}},dirtyPr,'main',advancedMain,ownedWorker.files),null);
+assert.equal(correctiveConflictReceipt({...dirtyTask,history:[...dirtyTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]},dirtyPr,'main',advancedMain,ownedWorker.files),null);
+assert.equal(correctiveConflictReceipt(dirtyTask,dirtyPr,'main',advancedMain,[{filename:'src/content/unexpected.md',status:'modified'}]),null);
+assert.equal(correctiveConflictReceipt(dirtyTask,dirtyPr,'main',advancedMain,[{filename:'src/content/article.md',status:'renamed'}]),null);
 const previousHead=dirtyTask.deliveryHandoff.headSha!;
 const correctedHead='e'.repeat(40);
 const correctedTask={
@@ -626,6 +628,7 @@ assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,{...correctedComm
 assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,behind_by:1}),false);
 assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'package.json',status:'modified'}]}),false);
 assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'src/content/other.md',status:'modified'}]}),false);
+assert.equal(correctionGate({...correctedTask,gitOperationCheckpoint:{...correctedTask.gitOperationCheckpoint!,paths:['src/content/other.md']}},dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'src/content/other.md',status:'modified'}]}),false);
 assert.equal(correctionGate(correctedTask,dirtyPr,previousHead,correctedCommit,{...correctedNet,files:[{filename:'src/content/article.md',status:'deleted'}]}),false);
 assert.equal(correctionGate({...correctedTask,history:correctedTask.history.filter(e=>e.event!=='delivery_failed')}),false);
 assert.equal(correctionGate({...correctedTask,history:[...correctedTask.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
