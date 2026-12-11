@@ -1280,6 +1280,11 @@ export async function seoTaskHeartbeat(input: unknown) {
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task before heartbeat');
   if (current.status !== 'in_progress' || !current.executionClaim) throw new Error('SEO task has no active execution claim to heartbeat');
   if (current.executionClaim.runId !== args.runId) throw new Error('Execution claim belongs to a different run');
+  if (!claimIsActive(current.executionClaim)
+      && current.gitOperationCheckpoint?.runId === args.runId
+      && ['started', 'handoff_intent', 'refused', 'review_required'].includes(current.gitOperationCheckpoint.phase)) {
+    throw new Error('Unresolved Git checkpoint: expired interrupted run cannot be renewed by heartbeat');
+  }
 
   const t = now();
   const claim = executionClaim(args.runId, current.executionClaim.actor, current.executionClaim.claimedAt, t, args.leaseMinutes);
@@ -1342,6 +1347,17 @@ export async function seoTaskUpdate(input: unknown) {
   // Intent is saved BEFORE touching Git. A denied metadata update cannot erase
   // that intent, so a later Worker may reclaim only for read-only recovery.
   const previousCheckpoint = current.gitOperationCheckpoint;
+  // Ordinary updates renew leases too. An expired interrupted run must not
+  // use a metadata-only update (or late handoff) to restore write authority.
+  // Independent retirement without rewriting the Git receipt remains valid.
+  if (current.status === 'in_progress' && current.executionClaim
+      && !claimIsActive(current.executionClaim)
+      && claimRunId === current.executionClaim.runId
+      && previousCheckpoint?.runId === claimRunId
+      && ['started', 'handoff_intent', 'refused', 'review_required'].includes(previousCheckpoint.phase)
+      && !((patch.status === 'cancelled' || patch.status === 'superseded') && !checkpointPatch && !deliveryPatch)) {
+    throw new Error('Unresolved Git checkpoint: expired interrupted run cannot be renewed by update');
+  }
   const directMarker = 'Direct-Repo-Batch: v1\n';
   const directIntent = previousCheckpoint?.detail.startsWith(directMarker) === true;
   // Direct release is preselected before a Git write. Completion is an

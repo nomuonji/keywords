@@ -485,6 +485,23 @@ try {
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
     actor: 'seo_worker', runId: 'interrupted-worker-001'
   }), /fresh read-only recovery run/);
+  await assert.rejects(seoTaskHeartbeat({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    runId: 'interrupted-worker-001'
+  }), /expired interrupted run cannot be renewed by heartbeat/);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    claimRunId: 'interrupted-worker-001', executionSummary: 'Attempted late lease renewal'
+  }), /expired interrupted run cannot be renewed by update/);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    claimRunId: 'interrupted-worker-001',
+    gitOperationCheckpoint: {
+      ...interruptedStart.gitOperationCheckpoint!, phase: 'handoff_intent',
+      headSha: 'c'.repeat(40), updatedAt: '2026-10-18T00:01:00.000Z'
+    }
+  }), /expired interrupted run cannot be renewed by update/);
+  assert.equal((await seoTaskGet({id: interruptedReady.id})).revision, interruptedStart.revision);
   const reclaimed = await seoTaskClaim({
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
     actor: 'seo_worker', runId: 'replacement-worker-002'
