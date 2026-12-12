@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { seoTaskGet, seoTaskUpdate, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
@@ -30,10 +31,46 @@ function isOrdinaryHistory(task:Task) {
 }
 const safePath=(p:string)=>!!p&&p.length<=240&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&!/[\u0000-\u001f\u007f]/.test(part));
 
+// Explicit, case-bounded administrative disposition for the historical
+// Yohaku time/budget task. This does not authorize any Git write or replay.
+// Only a single plain description line may differ; the original erroneous
+// fields, all other frontmatter and the entire body must remain byte-identical.
+export function onlyYohakuDescriptionDrift(before:string,after:string):boolean {
+  const mask=(text:string)=>{
+    if (!text.startsWith('---\n') || text.includes('\r') || text.includes('\u0000')) return null;
+    const end=text.indexOf('\n---\n',4);
+    if(end<0)return null;
+    const fm=text.slice(4,end);
+    const lines=fm.split('\n');
+    if(lines.filter(l=>/^description: /.test(l)).length!==1 ||
+       lines.filter(l=>/^time: 5分$/.test(l)).length!==1 ||
+       lines.filter(l=>/^budget: 0円$/.test(l)).length!==1 ||
+       lines.filter(l=>/^time:/.test(l)).length!==1 ||
+       lines.filter(l=>/^budget:/.test(l)).length!==1)return null;
+    const i=lines.findIndex(l=>/^description: /.test(l));
+    if(!/^description: [^\s"'|>!&*[\]{}][^\n]*$/.test(lines[i]))return null;
+    lines[i]='description: <masked>';
+    return lines.join('\n')+text.slice(end);
+  };
+  const a=mask(before), b=mask(after);
+  return before!==after && a!==null && a===b;
+}
+function verifiedText(file:Obj):string|null {
+  if(file.encoding!=='base64'||typeof file.content!=='string'||!sha(file.sha)
+    ||typeof file.size!=='number'||file.size<1||file.size>200000)return null;
+  const encoded=file.content.replace(/\s/g,'');
+  if(!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded))return null;
+  const bytes=Buffer.from(encoded,'base64');
+  if(bytes.length!==file.size||bytes.toString('base64')!==encoded)return null;
+  const digest=createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex');
+  const text=bytes.toString('utf8');
+  return digest===file.sha&&Buffer.from(text,'utf8').equals(bytes)?text:null;
+}
+
 /** This packet is NOT an authorization, approval, write receipt or proof
  * that no dangling Git objects exist. It is a bounded read-only observation
  * for bounded administrative retirement under the current owner policy. */
-export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
+export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number,allowDescriptionDrift=false) {
   const cp=task.gitOperationCheckpoint, h=task.deliveryHandoff, claim=task.executionClaim;
   const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
   if (task.status!=='in_progress'||site.status!=='active'||site.id!==task.siteId||site.repository!==task.repo
@@ -62,14 +99,23 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   };
   const current=await getMain();
   if (!current||!await noRemote()) return blocked('existing or unproven branch/PR');
-  const fingerprints:{path:string;blob:string}[]=[];
+  const descriptionScope=allowDescriptionDrift && task.repo==='nomuonji/yohaku-blog' && task.siteId==='yohaku'
+    && cp.detail.endsWith('Remove misleading time/budget metadata only.') && cp.paths.length<=2
+    && cp.paths.every(p=>/^content\/posts\/[a-zA-Z0-9_-]+\.md$/.test(p));
+  const fingerprints:{path:string;blob:string;currentBlob?:string;drift?:'description_only'}[]=[];
   for (const path of cp.paths) {
     const file=prefix+'/contents/'+path.split('/').map(encodeURIComponent).join('/');
     const before=obj(await read(file+'?ref='+cp.baseSha));
     const after=obj(await read(file+'?ref='+current));
     if(before.type!=='file'||after.type!=='file'||before.path!==path||after.path!==path
-       ||!sha(before.sha)||before.sha!==after.sha) return blocked('target changed or unproven: '+path);
-    fingerprints.push({path,blob:before.sha});
+       ||!sha(before.sha)||!sha(after.sha)) return blocked('target changed or unproven: '+path);
+    if(before.sha===after.sha) fingerprints.push({path,blob:before.sha});
+    else {
+      if(!descriptionScope)return blocked('target changed or unproven: '+path);
+      const a=verifiedText(before), b=verifiedText(after);
+      if(a===null||b===null||!onlyYohakuDescriptionDrift(a,b))return blocked('target changed or unproven: '+path);
+      fingerprints.push({path,blob:before.sha,currentBlob:after.sha,drift:'description_only'});
+    }
   }
   // Re-read durable identity and Git immediately before returning a packet.
   // A stale packet must never be applied as a state transition.
@@ -84,15 +130,15 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
     observedAt:new Date(clock).toISOString(),checkpointRunId:cp.runId,expiredClaimAt:claim.expiresAt,branch:cp.branch,
     originalBase:cp.baseSha,currentMain:current,paths:fingerprints,branchMatches:0,allStatePullRequests:0,
-    disposition:'ordinary_administrative_retirement_eligible',limitations:'No reachable task ref or PR observed; unchanged target blobs. Dangling objects and historical actions cannot be excluded. Preserve old receipt; never restart, replay, hand off or mark complete. Replan only through ordinary scoped intake if the defect independently remains.'};
+    disposition:'ordinary_administrative_retirement_eligible',limitations:'No reachable task ref or PR observed; unchanged target blobs or explicitly verified disjoint description-only drift. Dangling objects and historical actions cannot be excluded. Preserve old receipt; never restart, replay, hand off or mark complete. Replan only through ordinary scoped intake if the defect independently remains.'};
 }
 
 // Only an administrative transition. No Git write, replay or automatic successor.
 export async function retireInterruptedStart(
   task:Task, site:Site, read:Read, readTask:()=>Promise<Task>,
-  readSite:()=>Promise<Site>, update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>, clock:number
+  readSite:()=>Promise<Site>, update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>, clock:number,allowDescriptionDrift=false
 ) {
-  const packet=await interruptedRetirementPacket(task,site,read,readTask,clock);
+  const packet=await interruptedRetirementPacket(task,site,read,readTask,clock,allowDescriptionDrift);
   if(packet.kind!=='retirement_candidate')return packet;
   const latestSite=await readSite();
   if(latestSite.id!==site.id||latestSite.status!=='active'||latestSite.repository!==site.repository)
@@ -110,8 +156,8 @@ export async function retireInterruptedStart(
 }
 
 async function main() {
-  const id=process.argv[2],apply=process.argv[3]==='--retire';
-  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire]');
+  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',apply=process.argv[3]==='--retire'||descriptionDrift;
+  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -123,7 +169,7 @@ async function main() {
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
   const packet=apply
-    ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
+    ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift)
     : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
 }

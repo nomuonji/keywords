@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket, retireInterruptedStart } from './seo-interrupted-recovery.js';
+import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -77,3 +78,54 @@ for(const mode of ['ref','ref-race','closed-pr','changed','main-race']){
 assert.equal((await retireInterruptedStart(task,site,reader(),async()=>task,async()=>({...site,status:'paused'}),async()=>{throw Error('must not write')},clock)).kind,'blocked');
 await assert.rejects(retireInterruptedStart(task,site,reader(),async()=>task,async()=>site,async()=>{throw Error('revision conflict')},clock),/revision conflict/);
 console.log('Ordinary interrupted-start retirement: exact evidence, legacy claim provenance, CAS and immutable receipt readback; no routine Manager gate, replay, refused or uncertain retirement.');
+
+const post='---\ntitle: A\ndescription: old description\ntime: 5分\nbudget: 0円\n---\nbody\n';
+const updated=post.replace('old description','new description');
+assert.equal(onlyYohakuDescriptionDrift(post,updated),true);
+for(const bad of [
+ updated.replace('5分','10分'),updated.replace('0円','2000円'),updated.replace('body','different body'),
+ updated.replace('title: A','title: B'),updated.replace('description: new description','description: |\n  new description'),
+ updated.replace('description: new description','description: new description\ndescription: second'),
+ updated.replace('budget: 0円','budget: 0円\nbudget: 0円'),updated.replaceAll('\n','\r\n')
+]) assert.equal(onlyYohakuDescriptionDrift(post,bad),false);
+const driftPath='content/posts/fixture.md';
+const driftTask={...task,repo:'nomuonji/yohaku-blog',siteId:'yohaku',
+ gitOperationCheckpoint:{...task.gitOperationCheckpoint!,paths:[driftPath],detail:'Preflight. Remove misleading time/budget metadata only.'}};
+const driftSite={id:'yohaku',status:'active',repository:'nomuonji/yohaku-blog'};
+function file(text:string){
+ const bytes=Buffer.from(text,'utf8');
+ return {type:'file',path:driftPath,encoding:'base64',content:bytes.toString('base64'),size:bytes.length,
+   sha:createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex')};
+}
+function driftReader(mode='clean'){
+ let mainReads=0,refReads=0;
+ return async(path:string):Promise<unknown>=>{
+  if(path==='/repos/nomuonji/yohaku-blog')return {full_name:'nomuonji/yohaku-blog',default_branch:'main'};
+  if(path.endsWith('/git/ref/heads/main'))return{ref:'refs/heads/main',object:{sha:++mainReads===2&&mode==='main-race'?base:main}};
+  if(path.endsWith('/git/matching-refs/heads/seo/fixture'))return mode==='ref'||(++refReads===2&&mode==='ref-race')?[{ref:'refs/heads/seo/fixture'}]:[];
+  if(path.includes('/pulls?state=all'))return mode==='closed-pr'?[{number:1,state:'closed'}]:[];
+  if(path.includes('/contents/'+driftPath+'?ref=')){
+   if(path.endsWith(base))return file(post);
+   if(mode==='body')return file(updated.replace('body','changed'));
+   if(mode==='bad-blob')return {...file(updated),sha:blob};
+   if(mode==='missing-content')return {...file(updated),content:undefined};
+   return file(updated);
+  }
+  throw Error('unexpected read '+path);
+ };
+}
+assert.equal((await interruptedRetirementPacket(driftTask,driftSite,driftReader(),async()=>driftTask,clock)).kind,'blocked');
+const driftPacket=await interruptedRetirementPacket(driftTask,driftSite,driftReader(),async()=>driftTask,clock,true);
+assert.equal(driftPacket.kind,'retirement_candidate');
+if(driftPacket.kind==='retirement_candidate')assert.deepEqual(driftPacket.paths,[{path:driftPath,blob:file(post).sha,currentBlob:file(updated).sha,drift:'description_only'}]);
+for(const mode of ['ref','ref-race','closed-pr','main-race','body','bad-blob','missing-content'])assert.equal((await interruptedRetirementPacket(driftTask,driftSite,driftReader(mode),async()=>driftTask,clock,true)).kind,'blocked',mode);
+const wrongScope={...driftTask,gitOperationCheckpoint:{...driftTask.gitOperationCheckpoint!,detail:'Update description.'}};
+assert.equal((await interruptedRetirementPacket(wrongScope,driftSite,driftReader(),async()=>wrongScope,clock,true)).kind,'blocked');
+let driftCurrent=driftTask,driftWrites=0;
+const driftResult=await retireInterruptedStart(driftTask,driftSite,driftReader(),async()=>driftCurrent,async()=>driftSite,async input=>{
+ driftWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ driftCurrent={...driftTask,status:'superseded',revision:driftTask.revision+1,executionClaim:null};
+},clock,true);
+assert.equal(driftResult.kind,'retired');
+assert.equal(driftWrites,1);
