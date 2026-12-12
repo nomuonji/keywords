@@ -166,3 +166,76 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
+
+/* Pages aliases may live beyond the first page. Exercise the public diagnostic
+ * with realistic API responses, not a string check or a production request. */
+{
+  const { cloudflarePagesSiteStatus } = await import('../packages/commands/src/cloudflare-pages.js');
+  const oldAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const oldToken = process.env.CLOUDFLARE_API_TOKEN;
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-pages-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'test-pages-token';
+  const site = {
+    id: 'wiki-shikaku-wiki', repository: 'nomuonji/shikaku-wiki',
+    productionUrl: 'https://shikaku.antonbase.com/', deploymentProvider: 'cloudflare_pages'
+  };
+  const alias = {
+    name: 'shikaku-catalog', domains: ['shikaku.antonbase.com'],
+    source: { config: { owner: 'nomuonji', repo_name: 'shikaku-wiki' } }
+  };
+  const fillers = Array.from({ length: 10 }, (_, i) => ({ name: 'other-' + i }));
+  let mode: 'unique' | 'ambiguous' | 'partial' | 'repeat' = 'unique';
+  let pages: number[] = [];
+  let deploymentReads = 0;
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.equal(init?.method ?? 'GET', 'GET');
+      const url = new URL(String(input));
+      assert.equal(url.hostname, 'api.cloudflare.com');
+      const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
+        status, headers: { 'content-type': 'application/json' }
+      });
+      if (url.pathname.endsWith('/pages/projects/shikaku-wiki')) {
+        return json({ success: false, errors: [{ code: 8000007, message: 'Project not found' }] }, 404);
+      }
+      if (url.pathname.endsWith('/pages/projects')) {
+        const page = Number(url.searchParams.get('page') ?? '1');
+        assert.equal(url.searchParams.get('per_page'), '10');
+        pages.push(page);
+        const first = mode === 'ambiguous' ? [alias, ...fillers.slice(1)] : fillers;
+        const second = mode === 'ambiguous' ? [{ ...alias, name: 'another-alias' }]
+          : mode === 'repeat' ? [fillers[0]] : mode === 'partial' ? [] : [alias];
+        const result = page === 1 ? first : second;
+        return json({ success: true, result, result_info: {
+          page, per_page: 10, count: result.length, total_count: 11, total_pages: 2
+        } });
+      }
+      if (url.pathname.endsWith('/pages/projects/shikaku-catalog/deployments')) {
+        deploymentReads++;
+        return json({ success: true, result: [{ id: 'production-receipt', environment: 'production' }] });
+      }
+      throw Error('Unexpected diagnostic request: ' + url.pathname);
+    };
+    const args = { siteId: site.id, environment: 'production', limit: 2 };
+    const resolved = await cloudflarePagesSiteStatus(args, site, []);
+    assert.equal(resolved.cloudflare.projectResolution, 'repository_list_exact');
+    assert.equal(resolved.cloudflare.project?.name, 'shikaku-catalog');
+    assert.deepEqual(pages, [1, 2]);
+    assert.equal(deploymentReads, 1);
+    for (const bad of ['ambiguous', 'partial', 'repeat'] as const) {
+      mode = bad;
+      pages = [];
+      await assert.rejects(() => cloudflarePagesSiteStatus(args, site, []),
+        bad === 'ambiguous' ? /ambiguous diagnostic lookup/ : bad === 'partial' ? /pagination is incomplete/ : /duplicate project/);
+      assert.deepEqual(pages, [1, 2]);
+      assert.equal(deploymentReads, 1, 'unsafe inventory must not proceed to deployment reads');
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (oldAccount === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = oldAccount;
+    if (oldToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = oldToken;
+  }
+  console.log('Cloudflare Pages alias pagination: late match, ambiguous match, incomplete and duplicate pages');
+}
