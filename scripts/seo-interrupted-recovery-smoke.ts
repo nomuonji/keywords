@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift } from './seo-interrupted-recovery.js';
+import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -129,3 +129,48 @@ const driftResult=await retireInterruptedStart(driftTask,driftSite,driftReader()
 },clock,true);
 assert.equal(driftResult.kind,'retired');
 assert.equal(driftWrites,1);
+
+const invalidHead='d'.repeat(40),legacyBuild='import fs from "node:fs";\n'+('console.log("build");\n'.repeat(60));
+const invalidTask={...task,gitOperationCheckpoint:null,
+ history:[{event:'ready'},{event:'worker_claimed'},{event:'worker_reclaimed',actor:'seo_worker',detail:'Reclaimed stale work with run old-worker; previous claim earlier.'}],
+ executionClaim:{...task.executionClaim!,actor:'seo_worker',runId:'old-worker'},
+ deliveryHandoff:{state:'push_pending',branch:'seo/fixture',baseSha:base,headSha:invalidHead,prNumber:null,prUrl:null,handedOffAt:null,lastError:'',
+ updatedAt:'2026-10-26T00:00:00Z',validationSummary:'Action-Branch-Handoff: v1\nNote on intermediate build.mjs placeholder to be restored.'}} as unknown as SeoTaskRecord;
+function invalidReader(mode='clean'){
+ let refReads=0;
+ const bfile=(s:string)=>({...file(s),path:'build.mjs'});
+ return async(p:string):Promise<unknown>=>{
+  if(p==='/repos/nomuonji/site')return{full_name:'nomuonji/site',default_branch:'main'};
+  if(p.endsWith('/git/ref/heads/main'))return{ref:'refs/heads/main',object:{sha:main}};
+  if(p.endsWith('/git/matching-refs/heads/seo/fixture'))return [{ref:'refs/heads/seo/fixture',object:{sha:mode==='wrong-head'||(++refReads===2&&mode==='ref-race')?base:invalidHead}}];
+  if(p.includes('/pulls?state=all'))return mode==='pr'?[{number:1,state:'closed'}]:[];
+  if(p.includes('/compare/'))return{status:mode==='not-diverged'?'behind':'diverged',ahead_by:2,behind_by:3,merge_base_commit:{sha:base}};
+  if(p.includes('/contents/build.mjs?ref=')){
+   if(p.endsWith(invalidHead))return mode==='bad-blob'?{...bfile('DUMMY_FOR_SIZE'),sha:blob}:bfile(mode==='not-placeholder'?'legitimate file':'DUMMY_FOR_SIZE');
+   return bfile(mode==='current-placeholder'?'DUMMY_FOR_SIZE':legacyBuild);
+  }
+  throw Error('unexpected read '+p);
+ };
+}
+assert.equal((await invalidLegacyDeliveryPacket(invalidTask,site,invalidReader(),async()=>invalidTask,clock)).kind,'retirement_candidate');
+for(const mode of ['wrong-head','ref-race','pr','not-diverged','bad-blob','not-placeholder','current-placeholder'])
+ assert.equal((await invalidLegacyDeliveryPacket(invalidTask,site,invalidReader(mode),async()=>invalidTask,clock)).kind,'blocked',mode);
+for(const patch of [
+ {gitOperationCheckpoint:task.gitOperationCheckpoint},
+ {history:[...invalidTask.history,{event:'worker_operation_refused'}]},
+ {history:[...invalidTask.history,{event:'delivery_pr_opened'}]},
+ {executionClaim:{...invalidTask.executionClaim!,expiresAt:'2026-12-13T00:00:00Z'}},
+ {deliveryHandoff:{...invalidTask.deliveryHandoff,validationSummary:'Action-Branch-Handoff: v1\nNo placeholder'}},
+]) {
+ const invalid={...invalidTask,...patch} as SeoTaskRecord;
+ assert.equal((await invalidLegacyDeliveryPacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked');
+}
+assert.equal((await invalidLegacyDeliveryPacket(invalidTask,site,invalidReader(),async()=>({...invalidTask,revision:6}),clock)).kind,'blocked');
+let legacyCurrent=invalidTask,legacyWrites=0;
+const invalidRetired=await retireInvalidLegacyDelivery(invalidTask,site,invalidReader(),async()=>legacyCurrent,async()=>site,async input=>{
+ legacyWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ legacyCurrent={...invalidTask,status:'superseded',revision:invalidTask.revision+1,executionClaim:null};
+},clock);
+assert.equal(invalidRetired.kind,'retired');
+assert.equal(legacyWrites,1);

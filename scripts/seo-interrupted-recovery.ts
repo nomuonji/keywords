@@ -155,9 +155,79 @@ export async function retireInterruptedStart(
   return {...packet,kind:'retired' as const,retiredRevision:result.revision};
 }
 
+
+// Separate terminal disposition for a legacy delivery with a proven destructive
+// placeholder. Never repair/relabel the old handoff or delete its remote ref.
+export async function invalidLegacyDeliveryPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
+  const h=task.deliveryHandoff,c=task.executionClaim;
+  const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
+  if(task.status!=='in_progress'||site.status!=='active'||site.id!==task.siteId||site.repository!==task.repo
+      ||!/^nomuonji\/[A-Za-z0-9_.-]+$/.test(task.repo)||task.repo==='nomuonji/moteru-lab'
+      ||!(/^[A-Za-z0-9_-]{1,100}$/.test(task.id)))return blocked('inactive, restricted or mismatched site');
+  if(task.gitOperationCheckpoint!==null||h.state!=='push_pending'||h.branch!=='seo/'+task.id
+      ||!sha(h.baseSha)||!sha(h.headSha)||h.baseSha===h.headSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError
+      ||!h.validationSummary.startsWith('Action-Branch-Handoff: v1\n')
+      ||!h.validationSummary.endsWith('Note on intermediate build.mjs placeholder to be restored.')
+      ||hasRecordedSeoTaskRefusal(task))return blocked('not the known unfinished legacy placeholder handoff');
+  if(!c||!Number.isFinite(clock)||!Number.isFinite(Date.parse(c.expiresAt))||Date.parse(c.expiresAt)>clock
+      ||!Number.isFinite(Date.parse(h.updatedAt??''))||Date.parse(h.updatedAt??'')>clock
+      ||!['seo_worker','chatgpt_seo_worker'].includes(c.actor))return blocked('active or unproven expired claim');
+  const allowed=new Set(['ready','worker_claimed','worker_reclaimed']);
+  if(!task.history.every(e=>allowed.has(e.event))
+      ||!task.history.some(e=>e.event==='worker_reclaimed'&&e.actor===c.actor&&e.detail.includes('run '+c.runId+';')))
+    return blocked('unclassified history or claim');
+  const prefix='/repos/'+task.repo;
+  const info=obj(await read(prefix));
+  if(info.full_name!==task.repo||info.archived===true||!['main','master'].includes(String(info.default_branch)))
+    return blocked('repository identity/default branch unproven');
+  const getMain=async()=>{const v=obj(await read(prefix+'/git/ref/heads/'+info.default_branch));return v.ref==='refs/heads/'+info.default_branch&&sha(obj(v.object).sha)?obj(v.object).sha as string:null;};
+  const exactRemote=async()=>{
+    const refs=await read(prefix+'/git/matching-refs/heads/'+h.branch);
+    const prs=await read(prefix+'/pulls?state=all&head='+encodeURIComponent('nomuonji:'+h.branch)+'&per_page=100');
+    return Array.isArray(refs)&&refs.length===1&&obj(refs[0]).ref==='refs/heads/'+h.branch
+      &&obj(obj(refs[0]).object).sha===h.headSha&&Array.isArray(prs)&&prs.length===0;
+  };
+  const main=await getMain();
+  if(!main||main===h.headSha||!await exactRemote())return blocked('branch/PR/main mismatch');
+  const comparison=obj(await read(prefix+'/compare/'+main+'...'+h.headSha));
+  if(comparison.status!=='diverged'||typeof comparison.ahead_by!=='number'||comparison.ahead_by<1
+      ||typeof comparison.behind_by!=='number'||comparison.behind_by<1
+      ||!sha(obj(comparison.merge_base_commit).sha))return blocked('legacy branch ancestry unproven');
+  const filePath=prefix+'/contents/build.mjs?ref=';
+  const old=obj(await read(filePath+h.headSha)),current=obj(await read(filePath+main)),original=obj(await read(filePath+h.baseSha));
+  if([old,current,original].some(v=>v.type!=='file'||v.path!=='build.mjs'))return blocked('file identity unproven');
+  const a=verifiedText(old),b=verifiedText(current),d=verifiedText(original);
+  if(a!=='DUMMY_FOR_SIZE'||!b||!d||b.length<1000||d.length<1000||old.sha===current.sha||old.sha===original.sha)
+    return blocked('exact destructive placeholder not proven');
+  const latest=await readTask();
+  if(!isDeepStrictEqual(latest,task)||await getMain()!==main||!await exactRemote())
+    return blocked('task/ref changed during observation');
+  return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
+    observedAt:new Date(clock).toISOString(),branch:h.branch,headSha:h.headSha,originalBase:h.baseSha,currentMain:main,
+    expiredClaimAt:c.expiresAt,allStatePullRequests:0,invalidPath:'build.mjs',invalidBlob:old.sha,
+    currentBlob:current.sha,originalBlob:original.sha,disposition:'invalid_legacy_delivery_retirement_eligible',
+    limitations:'Exact placeholder proven; preserve existing ref and receipt. No PR exists. No replay, ref deletion, merge or completion. Independently replan only from current main under ordinary eligibility.'};
+}
+export async function retireInvalidLegacyDelivery(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,
+  readSite:()=>Promise<Site>,update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>,clock:number) {
+  const packet=await invalidLegacyDeliveryPacket(task,site,read,readTask,clock);
+  if(packet.kind!=='retirement_candidate')return packet;
+  const latestSite=await readSite();
+  if(latestSite.id!==site.id||latestSite.status!=='active'||latestSite.repository!==site.repository)
+    return {kind:'blocked' as const,id:task.id,revision:task.revision,reason:'site changed during observation'};
+  await update({id:task.id,expectedRevision:task.revision,status:'superseded',
+    appendHistory:{actor:'seo_interrupted_recovery',event:'invalid_legacy_delivery_retired',detail:JSON.stringify(packet)}});
+  const result=await readTask();
+  if(result.status!=='superseded'||result.revision!==task.revision+1||result.executionClaim!==null
+      ||!isDeepStrictEqual(result.gitOperationCheckpoint,task.gitOperationCheckpoint)
+      ||!isDeepStrictEqual(result.deliveryHandoff,task.deliveryHandoff))
+    throw Error('Invalid legacy delivery retirement receipt mismatch; do not retry or create successor');
+  return {...packet,kind:'retired' as const,retiredRevision:result.revision};
+}
+
 async function main() {
-  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',apply=process.argv[3]==='--retire'||descriptionDrift;
-  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift]');
+  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy;
+  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -168,7 +238,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=apply
+  const packet=invalidLegacy
+    ? await retireInvalidLegacyDelivery(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
+    : apply
     ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift)
     : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
