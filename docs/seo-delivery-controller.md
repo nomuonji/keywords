@@ -7,11 +7,11 @@ Owner 2026-12-10: central delivery is a fallback, not a mandatory path for a cap
 
 ## Ownership
 
-For new Tasks (created on or after 2026-10-13T05:50:00Z), **both ChatGPT and Groq Workers** stop after:
+For new Tasks using the **central fallback** (not a directly validated repository batch), both supported Worker runtimes stop after:
 
 `implementation -> validation -> unreferenced Git commit object -> deliveryHandoff.state=push_pending`
 
-They must not create/update refs. Central Actions independently validates the checkpoint and Git object and owns:
+Prepared-commit fallback Workers must not create/update refs. New central checkpoint admission shares the controller's allowed-path contract and rejects noncanonical claims, invalid full SHAs and malformed transport receipts before queueing. This is an early failure, not authorization to bypass the central checks or replay old work. Direct release retains its separate same-run receipt. Central Actions independently validates the checkpoint and Git object and owns:
 
 `push_pending -> non-force seo/* ref update + SHA readback -> branch_ready -> PR -> CI -> merge -> completed`
 

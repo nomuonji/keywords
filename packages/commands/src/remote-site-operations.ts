@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
+import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
@@ -1393,6 +1394,8 @@ export async function seoTaskUpdate(input: unknown) {
     if (checkpointPatch.branch !== `seo/${current.id}`) {
       throw new Error('Git checkpoint requires the exact task-bound branch');
     }
+    const admissionError = centralCheckpointAdmissionError(checkpointPatch, current.executionClaim.actor);
+    if (admissionError) throw new Error(admissionError);
     const sameIdentity = previousCheckpoint
       && previousCheckpoint.transport === checkpointPatch.transport
       && previousCheckpoint.branch === checkpointPatch.branch
@@ -1447,6 +1450,13 @@ export async function seoTaskUpdate(input: unknown) {
       && (hasRecordedSeoTaskRefusal(current)
           || previousCheckpoint?.phase === 'refused' || previousCheckpoint?.phase === 'review_required')) {
     throw new Error('Unresolved safety or authorization review prohibits handoff');
+  }
+
+  // Reject deterministic malformed fallback handoffs before persisting a dispatchable queue record.
+  // Historical error amendments preserve immutable receipts; direct merges and old checkpoint-less deliveries retain their existing contract.
+  if (deliveryPatch?.state === 'push_pending' && checkpointPatch?.phase === 'handed_off' && !errorAmendment) {
+    const admissionError = centralHandoffAdmissionError(checkpointPatch, deliveryPatch, current.executionClaim?.actor, appendHistory);
+    if (admissionError) throw new Error(admissionError);
   }
 
   const terminalTransition = Boolean(patch.status && ['completed', 'cancelled', 'superseded'].includes(patch.status));
