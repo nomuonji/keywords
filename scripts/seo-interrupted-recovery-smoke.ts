@@ -268,3 +268,70 @@ const emptyRetired=await retireInterruptedStart(emptyTask,site,emptyReader(),asy
 },clock,false,false,true);
 assert.equal(emptyRetired.kind,'retired');assert.equal(emptyWrites,1);
 console.log('Empty verified-branch start: preserved exact base ref, unchanged article, no all-state PR, same original expired claim; terminal-only recovery.');
+
+const intentPath='src/content/blog/fixture.mdx',intentHead='e'.repeat(40);
+const intentClaim={...emptyClaim,heartbeatAt:'2026-10-22T00:00:03Z'};
+const intentCp={...emptyCp,phase:'handoff_intent' as const,transport:'prepared' as const,paths:[intentPath],headSha:intentHead,detail:'Verified source-backed candidate; no ref created.'};
+const intentTask={...task,executionClaim:intentClaim,gitOperationCheckpoint:intentCp,history:[
+ {event:'ready',actor:'chatgpt_scheduler',at:'2026-10-14T00:00:00Z'},
+ {...oldClaim,actor:'seo_worker'},
+ {event:'git_checkpoint_started',actor:'seo_worker',at:'2026-10-22T00:00:01Z'},
+ {event:'git_checkpoint_handoff_intent',actor:'seo_worker',at:'2026-10-22T00:00:03Z',detail:'Verified prepared commit '+intentHead}
+]} as unknown as SeoTaskRecord;
+const version=(s:string)=>({...file(s),path:intentPath});
+const originalVersion=version('old article'),currentVersion=version('current article'),candidateVersion=version('old prepared candidate');
+function intentReader(mode='clean'){
+ let mainReads=0,refReads=0;
+ return async(p:string)=>{
+  if(p==='/repos/nomuonji/site')return{full_name:'nomuonji/site',default_branch:'main'};
+  if(p.endsWith('/git/ref/heads/main'))return{ref:'refs/heads/main',object:{sha:++mainReads===2&&mode==='main-race'?base:main}};
+  if(p.endsWith('/git/matching-refs/heads/seo/fixture'))return mode==='ref'||(++refReads===2&&mode==='ref-race')?[{ref:'refs/heads/seo/fixture'}]:[];
+  if(p.includes('/pulls?state=all'))return mode==='closed-pr'?[{number:1,state:'closed'}]:[];
+  if(p.endsWith('/git/commits/'+intentHead))return{sha:intentHead,parents:mode==='two-parents'?[{sha:base},{sha:main}]:[{sha:mode==='wrong-parent'?main:base}]};
+  if(p.endsWith('/compare/'+base+'...'+main))return{status:mode==='main-diverged'?'diverged':'ahead',behind_by:mode==='main-diverged'?1:0,ahead_by:5,merge_base_commit:{sha:base}};
+  if(p.endsWith('/compare/'+base+'...'+intentHead))return{status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[
+    {filename:mode==='wrong-path'?'other.mdx':intentPath,status:mode==='renamed'?'renamed':'modified',sha:mode==='wrong-blob'?blob:candidateVersion.sha},...(mode==='extra-file'?[{filename:'other.mdx',status:'modified',sha:blob}]:[])]};
+  if(p.endsWith('/compare/'+main+'...'+intentHead))return{status:mode==='merged'?'behind':'diverged',ahead_by:mode==='merged'?0:1,behind_by:5,merge_base_commit:{sha:base}};
+  if(p.includes('/contents/'+intentPath+'?ref=')){
+    if(p.endsWith(base))return originalVersion;
+    if(p.endsWith(intentHead))return mode==='bad-bytes'?{...candidateVersion,content:originalVersion.content}:candidateVersion;
+    return mode==='unchanged'?originalVersion:mode==='already-applied'?candidateVersion:currentVersion;
+  }
+  throw Error('unexpected '+p);
+ };
+}
+assert.equal((await interruptedRetirementPacket(intentTask,site,intentReader(),async()=>intentTask,clock)).kind,'blocked');
+const intentPacket=await interruptedRetirementPacket(intentTask,site,intentReader(),async()=>intentTask,clock,false,false,false,true);
+assert.equal(intentPacket.kind,'retirement_candidate');
+if(intentPacket.kind==='retirement_candidate'){
+ assert.equal(intentPacket.preparedHead,intentHead);
+ assert.deepEqual(intentPacket.paths,[{path:intentPath,blob:originalVersion.sha,currentBlob:currentVersion.sha,preparedBlob:candidateVersion.sha,drift:'abandoned_prepared_intent'}]);
+}
+for(const mode of ['ref','ref-race','closed-pr','main-race','two-parents','wrong-parent','main-diverged','wrong-path','renamed','wrong-blob','extra-file','merged','bad-bytes','unchanged','already-applied']){
+ const v=await retireInterruptedStart(intentTask,site,intentReader(mode),async()=>intentTask,async()=>site,async()=>{throw Error('must not write')},clock,false,false,false,true);
+ assert.equal(v.kind,'blocked',mode);
+}
+for(const patch of [
+ {executionClaim:{...intentClaim,runId:'other'}},
+ {executionClaim:{...intentClaim,expiresAt:'2026-12-13T00:00:00Z'}},
+ {executionClaim:{...intentClaim,heartbeatAt:'2026-10-22T00:00:04Z'}},
+ {gitOperationCheckpoint:{...intentCp,transport:'verified_branch'}},
+ {gitOperationCheckpoint:{...intentCp,paths:['build.mjs']}},
+ {history:[...intentTask.history,{event:'worker_operation_refused'}]},
+ {history:[...intentTask.history,{event:'merge_transport_error'}]},
+ {history:intentTask.history.map((e,i)=>i===3?{...e,detail:'Uncertain handoff'}:e)},
+ {deliveryHandoff:{...intentTask.deliveryHandoff,state:'push_pending'}}
+]){
+ const invalid={...intentTask,...patch} as SeoTaskRecord;
+ assert.equal((await interruptedRetirementPacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock,false,false,false,true)).kind,'blocked');
+}
+assert.equal((await interruptedRetirementPacket(intentTask,site,intentReader(),async()=>({...intentTask,revision:6}),clock,false,false,false,true)).kind,'blocked');
+let intentCurrent=intentTask,intentWrites=0;
+const intentRetired=await retireInterruptedStart(intentTask,site,intentReader(),async()=>intentCurrent,async()=>site,async input=>{
+ intentWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ assert.equal((input as {status:string}).status,'superseded');
+ intentCurrent={...intentTask,status:'superseded',revision:intentTask.revision+1,executionClaim:null};
+},clock,false,false,false,true);
+assert.equal(intentRetired.kind,'retired');assert.equal(intentWrites,1);
+console.log('Abandoned prepared intent: exact original run, sole-parent candidate, three distinct verified versions, no ref/PR; terminal-only, no replay.');
