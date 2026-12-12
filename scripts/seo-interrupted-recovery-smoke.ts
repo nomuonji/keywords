@@ -35,6 +35,26 @@ assert.equal((await interruptedRetirementPacket(task,{...site,status:'paused'},a
 await assert.rejects(interruptedRetirementPacket(task,site,async()=>{throw Error('HTTP 403')},async()=>task,clock),/HTTP 403/);
 const legacy={...task,history:task.history.filter(e=>e.event!=='git_checkpoint_started')};
 assert.equal((await interruptedRetirementPacket(legacy,site,reader(),async()=>legacy,clock)).kind,'retirement_candidate');
+// The legacy spelling is not a generic allowlist entry. Its actor, claim,
+// exact preflight form, base prefix, timing and absence of other events are required.
+const oldClaim={event:'worker_claimed',actor:'chatgpt_seo_worker',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.',at:'2026-10-22T00:00:00Z'};
+const oldStart={event:'git_operation_started',actor:'chatgpt_seo_worker',detail:'Prepared-commit transport selected before claim. Base aaaaaaaa; target fixture only; central exact-SHA CI and production remain pending.',at:'2026-10-22T00:00:01Z'};
+const legacyStart={...task,history:[{event:'ready'},oldClaim,oldStart]} as unknown as SeoTaskRecord;
+assert.equal((await interruptedRetirementPacket(legacyStart,site,reader(),async()=>legacyStart,clock)).kind,'retirement_candidate');
+for(const patch of [
+ {history:[{event:'ready'},oldClaim,{...oldStart,actor:'unknown'}]},
+ {history:[{event:'ready'},oldClaim,{...oldStart,detail:oldStart.detail.replace('aaaaaaaa','bbbbbbbb')}]},
+ {history:[{event:'ready'},oldClaim,{...oldStart,detail:'Uncertain Git mutation'}]},
+ {history:[{event:'ready'},oldClaim,{...oldStart,at:'2026-10-21T23:59:59Z'}]},
+ {history:[{event:'ready'},oldStart,oldClaim]},
+ {history:[{event:'ready'},oldClaim,oldStart,oldStart]},
+ {history:[...legacyStart.history,{event:'worker_operation_refused'}]},
+ {history:[...legacyStart.history,{event:'merge_transport_error'}]},
+]) {
+ const invalid={...legacyStart,...patch} as unknown as SeoTaskRecord;
+ assert.equal((await interruptedRetirementPacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked');
+}
+for(const mode of ['ref','ref-race','closed-pr','changed','main-race'])assert.equal((await interruptedRetirementPacket(legacyStart,site,reader(mode),async()=>legacyStart,clock)).kind,'blocked',mode);
 const noClaim={...task,history:task.history.filter(e=>e.event!=='worker_claimed')};
 assert.equal((await interruptedRetirementPacket(noClaim,site,reader(),async()=>noClaim,clock)).kind,'blocked');
 let current=legacy;
