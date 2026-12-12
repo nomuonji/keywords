@@ -29,6 +29,25 @@ function isOrdinaryHistory(task:Task) {
     && task.history.indexOf(event)>task.history.indexOf(claim)
     && task.history.every(e=>e===event||allowedEvents.has(e.event));
 }
+// An old verified-branch start may have created exactly its initial ref,
+// but no implementation commit. Only retire this exact, ordinary history;
+// never re-use/delete the ref or promote the abandoned operation.
+function emptyVerifiedStartHistory(task:Task):boolean {
+  const cp=task.gitOperationCheckpoint, claim=task.executionClaim;
+  if(!cp||!claim||claim.actor!=='seo_worker'||cp.paths.length!==1||!/\.(md|mdx)$/.test(cp.paths[0])
+    ||cp.detail!=='Started Git checkpoint for verified_branch transport from main HEAD. Will create seo/<task-id> branch and push one file change.')return false;
+  const h=task.history;
+  if(h.length!==6||h[0].event!=='ready'||h[1].event!=='cooldown_boundary'||h[1].actor!=='seo_manager'
+    ||h[2].event!=='cooldown_deferred'||h[2].actor!=='seo_manager'
+    ||h[3].event!=='revalidated_and_reopened'||h[3].actor!=='chatgpt-seo-planner'
+    ||h[4].event!=='worker_claimed'||h[4].actor!==claim.actor||!h[4].detail.includes('run '+cp.runId+';')
+    ||h[5].event!=='git_checkpoint_started'||h[5].actor!==claim.actor
+    ||h[5].detail!=='Started Git operation checkpoint phase=started for verified_branch transport on '+cp.branch+' from base '+cp.baseSha+'. Path: '+cp.paths[0]+'.')return false;
+  const times=h.map(e=>Date.parse(e.at));
+  return times.every((t,i)=>Number.isFinite(t)&&(i===0||t>=times[i-1]))&&times[4]===Date.parse(claim.claimedAt)
+    &&times[5]<=Date.parse(cp.updatedAt)&&Date.parse(cp.updatedAt)<=Date.parse(claim.expiresAt);
+}
+
 const safePath=(p:string)=>!!p&&p.length<=240&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&!/[\u0000-\u001f\u007f]/.test(part));
 
 // Explicit, case-bounded administrative disposition for the historical
@@ -70,13 +89,13 @@ function verifiedText(file:Obj):string|null {
 /** This packet is NOT an authorization, approval, write receipt or proof
  * that no dangling Git objects exist. It is a bounded read-only observation
  * for bounded administrative retirement under the current owner policy. */
-export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number,allowDescriptionDrift=false,allowStaleSource=false) {
+export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number,allowDescriptionDrift=false,allowStaleSource=false,allowEmptyVerifiedBranch=false) {
   const cp=task.gitOperationCheckpoint, h=task.deliveryHandoff, claim=task.executionClaim;
   const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
   if (task.status!=='in_progress'||site.status!=='active'||site.id!==task.siteId||site.repository!==task.repo
       ||!/^nomuonji\/[A-Za-z0-9_.-]+$/.test(task.repo)||task.repo==='nomuonji/moteru-lab'
       ||!(/^[A-Za-z0-9_-]{1,100}$/.test(task.id))) return blocked('inactive, restricted, or mismatched task/site');
-  if (!cp||cp.phase!=='started'||cp.transport!=='prepared'||cp.headSha!==null||!sha(cp.baseSha)
+  if (!cp||cp.phase!=='started'||cp.transport!==(allowEmptyVerifiedBranch?'verified_branch':'prepared')||cp.headSha!==null||!sha(cp.baseSha)
       ||cp.branch!=='seo/'+task.id||!cp.paths.length||cp.paths.length>50
       ||new Set(cp.paths).size!==cp.paths.length||!cp.paths.every(safePath)) return blocked('not a never-handed-off prepared start');
   if (!claim||claim.runId!==cp.runId||!Number.isFinite(clock)||!Number.isFinite(Date.parse(claim.expiresAt))||Date.parse(claim.expiresAt)>clock
@@ -84,7 +103,8 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   if (h.state!=='none'||h.branch||h.headSha||h.baseSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError||h.validationSummary
       ||hasRecordedSeoTaskRefusal(task)
       ||!task.history.some(e=>e.event==='worker_claimed' && typeof e.detail==='string' && e.detail.includes('run '+cp.runId+';'))
-      ||!isOrdinaryHistory(task)) return blocked('handoff, refusal, or unclassified history');
+      ||!(allowEmptyVerifiedBranch?emptyVerifiedStartHistory(task):isOrdinaryHistory(task))) return blocked('handoff, refusal, or unclassified history');
+  if(allowEmptyVerifiedBranch&&(allowDescriptionDrift||allowStaleSource))return blocked('incompatible retirement modes');
   const prefix='/repos/'+task.repo;
   const repoInfo=obj(await read(prefix));
   if (repoInfo.full_name!==task.repo||repoInfo.archived===true||typeof repoInfo.default_branch!=='string'
@@ -95,7 +115,9 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   const prPath=prefix+'/pulls?state=all&head='+encodeURIComponent('nomuonji:'+cp.branch)+'&per_page=100';
   const noRemote=async()=> {
     const refs=await read(refPath),prs=await read(prPath);
-    return Array.isArray(refs)&&refs.length===0&&Array.isArray(prs)&&prs.length===0;
+    return Array.isArray(refs)&&Array.isArray(prs)&&prs.length===0&&(allowEmptyVerifiedBranch
+      ? refs.length===1&&obj(refs[0]).ref==='refs/heads/'+cp.branch&&obj(obj(refs[0]).object).sha===cp.baseSha
+      : refs.length===0);
   };
   const current=await getMain();
   if (!current||!await noRemote()) return blocked('existing or unproven branch/PR');
@@ -109,7 +131,7 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
     && task.history.filter(e=>e.event==='worker_claimed' && e.actor===claim.actor
       && typeof e.detail==='string' && e.detail.includes('run '+cp.runId+';')).length===1;
   if(allowStaleSource&&!staleSourceScope)return blocked('stale source retirement scope or original claim unproven');
-  if(staleSourceScope&&current!==cp.baseSha){
+  if((staleSourceScope||allowEmptyVerifiedBranch)&&current!==cp.baseSha){
     const ancestry=obj(await read(prefix+'/compare/'+cp.baseSha+'...'+current));
     if(ancestry.status!=='ahead'||ancestry.behind_by!==0||typeof ancestry.ahead_by!=='number'
        ||ancestry.ahead_by<1||obj(ancestry.merge_base_commit).sha!==cp.baseSha)
@@ -149,8 +171,11 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
      ||await getMain()!==current||!await noRemote()) return blocked('task/ref changed during observation');
   return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
     observedAt:new Date(clock).toISOString(),checkpointRunId:cp.runId,expiredClaimAt:claim.expiresAt,branch:cp.branch,
-    originalBase:cp.baseSha,currentMain:current,paths:fingerprints,branchMatches:0,allStatePullRequests:0,
-    disposition:'ordinary_administrative_retirement_eligible',limitations:staleSourceScope
+    originalBase:cp.baseSha,currentMain:current,paths:fingerprints,branchMatches:allowEmptyVerifiedBranch?1:0,allStatePullRequests:0,
+    ...(allowEmptyVerifiedBranch?{emptyBranchHead:cp.baseSha}:{}),
+    disposition:'ordinary_administrative_retirement_eligible',limitations:allowEmptyVerifiedBranch
+      ? 'Exact original task ref still equals original base; no PR or implementation commit reachable on it, target source unchanged and main forward ancestry checked. Preserve ref/checkpoint; retire only old attempt, no replay or merge. Replan from current main only if independently eligible.'
+      : staleSourceScope
       ? 'No reachable task ref or PR observed; same expired original run, verified forward ancestry and full changed text blob hashes. Dangling objects and historical actions cannot be excluded. Retire the attempt only, not the article defect. Preserve old receipt; independently reassess current main and plan only if still needed. No replay, merge or completion.'
       : 'No reachable task ref or PR observed; unchanged target blobs or explicitly verified disjoint description-only drift. Dangling objects and historical actions cannot be excluded. Preserve old receipt; never restart, replay, hand off or mark complete. Replan only through ordinary scoped intake if the defect independently remains.'};
 }
@@ -158,9 +183,9 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
 // Only an administrative transition. No Git write, replay or automatic successor.
 export async function retireInterruptedStart(
   task:Task, site:Site, read:Read, readTask:()=>Promise<Task>,
-  readSite:()=>Promise<Site>, update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>, clock:number,allowDescriptionDrift=false,allowStaleSource=false
+  readSite:()=>Promise<Site>, update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>, clock:number,allowDescriptionDrift=false,allowStaleSource=false,allowEmptyVerifiedBranch=false
 ) {
-  const packet=await interruptedRetirementPacket(task,site,read,readTask,clock,allowDescriptionDrift,allowStaleSource);
+  const packet=await interruptedRetirementPacket(task,site,read,readTask,clock,allowDescriptionDrift,allowStaleSource,allowEmptyVerifiedBranch);
   if(packet.kind!=='retirement_candidate')return packet;
   const latestSite=await readSite();
   if(latestSite.id!==site.id||latestSite.status!=='active'||latestSite.repository!==site.repository)
@@ -248,8 +273,8 @@ export async function retireInvalidLegacyDelivery(task:Task,site:Site,read:Read,
 }
 
 async function main() {
-  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource;
-  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source]');
+  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified;
+  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -263,7 +288,7 @@ async function main() {
   const packet=invalidLegacy
     ? await retireInvalidLegacyDelivery(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
     : apply
-    ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift,staleSource)
+    ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift,staleSource,emptyVerified)
     : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
 }

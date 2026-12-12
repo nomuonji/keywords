@@ -213,3 +213,58 @@ const invalidRetired=await retireInvalidLegacyDelivery(invalidTask,site,invalidR
 },clock);
 assert.equal(invalidRetired.kind,'retired');
 assert.equal(legacyWrites,1);
+
+const emptyPath='docs/fixture.md';
+const emptyClaim={...task.executionClaim!,actor:'seo_worker',claimedAt:'2026-10-22T00:00:00Z',expiresAt:'2026-10-22T01:00:00Z'};
+const emptyCp={...task.gitOperationCheckpoint!,transport:'verified_branch' as const,paths:[emptyPath],updatedAt:'2026-10-22T00:00:02Z',detail:'Started Git checkpoint for verified_branch transport from main HEAD. Will create seo/<task-id> branch and push one file change.'};
+const emptyTask={...task,executionClaim:emptyClaim,gitOperationCheckpoint:emptyCp,history:[
+ {event:'ready',at:'2026-10-14T00:00:00Z'},
+ {event:'cooldown_boundary',actor:'seo_manager',at:'2026-10-14T00:01:00Z'},
+ {event:'cooldown_deferred',actor:'seo_manager',at:'2026-10-14T00:02:00Z'},
+ {event:'revalidated_and_reopened',actor:'chatgpt-seo-planner',at:'2026-10-21T00:00:00Z'},
+ {...oldClaim,actor:'seo_worker'},
+ {event:'git_checkpoint_started',actor:'seo_worker',at:'2026-10-22T00:00:01Z',detail:'Started Git operation checkpoint phase=started for verified_branch transport on seo/fixture from base '+base+'. Path: '+emptyPath+'.'}
+]} as unknown as SeoTaskRecord;
+function emptyReader(mode='clean'){
+ let refReads=0,mainReads=0;
+ return async(p:string)=>{
+   if(p==='/repos/nomuonji/site')return {full_name:'nomuonji/site',default_branch:'main'};
+   if(p.endsWith('/git/ref/heads/main'))return{ref:'refs/heads/main',object:{sha:++mainReads===2&&mode==='main-race'?blob:main}};
+   if(p.endsWith('/git/matching-refs/heads/seo/fixture')){
+     refReads++;
+     return mode==='missing'?[]:[{ref:'refs/heads/seo/fixture',object:{sha:mode==='nonempty'||(mode==='ref-race'&&refReads===2)?blob:base}},...(mode==='extra-ref'?[{ref:'refs/heads/seo/fixture-extra',object:{sha:base}}]:[])];
+   }
+   if(p.includes('/pulls?state=all'))return mode==='closed-pr'?[{number:1,state:'closed'}]:[];
+   if(p.includes('/compare/'))return{status:mode==='diverged'?'diverged':'ahead',behind_by:mode==='diverged'?1:0,ahead_by:2,merge_base_commit:{sha:base}};
+   if(p.includes('/contents/'+emptyPath+'?ref='))return{type:'file',path:emptyPath,sha:mode==='changed'&&p.endsWith(main)?main:blob};
+   throw Error('unexpected '+p);
+ };
+}
+assert.equal((await interruptedRetirementPacket(emptyTask,site,emptyReader(),async()=>emptyTask,clock)).kind,'blocked');
+const emptyPacket=await interruptedRetirementPacket(emptyTask,site,emptyReader(),async()=>emptyTask,clock,false,false,true);
+assert.equal(emptyPacket.kind,'retirement_candidate');
+if(emptyPacket.kind==='retirement_candidate'){assert.equal(emptyPacket.branchMatches,1);assert.equal(emptyPacket.emptyBranchHead,base);}
+for(const mode of ['missing','nonempty','ref-race','extra-ref','closed-pr','main-race','diverged','changed'])
+ assert.equal((await interruptedRetirementPacket(emptyTask,site,emptyReader(mode),async()=>emptyTask,clock,false,false,true)).kind,'blocked',mode);
+for(const patch of [
+ {executionClaim:{...emptyClaim,runId:'other'}},
+ {executionClaim:{...emptyClaim,expiresAt:'2026-12-13T00:00:00Z'}},
+ {gitOperationCheckpoint:{...emptyCp,phase:'handoff_intent'}},
+ {gitOperationCheckpoint:{...emptyCp,headSha:blob}},
+ {history:[...emptyTask.history,{event:'worker_operation_refused'}]},
+ {history:[...emptyTask.history,{event:'merge_transport_error'}]},
+ {history:emptyTask.history.map((e,i)=>i===5?{...e,detail:'Uncertain write'}:e)},
+ {deliveryHandoff:{...emptyTask.deliveryHandoff,state:'push_pending'}}
+]){
+ const invalid={...emptyTask,...patch} as SeoTaskRecord;
+ assert.equal((await interruptedRetirementPacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock,false,false,true)).kind,'blocked');
+}
+let emptyCurrent=emptyTask,emptyWrites=0;
+const emptyRetired=await retireInterruptedStart(emptyTask,site,emptyReader(),async()=>emptyCurrent,async()=>site,async input=>{
+ emptyWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ assert.equal((input as {status:string}).status,'superseded');
+ emptyCurrent={...emptyTask,status:'superseded',revision:emptyTask.revision+1,executionClaim:null};
+},clock,false,false,true);
+assert.equal(emptyRetired.kind,'retired');assert.equal(emptyWrites,1);
+console.log('Empty verified-branch start: preserved exact base ref, unchanged article, no all-state PR, same original expired claim; terminal-only recovery.');
