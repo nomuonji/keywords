@@ -21,7 +21,7 @@ export function preparedRefHandoffScopeError(files: readonly string[]): string |
 const fullSha = (v: string | null | undefined): boolean => typeof v === 'string' && /^[a-f0-9]{40}$/.test(v);
 const canonicalWorker = (actor: string | undefined): boolean => actor === 'seo_worker' || actor === 'chatgpt_seo_worker';
 
-export function centralCheckpointAdmissionError(checkpoint: { phase: string; baseSha: string; headSha: string | null; paths: readonly string[]; detail: string }, actor: string | undefined): string | null {
+export function centralCheckpointAdmissionError(checkpoint: { phase: string; baseSha: string; headSha?: string | null; paths: readonly string[]; detail: string }, actor: string | undefined): string | null {
   if (checkpoint.phase !== 'started' && checkpoint.phase !== 'handoff_intent') return null;
   if (!fullSha(checkpoint.baseSha) || (checkpoint.phase === 'handoff_intent' && (!fullSha(checkpoint.headSha) || checkpoint.baseSha === checkpoint.headSha))) {
     return 'Git checkpoint requires distinct full lowercase base/head SHAs';
@@ -32,7 +32,7 @@ export function centralCheckpointAdmissionError(checkpoint: { phase: string; bas
   return preparedRefHandoffScopeError(checkpoint.paths);
 }
 
-export function centralHandoffAdmissionError(checkpoint: { transport: string; baseSha: string; headSha: string | null; paths: readonly string[] }, handoff: { validationSummary: string; lastError: string }, actor: string | undefined, event?: { actor: string; event: string }): string | null {
+export function centralHandoffAdmissionError(checkpoint: { transport: string; baseSha: string; headSha?: string | null; paths: readonly string[] }, handoff: { validationSummary: string; lastError: string }, actor: string | undefined, event?: { actor: string; event: string }): string | null {
   if (!canonicalWorker(actor)) return 'Central fallback requires a canonical SEO Worker claim';
   if (!fullSha(checkpoint.baseSha) || !fullSha(checkpoint.headSha) || checkpoint.baseSha === checkpoint.headSha) return 'Git checkpoint requires distinct full lowercase base/head SHAs';
   const scope = preparedRefHandoffScopeError(checkpoint.paths);
