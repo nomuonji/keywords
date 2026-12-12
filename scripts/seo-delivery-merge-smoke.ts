@@ -82,6 +82,15 @@ const repairTask = {...task,history:[incident,correction],deliveryHandoff:{...ta
 const mainSha='a'.repeat(40);
 const net={status:'ahead',ahead_by:4,behind_by:0,merge_base_commit:{sha:mainSha},files:[{filename:'src/data/tools.json'}]};
 assert.equal(verifiedCorrectiveMainNetDiff(repairTask, mainSha, net),true);
+const branchCorrection = {...correction,event:'delivery_branch_push_pending',actor:'chatgpt_seo_worker'};
+const reconciledCorrection = {event:'delivery_push_reconciled',actor:'seo_delivery_controller',detail:`Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for ${repairTask.deliveryHandoff!.branch}@${repairTask.deliveryHandoff!.headSha}.`,at:'2026-10-13T07:11:00Z'};
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,branchCorrection,reconciledCorrection]},mainSha,net),true);
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,branchCorrection]},mainSha,net),false);
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,branchCorrection,{...reconciledCorrection,detail:'different HEAD'}]},mainSha,net),false);
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,branchCorrection,{...reconciledCorrection,actor:'seo_worker'}]},mainSha,net),false);
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,reconciledCorrection,branchCorrection]},mainSha,net),false);
+assert.equal(verifiedCorrectiveMainNetDiff({...repairTask,history:[incident,branchCorrection,reconciledCorrection]},mainSha,{...net,behind_by:1}),false);
+
 const natureDelta = {...net, ahead_by:7, files:[{filename:'src/data/jobs/nature.json'}]};
 const flightDelta = {...net, ahead_by:1, files:[{filename:'src/data/jobs/aerospace.json'}]};
 assert.equal(verifiedDisjointCorrectiveDrift(repairTask,mainSha,natureDelta,flightDelta),true);
