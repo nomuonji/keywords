@@ -81,7 +81,7 @@ const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
 const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
 const pagesApi = (path: string) => `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccountId}/pages${path}`;
 
-type PagesResultInfo = { page: number; per_page: number; count: number; total_count: number; total_pages: number };
+import { readCompletePagesProjects, type PagesResultInfo } from '../packages/commands/src/cloudflare-pages-pagination.js';
 
 async function cloudflareResponse<T>(path: string): Promise<{ result: T; result_info?: PagesResultInfo }> {
   const response = await fetch(pagesApi(path), {
@@ -105,34 +105,8 @@ async function cloudflare<T>(path: string): Promise<T> {
 }
 
 async function readPagesProjects(): Promise<PagesProject[]> {
-  const perPage = 10;
-  const maxPages = 10;
-  const projects = new Map<string, PagesProject>();
-  let total: number | undefined;
-  let pages = 1;
-  for (let page = 1; page <= pages; page++) {
-    const { result, result_info: info } = await cloudflareResponse<PagesProject[]>(`/projects?page=${page}&per_page=${perPage}`);
-    if (!Array.isArray(result) || !info || info.page !== page || info.per_page !== perPage
-        || !Number.isSafeInteger(info.total_count) || info.total_count < 0
-        || (total !== undefined && info.total_count !== total)
-        || (info.total_count === 0 ? ![0, 1].includes(info.total_pages) : info.total_pages !== Math.ceil(info.total_count / perPage))) {
-      throw Error('Cloudflare Pages project pagination is inconsistent');
-    }
-    if (info.total_pages > maxPages) throw Error('Cloudflare Pages project pagination exceeds the verification limit');
-    total = info.total_count;
-    pages = info.total_pages;
-    if (info.count !== result.length || result.length !== Math.min(perPage, total - (page - 1) * perPage)) {
-      throw Error('Cloudflare Pages project pagination is incomplete');
-    }
-    for (const project of result) {
-      if (!project || typeof project.name !== 'string'
-          || !/^[a-z0-9][a-z0-9-]*$/.test(project.name) || projects.has(project.name)) {
-        throw Error('Cloudflare Pages project listing has an invalid or duplicate project');
-      }
-      projects.set(project.name, project);
-    }
-  }
-  return [...projects.values()];
+  return readCompletePagesProjects<PagesProject>((page, perPage) =>
+    cloudflareResponse<PagesProject[]>(`/projects?page=${page}&per_page=${perPage}`));
 }
 
 let pagesProjects: Promise<PagesProject[]> | undefined;
