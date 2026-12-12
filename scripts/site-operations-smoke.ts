@@ -956,6 +956,35 @@ try {
   assert.ok(active.evaluateAfter && Date.parse(active.evaluateAfter) > Date.parse(active.changedAt!));
   const context = await optimizationContext({ siteId: 'site-a', articleId: 'article-a' });
   assert.equal(context.changeAllowed, false);
+  const exactUrl = await optimizationContext({ siteId:'site-a',targetUrl:'https://EXAMPLE.com:443/article-a/?utm_source=test#x' });
+  assert.equal(exactUrl.articleId,'article-a');
+  assert.equal(exactUrl.scope,'article');
+  assert.equal(exactUrl.changeAllowed,false);
+  assert.equal(exactUrl.activeOptimization?.id,'opt-a');
+  assert.equal((await optimizationContext({siteId:'site-a'})).changeAllowed,false,'Site summary still shows pending aggregate');
+  const otherUrl = await optimizationContext({siteId:'site-a',targetUrl:'https://example.com/independent-fact-repair/'});
+  assert.equal(otherUrl.scope,'unregistered_url');
+  assert.equal(otherUrl.articleId,null);
+  assert.equal(otherUrl.changeAllowed,true,'Unrelated URL must not inherit the known article cooldown');
+  assert.deepEqual(otherUrl.latestMetrics,{gsc:null,ga4:null},'Unmapped article must not borrow site metrics');
+  await assert.rejects(optimizationContext({siteId:'site-a',targetUrl:'https://other.example/article-a'}),/registered site origin/);
+  await assert.rejects(optimizationContext({siteId:'site-a',articleId:'article-a',targetUrl:'https://example.com/article-a'}),/not both/);
+  // Existing pending event without a resolvable URL must keep unmapped work blocked.
+  const fixturePath=`${root}optimizationEvents/opt-orphan-url`;
+  const activeFixture=docs.get(`${root}optimizationEvents/opt-a`);
+  docs.set(fixturePath,{...activeFixture,name:fixturePath,fields:{...activeFixture.fields,id:field('opt-orphan-url'),articleId:field('missing-article')}});
+  const unresolvedUrl=await optimizationContext({siteId:'site-a',targetUrl:'https://example.com/independent-fact-repair/'});
+  assert.equal(unresolvedUrl.changeAllowed,false);
+  assert.equal(unresolvedUrl.activeOptimization?.id,'opt-orphan-url');
+  docs.delete(fixturePath);
+  // A newer proposed event must not hide the older pending event when eventLimit=1.
+  const proposedFixturePath=`${root}optimizationEvents/opt-newer-proposed`;
+  docs.set(proposedFixturePath,{...activeFixture,name:proposedFixturePath,fields:{...activeFixture.fields,id:field('opt-newer-proposed'),phase:field('proposed'),updatedAt:field('2099-01-01T00:00:00.000Z')}});
+  const limited=await optimizationContext({siteId:'site-a',articleId:'article-a',eventLimit:1});
+  assert.equal(limited.optimizationEvents[0].id,'opt-newer-proposed');
+  assert.equal(limited.changeAllowed,false);
+  assert.equal(limited.activeOptimization?.id,'opt-a');
+  docs.delete(proposedFixturePath);
   assert.equal((context.latestMetrics.gsc as any)?.provider, 'gsc');
   assert.equal((context.latestMetrics.ga4 as any)?.provider, 'ga4');
   await assert.rejects(optimizationEventCreate({
