@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { isSitemapTarget, parseDeliverySitemap, verifySitemapTarget, verifySitemapCompanions, robotsNoindex, sitemapFileSegments } from './seo-sitemap-evidence.js';
 import { verifyGeneratedPage } from './seo-site-ci.js';
-import { approvedStaticNodeProfile, YOHaku_BUILD } from './seo-static-node-profile.js';
+import { approvedStaticNodeProfile, YOHaku_BUILD, KAERIMICHI_BUILD } from './seo-static-node-profile.js';
+import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 
 const url = 'https://example.com/guides/a/';
 const check = [{ url, containsText: 'Evidence-based article correction', internalLinks: ['https://example.com/guides/b/'] }];
@@ -67,6 +68,47 @@ for (const pkg of [
 assert.doesNotThrow(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/c/work/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []));
 assert.throws(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://yohaku.antonbase.com/"></head><body><main>仕事</main></body></html>', yohakuTask.targetUrls[0], []), /Canonical mismatch/);
 console.log('Yohaku static Node allowlist and canonical rejection smoke passed');
+
+const kaerimichiTask = { repo: 'nomuonji/kaerimichi-blog', siteId: 'kaerimichi', targetUrls: ['https://kaerimichi.antonbase.com/situations/', 'https://kaerimichi.antonbase.com/'] };
+const kaerimichiPkg = { name: 'kaerimichi', scripts: { build: 'node scripts/check-content-scope.mjs && node scripts/check-situations.mjs && node scripts/check-guides.mjs && node scripts/prepare-lp-photos.mjs && node build.mjs && node scripts/check-affiliate-lps.mjs' } };
+assert.equal(KAERIMICHI_BUILD, kaerimichiPkg.scripts.build);
+assert.equal(approvedStaticNodeProfile(kaerimichiTask, kaerimichiPkg), true);
+for (const task of [
+  { ...kaerimichiTask, repo: 'other/kaerimichi-blog' },
+  { ...kaerimichiTask, siteId: 'other' },
+  { ...kaerimichiTask, targetUrls: [] },
+  ...['http://kaerimichi.antonbase.com/', 'https://kaerimichi.antonbase.com.evil.example/', 'https://user@kaerimichi.antonbase.com/', 'https://kaerimichi.antonbase.com/?q=private', 'https://kaerimichi.antonbase.com/#find?q=private', 'https://yohaku.antonbase.com/'].map(url => ({ ...kaerimichiTask, targetUrls: [url] }))
+]) assert.equal(approvedStaticNodeProfile(task, kaerimichiPkg), false);
+for (const pkg of [
+  { ...kaerimichiPkg, name: 'yohaku' },
+  { ...kaerimichiPkg, scripts: { build: YOHaku_BUILD } },
+  { ...kaerimichiPkg, scripts: { ...kaerimichiPkg.scripts, prebuild: 'node extra.js' } },
+  { ...kaerimichiPkg, scripts: { ...kaerimichiPkg.scripts, postbuild: 'node extra.js' } },
+  { ...kaerimichiPkg, dependencies: { x: '1' } },
+  { ...kaerimichiPkg, devDependencies: { x: '1' } },
+  { ...kaerimichiPkg, optionalDependencies: { x: '1' } },
+  { ...kaerimichiPkg, peerDependencies: { x: '1' } },
+  { ...kaerimichiPkg, workspaces: [] },
+]) assert.equal(approvedStaticNodeProfile(kaerimichiTask, pkg), false);
+assert.equal(approvedStaticNodeProfile(yohakuTask, kaerimichiPkg), false);
+assert.equal(approvedStaticNodeProfile(kaerimichiTask, yohakuPkg), false);
+const kaerimichiRetry = { ...kaerimichiTask, id: 'seo-kaerimichi-share-search-20261212', deliveryHandoff: {
+  lastError: 'Central site CI: No approved site build profile for this repository',
+  headSha: '123599fbd057d0e5064f136de4a7ca554d26aeb4'
+}, history: [] };
+assert.equal(centralTargetVerifierRetry(kaerimichiRetry), true);
+for (const task of [
+  { ...kaerimichiRetry, id: 'other-task' },
+  { ...kaerimichiRetry, repo: 'other/kaerimichi-blog' },
+  { ...kaerimichiRetry, targetUrls: ['https://kaerimichi.antonbase.com/'] },
+  { ...kaerimichiRetry, deliveryHandoff: { ...kaerimichiRetry.deliveryHandoff, headSha: 'a'.repeat(40) } },
+  { ...kaerimichiRetry, deliveryHandoff: { ...kaerimichiRetry.deliveryHandoff, lastError: 'Central site CI: actual build failed' } },
+  { ...kaerimichiRetry, history: [{ event: 'central_ci_target_verifier_retry', detail: 'already retried' }] },
+]) assert.equal(centralTargetVerifierRetry(task), false);
+assert.doesNotThrow(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://kaerimichi.antonbase.com/situations/"></head><body><main>場面</main></body></html>', kaerimichiTask.targetUrls[0], []));
+assert.throws(() => verifyGeneratedPage('<html><head><link rel="canonical" href="https://kaerimichi.antonbase.com/"></head><body><main>場面</main></body></html>', kaerimichiTask.targetUrls[0], []), /Canonical mismatch/);
+console.log('Kaerimichi static Node profile, canonical and exact single retry smoke passed');
+
 
 
 const smOrigin = 'https://example.com';

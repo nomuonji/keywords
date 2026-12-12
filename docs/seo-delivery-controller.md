@@ -76,3 +76,8 @@ The Worker deliberately writes `[CF-Pages-Skip]` into its `seo/*` source commit 
 Regression: `npm run test:seo-delivery-controller` includes `scripts/seo-delivery-merge-smoke.ts`, which asserts skip-free main payload, task provenance and rebase rejection.
 
 This is a **forward fix**. Already merged/previously skipped deployments must be rechecked and redeployed under normal provider operations; a merged task is not evidence of a live asset. The original `seoTasks.status=completed` remains a GitHub delivery fact; `deploymentVerification` and optimization-event publication time remain separate. Do not start Search uplift evaluation from a skipped production deployment.
+
+
+### Fixed dependency-free site profiles
+
+The isolated central build accepts only the exact repository, active registry identity, package name, literal reviewed build script and same-origin canonical target for each static Node profile (Yohaku and Kaerimichi). No dependencies/workspaces or prebuild/postbuild hooks are admitted. Kaerimichi's full existing build includes content/situation/guide checks, its existing licensed photo preparation, static build and affiliate landing checks, with no controller credentials in Docker. An exact once-only central retry is scoped to Kaerimichi PR #15's saved Task/head and missing-profile error; the existing active-site, ref/PR, refusal, editorial, build and publication gates still apply. Do not modify the Worker source merely to retry this controller defect.

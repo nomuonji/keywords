@@ -77,7 +77,7 @@ export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
 }
 
 
-// These failures were recorded before the two controller-side validator fixes.
+// These exact failures were recorded before controller-side validator/profile fixes.
 // Retry the same existing PR once, not a Worker mutation or a bypass. The
 // caller still verifies active site, exact head, ref, PR and refusal history.
 export function centralTargetVerifierRetry(task: {
@@ -88,7 +88,8 @@ export function centralTargetVerifierRetry(task: {
   const affected = [
     ['d0355492-ba55-4d8f-8773-b7d75cc08977','nomuonji/kampo-wiki','Central site CI: Required internal link missing at /kampo-basics/what-is-kampo/','https://kampo.antonbase.com/kampo-basics/what-is-kampo/','4bec383e304de3023d34dcb3b11ae6a1c7ce1192'],
     ['72fb7b13-26a8-4f07-901e-eea740ae2004','nomuonji/bloom-life','Central site CI: No generated HTML for target /sitemap-index.xml','https://bloom.antonbase.com/sitemap-index.xml','e9b7a04833b03e399b2653e00678a9797f8ad8c6'],
-    ['011bea99-1feb-45b1-ba25-08a3ff34acc2','nomuonji/kaisha-compass','Central site CI: No generated HTML for target /sitemap.xml','https://kaisha-compass.antonbase.com/sitemap.xml','7dc86df79518c9d75994f38dad578138c764da2a']
+    ['011bea99-1feb-45b1-ba25-08a3ff34acc2','nomuonji/kaisha-compass','Central site CI: No generated HTML for target /sitemap.xml','https://kaisha-compass.antonbase.com/sitemap.xml','7dc86df79518c9d75994f38dad578138c764da2a'],
+    ['seo-kaerimichi-share-search-20261212','nomuonji/kaerimichi-blog','Central site CI: No approved site build profile for this repository','https://kaerimichi.antonbase.com/situations/','123599fbd057d0e5064f136de4a7ca554d26aeb4']
   ];
   return affected.some(([id,repo,error,target,head]) => task.id===id && task.repo===repo
     && task.deliveryHandoff?.lastError===error && task.deliveryHandoff?.headSha===head && task.targetUrls.includes(target))
