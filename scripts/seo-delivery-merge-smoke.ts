@@ -395,7 +395,10 @@ assert.equal(recoverablePreparedSubjectError(subjectFixture, null, 'f'.repeat(40
 assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, history: [{ actor:'worker', event:'safety_write_rejected_task_cancelled', at:rollout, detail:'Rejected' }] }, null, subjectBase, misplaced), false);
 assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, deliveryHandoff: { ...subjectFixture.deliveryHandoff, lastError: 'permission denied' } }, null, subjectBase, misplaced), false);
 assert.equal(recoverablePreparedSubjectError({ ...subjectFixture, gitOperationCheckpoint: { ...subjectFixture.gitOperationCheckpoint!, headSha: 'f'.repeat(40) } }, null, subjectBase, misplaced), false);
-assert.ok(controller.indexOf('if (misplacedMarker) {') < controller.indexOf('const refPath = `/git/refs/heads/'));
+const misplacedMarkerGate = controller.indexOf('if (misplacedMarker) {');
+const preparedRefMutation = controller.indexOf('const request = preparedRefWriteRequest(');
+const preparedRefSend = controller.indexOf('await gh(api(task.repo, request.path)');
+assert.ok(misplacedMarkerGate >= 0 && preparedRefMutation > misplacedMarkerGate && preparedRefSend > preparedRefMutation, 'Recoverable subject validation must precede the actual atomic ref write');
 assert.match(controller, /if \(misplacedMarker\) \{[\s\S]*?state: 'ci_failed',[\s\S]*?return existingSha;/);
 console.log('Prepared subject recovery regression: correctable pre-ref validation failure only; never push malformed commit');
 

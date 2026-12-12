@@ -234,7 +234,7 @@ try {
     id: readyTask.id,
     expectedRevision: readyTask.revision,
     runId: 'smoke-run-0001',
-    actor: 'site-operations-smoke',
+    actor: 'seo_worker',
     leaseMinutes: 75
   });
   assert.equal(startedTask.status, 'in_progress');
@@ -272,10 +272,26 @@ try {
       updatedAt: '2026-10-18T00:00:00.000Z'
     };
     const articleQueriesBeforeReceipts = articleRegistryQueries;
+    for (const paths of [['package.json'], ['src/content/../package.json'], ['src/content/article.md','src/content/article.md']]) {
+      await assert.rejects(seoTaskUpdate({
+        id: task.id, expectedRevision: task.revision, claimRunId: runId,
+        gitOperationCheckpoint: { ...common, paths, phase: 'started', headSha: null }
+      }), /independent authorized review|Unsafe or duplicate/);
+    }
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: task.revision, claimRunId: runId,
+      gitOperationCheckpoint: { ...common, baseSha: 'abcdef1', phase: 'started', headSha: null }
+    }), /full lowercase/);
+    assert.equal((await seoTaskGet({id:task.id})).revision, task.revision, 'Invalid scope must not leave a started checkpoint');
+
     const started = await seoTaskUpdate({
       id: task.id, expectedRevision: task.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
     });
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: started.revision, claimRunId: runId,
+      gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: common.baseSha }
+    }), /distinct full lowercase/);
     const intent = await seoTaskUpdate({
       id: task.id, expectedRevision: started.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
@@ -287,6 +303,16 @@ try {
     heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`
   );
   const articleQueriesBeforeHandoff = articleRegistryQueries;
+  for (const validationSummary of ['targeted checks passed','Action-Branch-Handoff: v1\nWrong transport']) {
+    await assert.rejects(seoTaskUpdate({
+      id: readyTask.id, expectedRevision: testCheckpoint.intent.revision, claimRunId: 'smoke-run-0001',
+      gitOperationCheckpoint: { ...testCheckpoint.common, phase:'handed_off', headSha:'c'.repeat(40) },
+      deliveryHandoff: {state:'push_pending',branch:testCheckpoint.common.branch,headSha:'c'.repeat(40),baseSha:testCheckpoint.common.baseSha,
+        validationSummary, handedOffAt:null, prNumber:null,prUrl:null,lastError:'',updatedAt:null}
+    }), /exact transport marker/);
+  }
+  assert.equal((await seoTaskGet({id:readyTask.id})).revision,testCheckpoint.intent.revision, 'Bad marker must not persist or dispatch');
+
   const pushPendingTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: testCheckpoint.intent.revision,
@@ -298,7 +324,7 @@ try {
       branch: `seo/${readyTask.id}`,
       headSha: 'c'.repeat(40),
       baseSha: 'b'.repeat(40),
-      validationSummary: 'targeted checks passed',
+      validationSummary: 'Action-Ref-Handoff: v1\n' + 'targeted checks passed',
       handedOffAt: null,
       prNumber: null,
       prUrl: null,

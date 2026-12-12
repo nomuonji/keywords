@@ -10,6 +10,7 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
+import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
@@ -440,18 +441,14 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   }
   // An existing exact branch must pass the same provenance and scope checks.
   if (existingSha === h.headSha) return existingSha;
-  const refPath = `/git/refs/heads/${encodeURIComponent(h.branch)}`;
-  if (existingSha === null) {
-    await gh(api(task.repo, '/git/refs'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ref: `refs/heads/${h.branch}`, sha: h.baseSha })
-    });
-  }
-  await gh(api(task.repo, refPath), {
-    method: 'PATCH',
+  // A new ref can be created at the already verified exact head in one call.
+  // No intermediate base-only branch; corrections retain the non-force update.
+  const request = preparedRefWriteRequest(h.branch, existingSha, h.baseSha, h.headSha);
+  if (!request) return existingSha;
+  await gh(api(task.repo, request.path), {
+    method: request.method,
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sha: h.headSha, force: false })
+    body: JSON.stringify(request.body)
   });
   const actual = await branchSha(task.repo, h.branch);
   if (actual !== h.headSha) throw Error(`Prepared ref readback mismatch ${task.id}`);

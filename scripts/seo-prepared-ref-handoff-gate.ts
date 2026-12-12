@@ -1,4 +1,5 @@
 import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
+import { preparedRefHandoffScopeError } from '../packages/commands/src/seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
 import { createHash } from 'node:crypto';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
@@ -547,24 +548,7 @@ export function verifiedBranchHandoffPreflight(
 }
 
 /** Conservative content-only scope for unattended initial rollout. */
-export function preparedRefHandoffScopeError(files: readonly string[]): string | null {
-  if (!files.length || files.length > 50) return 'Prepared commit has no files or exceeds 50 changed files';
-  const seen = new Set<string>();
-  for (const path of files) {
-    if (!path || seen.has(path) || path.length > 240 || path.startsWith('/')
-        || path.includes('\\') || path.split('/').some(segment => !segment || segment === '.' || segment === '..')) {
-      return `Unsafe or duplicate changed path: ${path}`;
-    }
-    seen.add(path);
-    if (path.startsWith('.github/') || /(^|\/)\./.test(path)
-        || /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|wrangler\..*|Dockerfile|\.env.*)$/i.test(path)
-        || /(^|\/)(secrets?|credentials?|tokens?)(\/|\.)/i.test(path)
-        || path === 'docs/sites-operator-worker-manual.md') {
-      return `Changed path requires an independent authorized review: ${path}`;
-    }
-  }
-  return null;
-}
+export { preparedRefHandoffScopeError } from '../packages/commands/src/seo-handoff-admission.js';
 
 /**
  * A neutral/skipped preview or an unrelated push workflow must not authorize
