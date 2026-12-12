@@ -60,7 +60,12 @@ export function verifiedCorrectiveMainNetDiff(
     event.event === 'delivery_failed' || event.event === 'implementation_blocked' ? i : index, -1
   );
   const lastCorrection = events.reduce((index, event, i) =>
-    event.event === 'delivery_push_pending'
+    (event.event === 'delivery_push_pending' || (event.event === 'delivery_branch_push_pending'
+      && !!task.deliveryHandoff?.branch && !!task.deliveryHandoff?.headSha
+      && events.some((receipt, j) => j > i
+        && receipt.event === 'delivery_push_reconciled'
+        && receipt.actor === 'seo_delivery_controller'
+        && receipt.detail === `Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for ${task.deliveryHandoff!.branch}@${task.deliveryHandoff!.headSha}.`)))
     && (event.actor === 'seo_worker' || event.actor === 'chatgpt_seo_worker') ? i : index, -1
   );
   const lastRunnerRetry = events.reduce((index, event, i) =>
