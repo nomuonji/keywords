@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket } from './seo-interrupted-recovery.js';
+import { interruptedRetirementPacket, retireInterruptedStart } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
-const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
+const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
 const site={id:'site',status:'active',repository:'nomuonji/site'};
 function reader(mode='clean') {
   let mainReads=0,refReads=0;
@@ -18,7 +18,7 @@ function reader(mode='clean') {
 const packet=await interruptedRetirementPacket(task,site,reader(),async()=>task,clock);
 assert.equal(packet.kind,'retirement_candidate');
 if(packet.kind==='retirement_candidate'){
- assert.equal(packet.disposition,'independent_manager_or_owner_decision_required');
+ assert.equal(packet.disposition,'ordinary_administrative_retirement_eligible');
  assert.deepEqual(packet.paths,[{path:'src/page.tsx',blob}]);
 }
 for(const mode of ['ref','ref-race','closed-pr','changed','main-race'])assert.equal((await interruptedRetirementPacket(task,site,reader(mode),async()=>task,clock)).kind,'blocked',mode);
@@ -33,4 +33,27 @@ for(const patch of [
 ])assert.equal((await interruptedRetirementPacket({...task,...patch} as SeoTaskRecord,site,async()=>{throw Error('must not read Git')},async()=>task,clock)).kind,'blocked');
 assert.equal((await interruptedRetirementPacket(task,{...site,status:'paused'},async()=>{throw Error('must not read Git')},async()=>task,clock)).kind,'blocked');
 await assert.rejects(interruptedRetirementPacket(task,site,async()=>{throw Error('HTTP 403')},async()=>task,clock),/HTTP 403/);
-console.log('Interrupted recovery packets are read-only, exact-revision observations; active claims, stale/refused operations, remote refs/PRs, changed blobs and uncertain evidence cannot authorize retirement.');
+const legacy={...task,history:task.history.filter(e=>e.event!=='git_checkpoint_started')};
+assert.equal((await interruptedRetirementPacket(legacy,site,reader(),async()=>legacy,clock)).kind,'retirement_candidate');
+const noClaim={...task,history:task.history.filter(e=>e.event!=='worker_claimed')};
+assert.equal((await interruptedRetirementPacket(noClaim,site,reader(),async()=>noClaim,clock)).kind,'blocked');
+let current=legacy;
+let writes=0;
+const retired=await retireInterruptedStart(legacy,site,reader(),async()=>current,async()=>site,async(input)=>{
+  writes++;
+  assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+  assert.equal((input as {expectedRevision:number}).expectedRevision,legacy.revision);
+  assert.equal((input as {status:string}).status,'superseded');
+  current={...legacy,status:'superseded',revision:legacy.revision+1,executionClaim:null,
+    gitOperationCheckpoint:Object.fromEntries(Object.entries(legacy.gitOperationCheckpoint!).reverse()) as typeof legacy.gitOperationCheckpoint,
+    deliveryHandoff:Object.fromEntries(Object.entries(legacy.deliveryHandoff).reverse()) as typeof legacy.deliveryHandoff};
+},clock);
+assert.equal(retired.kind,'retired');
+assert.equal(writes,1);
+for(const mode of ['ref','ref-race','closed-pr','changed','main-race']){
+  const result=await retireInterruptedStart(task,site,reader(mode),async()=>task,async()=>site,async()=>{throw Error('must not write')},clock);
+  assert.equal(result.kind,'blocked');
+}
+assert.equal((await retireInterruptedStart(task,site,reader(),async()=>task,async()=>({...site,status:'paused'}),async()=>{throw Error('must not write')},clock)).kind,'blocked');
+await assert.rejects(retireInterruptedStart(task,site,reader(),async()=>task,async()=>site,async()=>{throw Error('revision conflict')},clock),/revision conflict/);
+console.log('Ordinary interrupted-start retirement: exact evidence, legacy claim provenance, CAS and immutable receipt readback; no routine Manager gate, replay, refused or uncertain retirement.');
