@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery } from './seo-interrupted-recovery.js';
+import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -382,3 +382,58 @@ const jobRetired=await retireInterruptedStart(jobTask,jobSite,jobReader(),async(
 },clock,false,false,false,true);
 assert.equal(jobRetired.kind,'retired');assert.equal(jobWrites,1);
 console.log('Abandoned job collection intent: bounded single-record structural diff, distinct current target, no arbitrary JSON scope.');
+
+const selfId='34c4ab81-c512-4568-bf0d-e8591ea86185',selfBranch='seo/'+selfId,selfPath='src/content/articles/new-year-card-farewell.json',selfHead='d'.repeat(40),selfRun='legacy-corrective';
+const selfClaim={actor:'seo_worker',runId:selfRun,claimedAt:'2026-10-19T09:14:29.941Z',heartbeatAt:'2026-10-19T09:15:19.658Z',expiresAt:'2026-10-19T09:30:19.658Z'};
+const selfEvents=[
+ {event:'ready',actor:'scheduled-seo-manager',detail:'ready',at:'2026-10-17T21:21:36Z'},
+ {event:'worker_claimed',actor:'seo_worker',detail:'old claim',at:'2026-10-17T22:15:30Z'},
+ {event:'delivery_branch_push_pending',actor:'seo_worker',detail:'Verified branch '+selfBranch+' at '+selfHead,at:'2026-10-17T22:18:15Z'},
+ {event:'delivery_failed',actor:'seo_delivery_controller',detail:'Invalid Worker branch commit provenance '+selfId,at:'2026-10-18T01:31:56Z'},
+ {event:'worker_reclaimed',actor:'seo_worker',detail:'Reclaimed stale/unleased in_progress work with run '+selfRun+'; previous claim none. ',at:selfClaim.claimedAt},
+ {event:'git_checkpoint_started',actor:'seo_worker',detail:'Wrote gitOperationCheckpoint phase=started for corrective verified_branch.',at:'2026-10-19T09:14:49Z'},
+ {event:'git_checkpoint_handoff_intent',actor:'seo_worker',detail:'Verified existing branch content for corrective handoff. Source readback complete.',at:'2026-10-19T09:15:11Z'},
+ {event:'delivery_branch_push_pending',actor:'seo_worker',detail:'Re-handoff of verified branch for central re-processing after provenance ci_failed. Action-Branch-Handoff: v1.',at:selfClaim.heartbeatAt}
+];
+const selfTask={...task,id:selfId,repo:'nomuonji/manner',siteId:'manner',executionClaim:selfClaim,history:selfEvents,
+ gitOperationCheckpoint:{phase:'handed_off',transport:'verified_branch',branch:selfBranch,baseSha:selfHead,headSha:selfHead,runId:selfRun,paths:[selfPath],updatedAt:'2026-10-19T09:19:00Z',detail:'Handoff complete. Action-Branch-Handoff: v1. Central to re-validate provenance or handle PR/CI.'},
+ deliveryHandoff:{state:'push_pending',branch:selfBranch,baseSha:selfHead,headSha:selfHead,prNumber:null,prUrl:null,handedOffAt:null,lastError:'',updatedAt:selfClaim.heartbeatAt,validationSummary:'Action-Branch-Handoff: v1\nRe-verified existing branch '+selfBranch+' HEAD '+selfHead+'. Sole changed path '+selfPath+' old content. Note: previous provenance failure; content unchanged.'}
+} as SeoTaskRecord;
+const selfSite={id:'manner',status:'active',repository:'nomuonji/manner'};
+function selfReader(mode='clean'){
+ let mainReads=0,refReads=0;
+ const v=(body:string,slug='new-year-card-farewell')=>({...file(JSON.stringify({slug,body})),path:selfPath});
+ const original=v('old'),current=v('current'),candidate=v('legacy',mode==='wrong-slug'?'wrong':'new-year-card-farewell');
+ return async(p:string)=>{
+  if(p==='/repos/nomuonji/manner')return{full_name:'nomuonji/manner',default_branch:'main'};
+  if(p.endsWith('/git/ref/heads/main'))return{ref:'refs/heads/main',object:{sha:++mainReads===2&&mode==='main-race'?base:main}};
+  if(p.endsWith('/git/matching-refs/heads/'+selfBranch))return mode==='no-ref'?[]:[{ref:'refs/heads/'+selfBranch,object:{sha:mode==='wrong-ref'||(++refReads===2&&mode==='ref-race')?base:selfHead}}];
+  if(p.includes('/pulls?state=all'))return mode==='closed-pr'?[{number:1,state:'closed'}]:[];
+  if(p.endsWith('/compare/'+main+'...'+selfHead))return{status:mode==='merged'?'behind':'diverged',ahead_by:2,behind_by:8,merge_base_commit:{sha:base}};
+  if(p.endsWith('/compare/'+base+'...'+selfHead))return{status:'ahead',ahead_by:2,behind_by:0,merge_base_commit:{sha:base},files:[{filename:selfPath,status:'modified',sha:candidate.sha},...(mode==='extra-file'?[{filename:'package.json',status:'modified',sha:blob}]:[])]};
+  if(p.endsWith('/compare/'+base+'...'+main))return{status:'ahead',ahead_by:8,behind_by:0,merge_base_commit:{sha:base}};
+  if(p.includes('/contents/'+selfPath+'?ref='))return p.endsWith(base)?original:p.endsWith(selfHead)?(mode==='bad-hash'?{...candidate,content:original.content}:candidate):mode==='unchanged'?original:mode==='already-applied'?candidate:current;
+  throw Error('unexpected '+p);
+ };
+}
+assert.equal((await selfBaseLegacyPacket(selfTask,selfSite,selfReader(),async()=>selfTask,clock)).kind,'retirement_candidate');
+for(const mode of ['no-ref','wrong-ref','ref-race','closed-pr','main-race','merged','extra-file','bad-hash','wrong-slug','unchanged','already-applied']){
+ assert.equal((await retireSelfBaseLegacy(selfTask,selfSite,selfReader(mode),async()=>selfTask,async()=>selfSite,async()=>{throw Error('must not write')},clock)).kind,'blocked',mode);
+}
+for(const patch of [
+ {executionClaim:{...selfClaim,expiresAt:'2026-12-13T00:00:00Z'}},
+ {gitOperationCheckpoint:{...selfTask.gitOperationCheckpoint!,baseSha:base}},
+ {history:[...selfEvents,{event:'worker_operation_refused'}]},
+ {history:selfEvents.map((e,i)=>i===3?{...e,detail:'Permission denied'}:e)},
+ {deliveryHandoff:{...selfTask.deliveryHandoff,prNumber:12}}
+]){
+ const invalid={...selfTask,...patch} as SeoTaskRecord;
+ assert.equal((await selfBaseLegacyPacket(invalid,selfSite,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked');
+}
+assert.equal((await selfBaseLegacyPacket(selfTask,selfSite,selfReader(),async()=>({...selfTask,revision:6}),clock)).kind,'blocked');
+let selfCurrent=selfTask,selfWrites=0;
+assert.equal((await retireSelfBaseLegacy(selfTask,selfSite,selfReader(),async()=>selfCurrent,async()=>selfSite,async input=>{
+ selfWrites++;assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ selfCurrent={...selfTask,status:'superseded',revision:selfTask.revision+1,executionClaim:null};
+},clock)).kind,'retired');assert.equal(selfWrites,1);
+console.log('Legacy self-base: explicit terminal-only Manner recovery, provenance failure and exact remote preserved.');
