@@ -11,6 +11,23 @@ type Obj = Record<string,unknown>;
 const obj=(v:unknown):Obj=>v!==null&&typeof v==='object'&&!Array.isArray(v)?v as Obj:{};
 const sha=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
 const allowedEvents=new Set(['ready','worker_claimed','git_checkpoint_started','worker_reclaimed_checkpoint_review_required','recovery_readonly_diagnosis','allocation_classified']);
+// Historical prepared-start event observed in October records. Accept only its
+// explicit preflight form, tied to the original claim; other unknown events fail closed.
+function isOrdinaryHistory(task:Task) {
+  const cp=task.gitOperationCheckpoint;
+  const claims=task.history.filter(e=>e.event==='worker_claimed' && typeof e.detail==='string' && e.detail.includes('run '+cp?.runId+';'));
+  const legacy=task.history.filter(e=>e.event==='git_operation_started');
+  if (legacy.length===0) return task.history.every(e=>allowedEvents.has(e.event));
+  if (legacy.length!==1 || claims.length!==1 || !cp) return false;
+  const [event]=legacy, [claim]=claims;
+  return event.actor===claim.actor && event.actor==='chatgpt_seo_worker'
+    && typeof event.detail==='string' && /^Prepared-commit transport selected before claim\. Base [a-f0-9]{8}; target [^;\n]+ only; central exact-SHA CI and production remain pending\.$/.test(event.detail)
+    && event.detail.startsWith('Prepared-commit transport selected before claim. Base '+cp.baseSha.slice(0,8)+';')
+    && Number.isFinite(Date.parse(event.at)) && Number.isFinite(Date.parse(claim.at))
+    && Date.parse(event.at)>=Date.parse(claim.at)
+    && task.history.indexOf(event)>task.history.indexOf(claim)
+    && task.history.every(e=>e===event||allowedEvents.has(e.event));
+}
 const safePath=(p:string)=>!!p&&p.length<=240&&!p.startsWith('/')&&!p.includes('\\')&&p.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&!/[\u0000-\u001f\u007f]/.test(part));
 
 /** This packet is NOT an authorization, approval, write receipt or proof
@@ -30,7 +47,7 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   if (h.state!=='none'||h.branch||h.headSha||h.baseSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError||h.validationSummary
       ||hasRecordedSeoTaskRefusal(task)
       ||!task.history.some(e=>e.event==='worker_claimed' && typeof e.detail==='string' && e.detail.includes('run '+cp.runId+';'))
-      ||task.history.some(e=>!allowedEvents.has(e.event))) return blocked('handoff, refusal, or unclassified history');
+      ||!isOrdinaryHistory(task)) return blocked('handoff, refusal, or unclassified history');
   const prefix='/repos/'+task.repo;
   const repoInfo=obj(await read(prefix));
   if (repoInfo.full_name!==task.repo||repoInfo.archived===true||typeof repoInfo.default_branch!=='string'
