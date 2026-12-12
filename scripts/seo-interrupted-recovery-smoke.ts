@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery } from './seo-interrupted-recovery.js';
+import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -335,3 +335,50 @@ const intentRetired=await retireInterruptedStart(intentTask,site,intentReader(),
 },clock,false,false,false,true);
 assert.equal(intentRetired.kind,'retired');assert.equal(intentWrites,1);
 console.log('Abandoned prepared intent: exact original run, sole-parent candidate, three distinct verified versions, no ref/PR; terminal-only, no replay.');
+
+const jobPath='src/data/jobs/infrastructure.json';
+const jobTask={...intentTask,repo:'nomuonji/job-world',siteId:'wiki-job-world',
+ executionClaim:{...intentClaim,actor:'chatgpt_seo_worker'},
+ gitOperationCheckpoint:{...intentCp,paths:[jobPath]},
+ history:intentTask.history.map((e,i)=>({...e,actor:i===0?'scheduled_chatgpt_seo_manager':'chatgpt_seo_worker'}))} as SeoTaskRecord;
+const jobSite={id:'wiki-job-world',repository:'nomuonji/job-world',status:'active'};
+const collection=(jobs:unknown[],industry='infrastructure')=>JSON.stringify({industry,jobs});
+const originalJobs=[{slug:'elevator-inspector',descriptionJa:'old'},{slug:'other',descriptionJa:'other'}];
+const latestJobs=[{slug:'elevator-inspector',descriptionJa:'new main'},{slug:'other',descriptionJa:'new other'}];
+const preparedJobs=[{slug:'elevator-inspector',descriptionJa:'candidate'},{slug:'other',descriptionJa:'other'}];
+assert.equal(distinctSingleJobRecord(collection(originalJobs),collection(latestJobs),collection(preparedJobs)),'elevator-inspector');
+for(const [latest,candidate] of [
+ [latestJobs,[...preparedJobs,{slug:'extra'}]],[latestJobs,[...preparedJobs].reverse()],
+ [latestJobs,[preparedJobs[0],{slug:'other',descriptionJa:'changed'}]],
+ [latestJobs,[preparedJobs[0],preparedJobs[0]]],
+ [latestJobs,originalJobs],[originalJobs,preparedJobs],
+ [[preparedJobs[0],latestJobs[1]],preparedJobs],[[latestJobs[1]],preparedJobs]
+])assert.equal(distinctSingleJobRecord(collection(originalJobs),collection(latest),collection(candidate)),null);
+assert.equal(distinctSingleJobRecord(collection(originalJobs),collection(latestJobs),collection(preparedJobs,'changed')),null);
+assert.equal(distinctSingleJobRecord(collection(originalJobs),collection(latestJobs),'not JSON'),null);
+function jobReader(mode='clean'){
+ const fallback=intentReader(mode);
+ const original={...file(collection(originalJobs)),path:jobPath};
+ const current={...file(collection(latestJobs)),path:jobPath};
+ const candidate={...file(collection(mode==='two-records'?[preparedJobs[0],latestJobs[1]]:preparedJobs)),path:jobPath};
+ return async(p:string)=>{
+  if(p==='/repos/nomuonji/job-world')return{full_name:'nomuonji/job-world',default_branch:'main'};
+  if(p.endsWith('/compare/'+base+'...'+intentHead))return{status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[{filename:jobPath,status:'modified',sha:candidate.sha}]};
+  if(p.includes('/contents/'+jobPath+'?ref='))return p.endsWith(base)?original:p.endsWith(intentHead)?candidate:current;
+  return fallback(p.replace('/repos/nomuonji/job-world','/repos/nomuonji/site'));
+ };
+}
+const jobPacket=await interruptedRetirementPacket(jobTask,jobSite,jobReader(),async()=>jobTask,clock,false,false,false,true);
+assert.equal(jobPacket.kind,'retirement_candidate');
+if(jobPacket.kind==='retirement_candidate')assert.equal(jobPacket.paths[0].recordSlug,'elevator-inspector');
+for(const mode of ['two-records','ref','ref-race','closed-pr','main-race','wrong-parent','merged'])assert.equal((await interruptedRetirementPacket(jobTask,jobSite,jobReader(mode),async()=>jobTask,clock,false,false,false,true)).kind,'blocked',mode);
+const unknownCollection={...jobTask,repo:'nomuonji/site',siteId:'site'};
+assert.equal((await interruptedRetirementPacket(unknownCollection,site,async()=>{throw Error('must not read Git')},async()=>unknownCollection,clock,false,false,false,true)).kind,'blocked');
+let jobCurrent=jobTask,jobWrites=0;
+const jobRetired=await retireInterruptedStart(jobTask,jobSite,jobReader(),async()=>jobCurrent,async()=>jobSite,async input=>{
+ jobWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ jobCurrent={...jobTask,status:'superseded',revision:jobTask.revision+1,executionClaim:null};
+},clock,false,false,false,true);
+assert.equal(jobRetired.kind,'retired');assert.equal(jobWrites,1);
+console.log('Abandoned job collection intent: bounded single-record structural diff, distinct current target, no arbitrary JSON scope.');
