@@ -253,3 +253,44 @@ export async function ga4RunAffiliateClickReport(input: { propertyId: string; st
     status, eventCount:status==='complete'?count:null, rowCount,
     timeZone:meta.timeZone??null, fetchedAt:new Date().toISOString() };
 }
+
+/** One bounded aggregate for the exact registered Bloom/Threads campaign.
+ * No visitor identifiers, full URLs or arbitrary campaign values are persisted.
+ * Empty, suppressed, sampled and malformed reports are never measured zero. */
+export async function ga4RunBloomOwnedCampaignReport(input: {propertyId:string;startDate:string;endDate:string}) {
+  assertDates(input.startDate,input.endDate);
+  const scope={hostName:'bloom.antonbase.com',sessionManualSource:'threads',sessionManualMedium:'social',sessionManualCampaignName:'owned_threads_uwaki_neko_xx'};
+  const dimension='sessionManualAdContent';
+  const tokenPattern='^kanna-owned-cta-261212\\.[ab][1-3]$';
+  const dimensions=[...Object.keys(scope),dimension];
+  const expectedTokens=['a1','a2','a3','b1','b2','b3'].map(x=>'kanna-owned-cta-261212.'+x);
+  const {propertyId,raw}=await runReport({propertyId:input.propertyId,body:{
+    dateRanges:[{startDate:input.startDate,endDate:input.endDate}],
+    dimensions:dimensions.map(name=>({name})),metrics:[{name:'sessions'}],
+    dimensionFilter:{andGroup:{expressions:[
+      ...Object.entries(scope).map(([fieldName,value])=>({filter:{fieldName,stringFilter:{matchType:'EXACT',value,caseSensitive:true}}})),
+      {filter:{fieldName:dimension,stringFilter:{matchType:'FULL_REGEXP',value:tokenPattern,caseSensitive:true}}}
+    ]}},limit:'7',keepEmptyRows:true
+  }});
+  const rows=raw.rows??[], rowCount=raw.rowCount??rows.length, meta=raw.metadata??{};
+  const headers=raw.dimensionHeaders?.map(x=>x.name)??[];
+  const partial=meta.subjectToThresholding===true||meta.dataLossFromOtherRow===true||
+    Boolean(meta.samplingMetadatas?.length||meta.dataTruncationReasons?.length||meta.schemaRestrictionResponse?.activeMetricRestrictions?.length);
+  const counts=new Map<string,number>();
+  let valid=Number.isSafeInteger(rowCount)&&rowCount===rows.length&&rows.length<=expectedTokens.length&&
+    headers.length===dimensions.length&&dimensions.every(x=>headers.includes(x))&&
+    raw.metricHeaders?.length===1&&raw.metricHeaders[0]?.name==='sessions';
+  for(const row of rows){
+    const values=row.dimensionValues??[];
+    const token=values[headers.indexOf(dimension)]?.value??'';
+    const n=row.metricValues?.[0]?.value;
+    if(values.length!==dimensions.length||!Object.entries(scope).every(([key,value])=>values[headers.indexOf(key)]?.value===value)||
+      !expectedTokens.includes(token)||counts.has(token)||row.metricValues?.length!==1||
+      typeof n!=='string'||!/^\d+$/.test(n)||!Number.isSafeInteger(Number(n))) {valid=false;continue;}
+    counts.set(token,Number(n));
+  }
+  const status=partial?'partial':rowCount===0&&rows.length===0?'no_rows':valid?'complete':'partial';
+  return {propertyId,scope,startDate:input.startDate,endDate:input.endDate,status,rowCount,
+    tokens:expectedTokens.map(token=>({token,sessions:status==='complete'?(counts.get(token)??null):null})),
+    timeZone:meta.timeZone??null,fetchedAt:new Date().toISOString()};
+}
