@@ -23,6 +23,15 @@ Fallback: if direct execution capability/validation is unavailable BEFORE a Git 
 
 **Compatibility:** the following older central transport steps apply only to the fallback and previously handed-off Tasks. The current repository-batch release section supersedes conflicting old central-only or routine independent-review instructions.
 
+## Same-task editorial execution (owner decision 2026-12-13; v1.34.5)
+
+The logical unit of work is the verified publication, not the handoff. A temporary claim only serializes Git mutations; central Actions may release that lock without ending the agent's responsibility for the same Task.
+
+1. Before creating Git objects, inspect the exact repository build entrypoint and all source-level validators. Run the native dependency-free validator on the final changed source in an isolated checkout when possible. For a tool-only runner, inspect the complete validator contract and check each condition against the final draft, recording any unexecuted check. Do not confuse a JSON parse or Clef with a site-specific publication gate. Fix all known source defects before Git writes. Example: Manner's `auditArticle` checks each evidence claim >=35 chars and context >=50 chars as well as URLs/types/dates; a valid JSON document alone can fail.
+2. Use the authorized existing direct or central lane. After dispatch read the exact Task, and observe its existing CI/PR/merge and production result in the current run as budget allows; no new workflow, extra build or parallel writer.
+3. If the same Task returns `ci_failed` with a concrete ordinary implementation defect, use the existing corrective claim and same PR/branch contract before choosing new scope. Recheck the actual validator and changed source. Preserve refusal, adverse review, human gates and uncertain checkpoints. Do not repeat an unchanged failed operation.
+4. On merge observe production HTTP/body/canonical/acceptance in the existing verifier. A merged Task with pending publication is not a finished editorial cycle. If execution must end, store exact Task ID, phase, PR/head, reason and next read in the existing Task or parent continuation record. The next run reads this exact Task first; documented genuine external blockers may permit other independent work. Never hold a stale mutation lease merely to simulate ownership. No new database, scheduler or paid fallback.
+
 ## Durable Git operation checkpoints (2026-10-18)
 
 For each newly claimed Task, three durable `seo_task_update` phases are required, with
