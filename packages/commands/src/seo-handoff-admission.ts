@@ -40,6 +40,17 @@ export function centralHandoffAdmissionError(checkpoint: { transport: string; ba
   if (handoff.lastError) return 'New central handoff cannot carry an unresolved error';
   const marker = checkpoint.transport === 'prepared' ? 'Action-Ref-Handoff: v1\n' : checkpoint.transport === 'verified_branch' ? 'Action-Branch-Handoff: v1\n' : null;
   if (!marker || !handoff.validationSummary.startsWith(marker)) return 'Central handoff requires the exact transport marker';
-  if (checkpoint.transport === 'verified_branch' && (event?.actor !== actor || event.event !== 'delivery_branch_push_pending')) return 'Verified branch handoff requires a structured receipt matching the Worker claim actor';
+  if (checkpoint.transport === 'verified_branch' && (event?.actor !== actor || event?.event !== 'delivery_branch_push_pending')) return 'Verified branch handoff requires a structured receipt matching the Worker claim actor';
   return null;
+}
+
+/** After exact commit/provenance/scope checks, create a new ref directly at the
+ * validated head. Existing refs may only advance from their recorded base. A
+ * failed create leaves no intermediate base-only ref for a later sweep. */
+export function preparedRefWriteRequest(branch: string, existingSha: string | null, baseSha: string, headSha: string): { path: string; method: 'POST' | 'PATCH'; body: object } | null {
+  if (!fullSha(baseSha) || !fullSha(headSha) || baseSha === headSha || !/^seo\/[a-zA-Z0-9_-]{1,100}$/.test(branch)) throw new Error('Invalid exact prepared ref write identity');
+  if (existingSha === headSha) return null;
+  if (existingSha === null) return { path: '/git/refs', method: 'POST', body: { ref: 'refs/heads/' + branch, sha: headSha } };
+  if (existingSha !== baseSha) throw new Error('Concurrent prepared ref change; no write');
+  return { path: '/git/refs/heads/' + encodeURIComponent(branch), method: 'PATCH', body: { sha: headSha, force: false } };
 }

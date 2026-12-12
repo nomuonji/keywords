@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { centralCheckpointAdmissionError, centralHandoffAdmissionError, preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
 import { preparedHandoffErrorAmendment } from '../packages/commands/src/seo-delivery-error.js';
 import type { SeoTaskRecord, SeoTaskDeliveryHandoff } from '../packages/db/src/site-operations-schema.js';
 import { dispatchSeoDelivery } from '../packages/commands/src/seo-delivery-dispatch.js';
@@ -66,3 +67,23 @@ assert.equal(check(errorOnly,current,'fixture-run',{...event,actor:'seo_worker'}
 assert.equal(check(errorOnly,current,'fixture-run',{...event,detail:'unrelated'}),false);
 assert.equal(check(errorOnly,current,'fixture-run',event,true),false);
 console.log('Prepared terminal error amendment: record exact failure; never change state, receipt, scope, claim or clear denial');
+
+const exactBase='a'.repeat(40),exactHead='b'.repeat(40),otherHead='c'.repeat(40);
+const branch='seo/atomic-ref';
+assert.deepEqual(preparedRefWriteRequest(branch,null,exactBase,exactHead), { path:'/git/refs',method:'POST',body:{ref:'refs/heads/'+branch,sha:exactHead} }, 'A new branch must be created directly at the verified commit, not its base');
+assert.deepEqual(preparedRefWriteRequest(branch,exactBase,exactBase,exactHead), {path:'/git/refs/heads/seo%2Fatomic-ref',method:'PATCH',body:{sha:exactHead,force:false}});
+assert.equal(preparedRefWriteRequest(branch,exactHead,exactBase,exactHead),null);
+assert.throws(()=>preparedRefWriteRequest(branch,otherHead,exactBase,exactHead),/Concurrent/);
+assert.throws(()=>preparedRefWriteRequest(branch,null,exactBase,exactBase),/Invalid exact/);
+assert.throws(()=>preparedRefWriteRequest('main',null,exactBase,exactHead),/Invalid exact/);
+const admission = {phase:'started',baseSha:exactBase,headSha:null,paths:['docs/article.md'],detail:'central'};
+assert.match(centralCheckpointAdmissionError(admission,'legacy-worker')!,/canonical/);
+assert.equal(centralCheckpointAdmissionError(admission,'seo_worker'),null);
+assert.equal(centralCheckpointAdmissionError({...admission,detail:'Direct-Repo-Batch: v1\nsource verified'},'direct-runner'),null);
+const verified = {...admission,transport:'verified_branch',headSha:exactHead};
+const handoff = {validationSummary:'Action-Branch-Handoff: v1\nVerified branch',lastError:''};
+assert.match(centralHandoffAdmissionError(verified,handoff,'seo_worker')!,/structured receipt/);
+assert.match(centralHandoffAdmissionError(verified,handoff,'seo_worker',{actor:'chatgpt_seo_worker',event:'delivery_branch_push_pending'})!,/structured receipt/);
+assert.equal(centralHandoffAdmissionError(verified,handoff,'seo_worker',{actor:'seo_worker',event:'delivery_branch_push_pending'}),null);
+assert.match(centralHandoffAdmissionError(verified,{...handoff,lastError:'unresolved'},'seo_worker',{actor:'seo_worker',event:'delivery_branch_push_pending'})!,/unresolved error/);
+console.log('Early handoff admission and atomic exact-head ref creation regressions passed');
