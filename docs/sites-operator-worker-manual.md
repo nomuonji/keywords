@@ -41,19 +41,17 @@ recording is also refused, report without rerouting. Other Tasks remain executab
 Legacy in-progress Tasks remain compatible; no past refusal becomes authorized
 merely because it is absent from history. Scheduled tasks must not be modified.
 
-## Interrupted prepared-start retirement review
+## Single-operator interrupted prepared-start retirement (owner decision 2026-12-12)
 
-Never resume an expired `started` or `handoff_intent` operation by changing its run ID, deleting its checkpoint, replacing its branch, creating a duplicate Task, or submitting an old prepared commit.
+One authorized agent owns planning, implementation, editorial checks, delivery observation, recovery and evaluation end to end. Planner and Worker are responsibilities, not a requirement for separate agents. No routine Manager handoff or independent positive approval. Existing claims and central mechanical delivery still prevent concurrent writes. Never replay uncertain or refused actions, change old run IDs or erase checkpoints.
 
-For a narrow never-handed-off `prepared/started` record with no head SHA, expired claim and no recorded refusal or unexplained history, an authorized Manager/owner may request a read-only packet using the existing GitHub read credential:
+Use the existing evidence command for an exact Task, or append `--retire` for narrow administrative retirement:
 
-`npx tsx scripts/seo-interrupted-recovery.ts <exact-task-id>`
+`npx tsx scripts/seo-interrupted-recovery.ts <exact-task-id> [--retire]`
 
-The packet checks active registry identity, exact repository/default HEAD, the full old task branch prefix, all-state PRs, unchanged per-path blobs between old base and current main, and re-reads the Task revision and remote evidence. A 403/404 or truncated/ambiguous response is not a proof. The packet is not an approval: absence of reachable ref/PR does not establish absence of dangling objects or every past action.
+Eligibility: active matching nonrestricted registry/repo, expired prepared/started checkpoint, no saved head, original exact claim in history, only known ordinary history, no refusal, empty handoff, no task ref or all-state PR, unchanged target blobs between original base and current main, exact revision and Git/site recheck. Ambiguous/incomplete reads and 403/404 fail closed. No separate Manager approval. The command uses the existing revision-checked `superseded` transition, preserves checkpoint and handoff, and reads back the receipt. Do not retry an unsuccessful write or mark the abandoned work completed. After successful retirement, the same agent may assess the current source and plan a fresh bounded Task only if independently eligible under ordinary intake/dedupe/cooldown/quality rules. No automatic duplicate or successor creation. Actual refusals, unresolved adverse reviews, explicit human gates, remote refs/PRs, changed paths and uncertain operations are not cleared by this rule.
 
-A **separate authorized Manager/owner** must assess the original operation/refusal/closure history and the still-current source defect. Only an independently authorized retirement may use the existing `seo_task_update` terminal transition, with the exact current revision, original checkpoint and handoff untouched, and an explicit reason/evidence in history. Do not self-approve as the interrupted Worker. Do not mark completed. A successor, if independently authorized and still necessary, is a fresh scoped planning decision against current main, not a re-send of the old operation. Do not create it from the packet alone. Existing owner/site-specific approvals and refusal boundaries remain binding. No new scheduled job or credential.
-
-Cases with an existing branch, any PR (including closed), handoff intent, unknown history, changed target blobs, or prior refusal are outside this packet and require separate explicit reconciliation. Do not modify records just to reduce backlog counts.
+No new scheduled job, database, permission, approval queue or credential.
 
 ## Central CI and event handoff (2026-10-16)
 

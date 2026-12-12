@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url';
-import { seoTaskGet, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
+import { isDeepStrictEqual } from 'node:util';
+import { seoTaskGet, seoTaskUpdate, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
 import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -14,7 +15,7 @@ const safePath=(p:string)=>!!p&&p.length<=240&&!p.startsWith('/')&&!p.includes('
 
 /** This packet is NOT an authorization, approval, write receipt or proof
  * that no dangling Git objects exist. It is a bounded read-only observation
- * for a separate authorized Manager/owner's retirement decision. */
+ * for bounded administrative retirement under the current owner policy. */
 export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
   const cp=task.gitOperationCheckpoint, h=task.deliveryHandoff, claim=task.executionClaim;
   const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
@@ -27,7 +28,8 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   if (!claim||!Number.isFinite(clock)||!Number.isFinite(Date.parse(claim.expiresAt))||Date.parse(claim.expiresAt)>clock
       ||!Number.isFinite(Date.parse(cp.updatedAt))||Date.parse(cp.updatedAt)>clock) return blocked('active or unproven expired claim');
   if (h.state!=='none'||h.branch||h.headSha||h.baseSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError||h.validationSummary
-      ||hasRecordedSeoTaskRefusal(task)||!task.history.some(e=>e.event==='git_checkpoint_started')
+      ||hasRecordedSeoTaskRefusal(task)
+      ||!task.history.some(e=>e.event==='worker_claimed' && typeof e.detail==='string' && e.detail.includes('run '+cp.runId+';'))
       ||task.history.some(e=>!allowedEvents.has(e.event))) return blocked('handoff, refusal, or unclassified history');
   const prefix='/repos/'+task.repo;
   const repoInfo=obj(await read(prefix));
@@ -57,20 +59,42 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   const latest=await readTask();
   if(latest.id!==task.id||latest.revision!==task.revision||latest.status!==task.status
      ||latest.repo!==task.repo||latest.siteId!==task.siteId
-     ||JSON.stringify(latest.gitOperationCheckpoint)!==JSON.stringify(cp)
-     ||JSON.stringify(latest.executionClaim)!==JSON.stringify(claim)
-     ||JSON.stringify(latest.deliveryHandoff)!==JSON.stringify(h)
-     ||JSON.stringify(latest.history)!==JSON.stringify(task.history)
+     ||!isDeepStrictEqual(latest.gitOperationCheckpoint,cp)
+     ||!isDeepStrictEqual(latest.executionClaim,claim)
+     ||!isDeepStrictEqual(latest.deliveryHandoff,h)
+     ||!isDeepStrictEqual(latest.history,task.history)
      ||await getMain()!==current||!await noRemote()) return blocked('task/ref changed during observation');
   return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
     observedAt:new Date(clock).toISOString(),checkpointRunId:cp.runId,expiredClaimAt:claim.expiresAt,branch:cp.branch,
     originalBase:cp.baseSha,currentMain:current,paths:fingerprints,branchMatches:0,allStatePullRequests:0,
-    disposition:'independent_manager_or_owner_decision_required',limitations:'No reachable task ref or PR observed; unchanged target blobs. Dangling objects and historical actions cannot be excluded. No restart, handoff, cancellation, supersession, or new Task is authorized by this packet.'};
+    disposition:'ordinary_administrative_retirement_eligible',limitations:'No reachable task ref or PR observed; unchanged target blobs. Dangling objects and historical actions cannot be excluded. Preserve old receipt; never restart, replay, hand off or mark complete. Replan only through ordinary scoped intake if the defect independently remains.'};
+}
+
+// Only an administrative transition. No Git write, replay or automatic successor.
+export async function retireInterruptedStart(
+  task:Task, site:Site, read:Read, readTask:()=>Promise<Task>,
+  readSite:()=>Promise<Site>, update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>, clock:number
+) {
+  const packet=await interruptedRetirementPacket(task,site,read,readTask,clock);
+  if(packet.kind!=='retirement_candidate')return packet;
+  const latestSite=await readSite();
+  if(latestSite.id!==site.id||latestSite.status!=='active'||latestSite.repository!==site.repository)
+    return {kind:'blocked' as const,id:task.id,revision:task.revision,reason:'site changed during observation'};
+  await update({id:task.id,expectedRevision:task.revision,status:'superseded',
+    appendHistory:{actor:'seo_interrupted_recovery',event:'interrupted_start_retired',
+      detail:JSON.stringify(packet)}});
+  const result=await readTask();
+  if(result.status!=='superseded'||result.revision!==task.revision+1
+      ||!isDeepStrictEqual(result.gitOperationCheckpoint,task.gitOperationCheckpoint)
+      ||!isDeepStrictEqual(result.deliveryHandoff,task.deliveryHandoff)
+      ||result.executionClaim!==null)
+    throw Error('Retirement receipt readback mismatch; do not retry or create successor');
+  return {...packet,kind:'retired' as const,retiredRevision:result.revision};
 }
 
 async function main() {
-  const id=process.argv[2];
-  if(!id||process.argv.length!==3||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id>');
+  const id=process.argv[2],apply=process.argv[3]==='--retire';
+  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -81,7 +105,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
+  const packet=apply
+    ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
+    : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
