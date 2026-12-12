@@ -195,7 +195,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
       companions.push({raw, noindex: robotsNoindex(html)});
     }
     if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
-    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'Yohaku static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target checks (HTML/canonical and ${sitemapCount} sitemap XML).`;
+    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target checks (HTML/canonical and ${sitemapCount} sitemap XML).`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }
