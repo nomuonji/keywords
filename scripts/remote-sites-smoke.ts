@@ -128,7 +128,7 @@ try {
   // SEO Manager context regression: acquisition choices must not be reduced to edit throughput.
   const { seoAgentContext } = await import('../packages/commands/src/seo-agent-policy.js');
   const manager = seoAgentContext({ role: 'planner' }) as any;
-  assert.equal(manager.policyVersion, '1.34.3');
+  assert.equal(manager.policyVersion, '1.34.4');
   assert.ok(manager.instructions.some((s: string) => s.includes('CONTINUOUS IMPROVEMENT LOOP:') && s.includes('next resumption condition')));
   assert.match(manager.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(manager.indexation.requiredDecisionCheck, /each site/i);
