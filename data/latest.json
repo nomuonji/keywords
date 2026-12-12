@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-11",
-  "generatedAt": "2026-12-11T09:53:56.617Z",
+  "date": "2026-12-12",
+  "generatedAt": "2026-12-12T10:20:24.903Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 202
+    "historicObservations": 209
   },
   "warnings": [
     {
-      "genreId": "100003",
+      "genreId": "101972",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,7 +26,7 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "210908",
+      "genreId": "567846",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,7 +34,7 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "101115",
+      "genreId": "304564",
       "reason": "unsupported_subgenre"
     },
     {
@@ -12995,6 +12995,437 @@
         "previousDate": "2026-12-10",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "503190",
+      "rootName": "車用品・バイク用品",
+      "genreId": "200305",
+      "genreName": "バイク用品",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "jesimaik:10000090",
+          "rank": 1
+        },
+        {
+          "itemCode": "fs-japan:10002393",
+          "rank": 2
+        },
+        {
+          "itemCode": "delishop:10000227",
+          "rank": 3
+        },
+        {
+          "itemCode": "usenya:10000011",
+          "rank": 4
+        },
+        {
+          "itemCode": "jesimaik:10000033",
+          "rank": 5
+        },
+        {
+          "itemCode": "jesimaik:10000032",
+          "rank": 6
+        },
+        {
+          "itemCode": "partsonline:10010795",
+          "rank": 7
+        },
+        {
+          "itemCode": "kaedear:10000881",
+          "rank": 8
+        },
+        {
+          "itemCode": "lifeideakan:10000015",
+          "rank": 9
+        },
+        {
+          "itemCode": "hitidear:10000217",
+          "rank": 10
+        },
+        {
+          "itemCode": "webike-rb:28077045",
+          "rank": 11
+        },
+        {
+          "itemCode": "mitsukinshoji:10024126",
+          "rank": 12
+        },
+        {
+          "itemCode": "mg-market:10019202",
+          "rank": 13
+        },
+        {
+          "itemCode": "bike-parts:10020497",
+          "rank": 14
+        },
+        {
+          "itemCode": "naps-ec:10043504",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-27",
+        "sameItemCount": 8,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "100433",
+      "rootName": "インナー・下着・ナイトウェア",
+      "genreId": "566223",
+      "genreName": "メンズ",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tential:10000330",
+          "rank": 1
+        },
+        {
+          "itemCode": "auc-assy-underwear:10004450",
+          "rank": 2
+        },
+        {
+          "itemCode": "auc-assy-underwear:10004451",
+          "rank": 3
+        },
+        {
+          "itemCode": "tential:10000274",
+          "rank": 4
+        },
+        {
+          "itemCode": "menpan:10003003",
+          "rank": 5
+        },
+        {
+          "itemCode": "auc-assy-underwear:10004162",
+          "rank": 6
+        },
+        {
+          "itemCode": "morishima:10000072",
+          "rank": 7
+        },
+        {
+          "itemCode": "tential:10000290",
+          "rank": 8
+        },
+        {
+          "itemCode": "supersox:10002736",
+          "rank": 9
+        },
+        {
+          "itemCode": "tential:10000503",
+          "rank": 10
+        },
+        {
+          "itemCode": "red-jpn:10000073",
+          "rank": 11
+        },
+        {
+          "itemCode": "auc-assy-underwear:10004338",
+          "rank": 12
+        },
+        {
+          "itemCode": "tokyopt:10000035",
+          "rank": 13
+        },
+        {
+          "itemCode": "gunze:10014951",
+          "rank": 14
+        },
+        {
+          "itemCode": "nitori:10332657",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "100026",
+      "rootName": "パソコン・周辺機器",
+      "genreId": "211741",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "lien0305:10003390",
+          "rank": 1
+        },
+        {
+          "itemCode": "the-arts:10002915",
+          "rank": 2
+        },
+        {
+          "itemCode": "global-halal:10056663",
+          "rank": 3
+        },
+        {
+          "itemCode": "global-halal:10007842",
+          "rank": 4
+        },
+        {
+          "itemCode": "global-halal:10009251",
+          "rank": 5
+        },
+        {
+          "itemCode": "global-halal:10001427",
+          "rank": 6
+        },
+        {
+          "itemCode": "global-halal:10006140",
+          "rank": 7
+        },
+        {
+          "itemCode": "global-halal:10069271",
+          "rank": 8
+        },
+        {
+          "itemCode": "ec-topshop:10000466",
+          "rank": 9
+        },
+        {
+          "itemCode": "irisplaza-r:10190947",
+          "rank": 10
+        },
+        {
+          "itemCode": "wattmann:10645562",
+          "rank": 11
+        },
+        {
+          "itemCode": "eccrew:10059068",
+          "rank": 12
+        },
+        {
+          "itemCode": "e-cutestyle:19800953",
+          "rank": 13
+        },
+        {
+          "itemCode": "pc-express:10777487",
+          "rank": 14
+        },
+        {
+          "itemCode": "global-halal:10026340",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "216131",
+      "rootName": "バッグ・小物・ブランド雑貨",
+      "genreId": "560100",
+      "genreName": "マフラー・スカーフ",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "mb:10268729",
+          "rank": 1
+        },
+        {
+          "itemCode": "heelandtoe:10012751",
+          "rank": 2
+        },
+        {
+          "itemCode": "mb:10268706",
+          "rank": 3
+        },
+        {
+          "itemCode": "sankyo:10020653",
+          "rank": 4
+        },
+        {
+          "itemCode": "nanaple:10163128",
+          "rank": 5
+        },
+        {
+          "itemCode": "apstore-shop:10000544",
+          "rank": 6
+        },
+        {
+          "itemCode": "konciwa-direct:10000492",
+          "rank": 7
+        },
+        {
+          "itemCode": "exrevo:10001432",
+          "rank": 8
+        },
+        {
+          "itemCode": "hypermarket:10012742",
+          "rank": 9
+        },
+        {
+          "itemCode": "shoppress:10003873",
+          "rank": 10
+        },
+        {
+          "itemCode": "mb:10268719",
+          "rank": 11
+        },
+        {
+          "itemCode": "llic:10000875",
+          "rank": 12
+        },
+        {
+          "itemCode": "lag-onlinestore:10066693",
+          "rank": 13
+        },
+        {
+          "itemCode": "capsule091:10002243",
+          "rank": 14
+        },
+        {
+          "itemCode": "queenhead:10000937",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "101205",
+      "rootName": "テレビゲーム",
+      "genreId": "200193",
+      "genreName": "Xbox",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "digitalcodeshop:10000064",
+          "rank": 1
+        },
+        {
+          "itemCode": "digitalcodeshop:10000066",
+          "rank": 2
+        },
+        {
+          "itemCode": "digitalcodeshop:10000065",
+          "rank": 3
+        },
+        {
+          "itemCode": "microsoft-store:10000273",
+          "rank": 4
+        },
+        {
+          "itemCode": "microsoft-store:10000286",
+          "rank": 5
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-11",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-12",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 12 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 1
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 2
+        },
+        {
+          "itemCode": "e-kurashi:10052401",
+          "rank": 3
+        },
+        {
+          "itemCode": "cocoiine:10001717",
+          "rank": 4
+        },
+        {
+          "itemCode": "denitselect:10004399",
+          "rank": 5
+        },
+        {
+          "itemCode": "to-rulease:10010937",
+          "rank": 6
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 7
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 8
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 9
+        },
+        {
+          "itemCode": "yamazenkaden:10005297",
+          "rank": 10
+        },
+        {
+          "itemCode": "doshisha-marche:10000478",
+          "rank": 11
+        },
+        {
+          "itemCode": "kagustyle:10043453",
+          "rank": 12
+        },
+        {
+          "itemCode": "e-kurashi:10052400",
+          "rank": 13
+        },
+        {
+          "itemCode": "to-rulease:10011289",
+          "rank": 14
+        },
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-11",
+        "sameItemCount": 7,
+        "denominator": 15
       }
     }
   ]
