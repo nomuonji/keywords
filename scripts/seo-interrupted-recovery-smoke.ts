@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
-const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
+const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
 const site={id:'site',status:'active',repository:'nomuonji/site'};
 function reader(mode='clean') {
   let mainReads=0,refReads=0;
@@ -26,6 +26,7 @@ for(const mode of ['ref','ref-race','closed-pr','changed','main-race'])assert.eq
 assert.equal((await interruptedRetirementPacket(task,site,reader(),async()=>({...task,revision:6}),clock)).kind,'blocked');
 for(const patch of [
  {executionClaim:{...task.executionClaim!,expiresAt:'2026-12-13T00:00:00Z'}},
+ {executionClaim:{...task.executionClaim!,runId:'different-worker'}},
  {gitOperationCheckpoint:{...task.gitOperationCheckpoint!,headSha:main}},
  {gitOperationCheckpoint:{...task.gitOperationCheckpoint!,phase:'handoff_intent'}},
  {deliveryHandoff:{...task.deliveryHandoff,state:'push_pending'}},
@@ -129,6 +130,44 @@ const driftResult=await retireInterruptedStart(driftTask,driftSite,driftReader()
 },clock,true);
 assert.equal(driftResult.kind,'retired');
 assert.equal(driftWrites,1);
+
+// Ordinary stale article: explicit terminal-only disposition after newer
+// main changed the old target. No rewriting old operations or Git state.
+const staleTask={...driftTask,history:[{event:'ready'},oldClaim,{event:'git_checkpoint_started'}],
+ gitOperationCheckpoint:{...driftTask.gitOperationCheckpoint!,detail:'Old single article preflight.'}} as SeoTaskRecord;
+function staleReader(mode='clean'){
+ const next=driftReader(mode==='content-changed'?'body':mode);
+ return async(path:string)=>{
+   if(path.includes('/compare/'))return {status:mode==='diverged'?'diverged':'ahead',behind_by:mode==='diverged'?1:0,ahead_by:2,merge_base_commit:{sha:mode==='wrong-ancestor'?blob:base}};
+   return next(path);
+ };
+}
+assert.equal((await interruptedRetirementPacket(staleTask,driftSite,staleReader(),async()=>staleTask,clock)).kind,'blocked');
+const stalePacket=await interruptedRetirementPacket(staleTask,driftSite,staleReader('content-changed'),async()=>staleTask,clock,false,true);
+assert.equal(stalePacket.kind,'retirement_candidate');
+if(stalePacket.kind==='retirement_candidate')assert.deepEqual(stalePacket.paths,[{path:driftPath,blob:file(post).sha,currentBlob:file(updated.replace('body','changed')).sha,drift:'stale_source'}]);
+for(const mode of ['ref','ref-race','closed-pr','main-race','diverged','wrong-ancestor','bad-blob','missing-content'])
+ assert.equal((await interruptedRetirementPacket(staleTask,driftSite,staleReader(mode),async()=>staleTask,clock,false,true)).kind,'blocked',mode);
+for(const patch of [
+ {executionClaim:{...staleTask.executionClaim!,runId:'new-run'}},
+ {executionClaim:{...staleTask.executionClaim!,actor:'different-actor'}},
+ {history:[...staleTask.history,{event:'merge_transport_error'}]},
+ {gitOperationCheckpoint:{...staleTask.gitOperationCheckpoint!,paths:['build.mjs']}},
+ {gitOperationCheckpoint:{...staleTask.gitOperationCheckpoint!,headSha:main}},
+ {gitOperationCheckpoint:{...staleTask.gitOperationCheckpoint!,phase:'handoff_intent'}}
+]){
+ const invalid={...staleTask,...patch} as SeoTaskRecord;
+ assert.equal((await interruptedRetirementPacket(invalid,driftSite,staleReader(),async()=>invalid,clock,false,true)).kind,'blocked');
+}
+let staleCurrent=staleTask,staleWrites=0;
+const staleResult=await retireInterruptedStart(staleTask,driftSite,staleReader('content-changed'),async()=>staleCurrent,async()=>driftSite,async input=>{
+ staleWrites++;
+ assert.deepEqual(Object.keys(input as object).sort(),['appendHistory','expectedRevision','id','status']);
+ assert.equal((input as {status:string}).status,'superseded');
+ staleCurrent={...staleTask,status:'superseded',revision:staleTask.revision+1,executionClaim:null};
+},clock,false,true);
+assert.equal(staleResult.kind,'retired');
+assert.equal(staleWrites,1);
 
 const invalidHead='d'.repeat(40),legacyBuild='import fs from "node:fs";\n'+('console.log("build");\n'.repeat(60));
 const invalidTask={...task,gitOperationCheckpoint:null,
