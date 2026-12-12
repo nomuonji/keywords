@@ -51,12 +51,38 @@ function emptyVerifiedStartHistory(task:Task):boolean {
 // Terminal-only retirement of an ordinary prepared intent whose exact old
 // source and unreferenced candidate both differ from the current article.
 // Do not interpret a later reclaim, delivery attempt, or review as ordinary.
+// Job-world's JSON files are collections, not whole-article replacements.
+const isJobCollection=(task:Task)=>task.repo==='nomuonji/job-world'&&task.siteId==='wiki-job-world'
+  &&task.gitOperationCheckpoint?.paths.length===1
+  &&/^src\/data\/jobs\/[a-z-]+\.json$/.test(task.gitOperationCheckpoint.paths[0]);
+
+export function distinctSingleJobRecord(before:string,current:string,prepared:string):string|null {
+  try{
+    const parse=(s:string)=>{
+      const v=obj(JSON.parse(s));
+      if(Object.keys(v).sort().join(',')!=='industry,jobs'||!Array.isArray(v.jobs)||!v.jobs.length)return null;
+      const jobs=v.jobs.map(obj);
+      const ids=jobs.map(j=>j.slug);
+      if(ids.some(id=>typeof id!=='string'||! /^[a-z0-9-]+$/.test(id))||new Set(ids).size!==ids.length)return null;
+      return {industry:v.industry,jobs,ids};
+    };
+    const a=parse(before),b=parse(current),c=parse(prepared);
+    if(!a||!b||!c||!isDeepStrictEqual(a.industry,c.industry)||!isDeepStrictEqual(a.industry,b.industry)
+      ||!isDeepStrictEqual(a.ids,c.ids))return null;
+    const changed=a.jobs.map((j,i)=>isDeepStrictEqual(j,c.jobs[i])?-1:i).filter(i=>i!==-1);
+    if(changed.length!==1)return null;
+    const i=changed[0],slug=a.ids[i],latest=b.jobs.find(j=>j.slug===slug);
+    return typeof slug==='string'&&latest&&!isDeepStrictEqual(latest,a.jobs[i])&&!isDeepStrictEqual(latest,c.jobs[i])?slug:null;
+  }catch{return null;}
+}
 function abandonedPreparedIntentHistory(task:Task):boolean {
   const cp=task.gitOperationCheckpoint, claim=task.executionClaim;
-  if(!cp||!claim||!sha(cp.headSha)||claim.actor!=='seo_worker'
-    ||cp.paths.length!==1||!/^src\/content\/(?:blog|articles)\/[A-Za-z0-9_-]+\.mdx?$/.test(cp.paths[0]))return false;
+  if(!cp||!claim||!sha(cp.headSha)||cp.paths.length!==1)return false;
+  const jobCollection=isJobCollection(task);
+  if(jobCollection ? claim.actor!=='chatgpt_seo_worker' :
+    claim.actor!=='seo_worker'||!/^src\/content\/(?:blog|articles)\/[A-Za-z0-9_-]+\.mdx?$/.test(cp.paths[0]))return false;
   const h=task.history;
-  if(h.length!==4||h[0].event!=='ready'||h[0].actor!=='chatgpt_scheduler'
+  if(h.length!==4||h[0].event!=='ready'||h[0].actor!==(jobCollection?'scheduled_chatgpt_seo_manager':'chatgpt_scheduler')
     ||h[1].event!=='worker_claimed'||h[1].actor!==claim.actor||!h[1].detail.includes('run '+cp.runId+';')
     ||h[2].event!=='git_checkpoint_started'||h[2].actor!==claim.actor
     ||h[3].event!=='git_checkpoint_handoff_intent'||h[3].actor!==claim.actor||!h[3].detail.includes(cp.headSha))return false;
@@ -178,7 +204,7 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
   const descriptionScope=allowDescriptionDrift && task.repo==='nomuonji/yohaku-blog' && task.siteId==='yohaku'
     && cp.detail.endsWith('Remove misleading time/budget metadata only.') && cp.paths.length<=2
     && cp.paths.every(p=>/^content\/posts\/[a-zA-Z0-9_-]+\.md$/.test(p));
-  const fingerprints:{path:string;blob:string;currentBlob?:string;preparedBlob?:string;drift?:'description_only'|'stale_source'|'abandoned_prepared_intent'}[]=[];
+  const fingerprints:{path:string;blob:string;currentBlob?:string;preparedBlob?:string;recordSlug?:string;drift?:'description_only'|'stale_source'|'abandoned_prepared_intent'}[]=[];
   for (const path of cp.paths) {
     const file=prefix+'/contents/'+path.split('/').map(encodeURIComponent).join('/');
     const before=obj(await read(file+'?ref='+cp.baseSha));
@@ -191,7 +217,9 @@ export async function interruptedRetirementPacket(task:Task,site:Site,read:Read,
       if(prepared.type!=='file'||prepared.path!==path||prepared.sha!==preparedBlob
         ||a===null||b===null||c===null||a===b||a===c||b===c)
         return blocked('three distinct verified article versions required: '+path);
-      fingerprints.push({path,blob:before.sha,currentBlob:after.sha,preparedBlob,drift:'abandoned_prepared_intent'});
+      const recordSlug=isJobCollection(task)?distinctSingleJobRecord(a,b,c):null;
+      if(isJobCollection(task)&&!recordSlug)return blocked('distinct single job record scope unproven: '+path);
+      fingerprints.push({path,blob:before.sha,currentBlob:after.sha,preparedBlob,drift:'abandoned_prepared_intent',...(recordSlug?{recordSlug}:{})});
     } else if(before.sha===after.sha) fingerprints.push({path,blob:before.sha});
     else {
       if(!descriptionScope&&!staleSourceScope)return blocked('target changed or unproven: '+path);
