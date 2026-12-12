@@ -348,9 +348,93 @@ export async function retireInvalidLegacyDelivery(task:Task,site:Site,read:Read,
   return {...packet,kind:'retired' as const,retiredRevision:result.revision};
 }
 
+// Terminal disposition for the observed Manner legacy self-base replay.
+// The recorded provenance failure is preserved, never accepted as valid.
+export async function selfBaseLegacyPacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
+  const cp=task.gitOperationCheckpoint,h=task.deliveryHandoff,c=task.executionClaim;
+  const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
+  if(task.status!=='in_progress'||task.repo!=='nomuonji/manner'||task.siteId!=='manner'||site.id!==task.siteId
+    ||site.status!=='active'||site.repository!==task.repo||! /^[a-f0-9-]{36}$/.test(task.id)
+    ||hasRecordedSeoTaskRefusal(task))return blocked('ineligible legacy site or refusal');
+  if(!cp||!c||cp.phase!=='handed_off'||cp.transport!=='verified_branch'||!sha(cp.headSha)||cp.baseSha!==cp.headSha
+    ||cp.branch!=='seo/'+task.id||cp.runId!==c.runId||c.actor!=='seo_worker'
+    ||cp.paths.length!==1||!/^src\/content\/articles\/[a-z0-9-]+\.json$/.test(cp.paths[0])
+    ||cp.detail!=='Handoff complete. Action-Branch-Handoff: v1. Central to re-validate provenance or handle PR/CI.'
+    ||h.state!=='push_pending'||h.branch!==cp.branch||h.headSha!==cp.headSha||h.baseSha!==cp.baseSha
+    ||h.prNumber!==null||h.prUrl!==null||h.handedOffAt!==null||h.lastError
+    ||!h.validationSummary.startsWith('Action-Branch-Handoff: v1\nRe-verified existing branch '+cp.branch+' HEAD '+cp.headSha+'. Sole changed path '+cp.paths[0]+' ')
+    ||!h.validationSummary.endsWith('Note: previous provenance failure; content unchanged.'))return blocked('not the exact legacy self-base handoff');
+  const e=task.history, times=e.map(x=>Date.parse(x.at));
+  if(e.map(x=>x.event).join(',')!=='ready,worker_claimed,delivery_branch_push_pending,delivery_failed,worker_reclaimed,git_checkpoint_started,git_checkpoint_handoff_intent,delivery_branch_push_pending'
+    ||e[0].actor!=='scheduled-seo-manager'||e[3].actor!=='seo_delivery_controller'
+    ||e.some((x,i)=>i!==0&&i!==3&&x.actor!==c.actor)
+    ||e[3].detail!=='Invalid Worker branch commit provenance '+task.id
+    ||!e[2].detail.includes(cp.headSha)||!e[2].detail.includes(cp.branch)
+    ||!e[4].detail.includes('run '+c.runId+'; previous claim none.')
+    ||e[5].detail!=='Wrote gitOperationCheckpoint phase=started for corrective verified_branch.'
+    ||e[6].detail!=='Verified existing branch content for corrective handoff. Source readback complete.'
+    ||e[7].detail!=='Re-handoff of verified branch for central re-processing after provenance ci_failed. Action-Branch-Handoff: v1.'
+    ||times.some((t,i)=>!Number.isFinite(t)||(i>0&&t<times[i-1]))
+    ||times[4]!==Date.parse(c.claimedAt)||times[7]!==Date.parse(c.heartbeatAt)||times[7]!==Date.parse(h.updatedAt??'')
+    ||!Number.isFinite(Date.parse(cp.updatedAt))||!Number.isFinite(Date.parse(c.expiresAt))||!Number.isFinite(clock)
+    ||Date.parse(cp.updatedAt)<times[7]||Date.parse(cp.updatedAt)>Date.parse(c.expiresAt)||Date.parse(c.expiresAt)>clock)
+    return blocked('unclassified legacy history or active claim');
+  const prefix='/repos/'+task.repo,head=cp.headSha,path=cp.paths[0];
+  const info=obj(await read(prefix));
+  if(info.full_name!==task.repo||info.archived===true||info.default_branch!=='main')return blocked('repository identity unproven');
+  const getMain=async()=>{const v=obj(await read(prefix+'/git/ref/heads/main'));return v.ref==='refs/heads/main'&&sha(obj(v.object).sha)?obj(v.object).sha as string:null;};
+  const exactRemote=async()=>{
+    const refs=await read(prefix+'/git/matching-refs/heads/'+cp.branch);
+    const prs=await read(prefix+'/pulls?state=all&head='+encodeURIComponent('nomuonji:'+cp.branch)+'&per_page=100');
+    return Array.isArray(refs)&&refs.length===1&&obj(refs[0]).ref==='refs/heads/'+cp.branch
+      &&obj(obj(refs[0]).object).sha===head&&Array.isArray(prs)&&prs.length===0;
+  };
+  const main=await getMain();
+  if(!main||main===head||!await exactRemote())return blocked('main, ref or PR mismatch');
+  const divergence=obj(await read(prefix+'/compare/'+main+'...'+head)),ancestor=obj(divergence.merge_base_commit).sha;
+  if(divergence.status!=='diverged'||divergence.ahead_by!==2||typeof divergence.behind_by!=='number'||divergence.behind_by<1||!sha(ancestor))
+    return blocked('legacy two-commit branch divergence unproven');
+  const old=obj(await read(prefix+'/compare/'+ancestor+'...'+head)),forward=obj(await read(prefix+'/compare/'+ancestor+'...'+main));
+  if(old.status!=='ahead'||old.ahead_by!==2||old.behind_by!==0||obj(old.merge_base_commit).sha!==ancestor
+    ||!Array.isArray(old.files)||old.files.length!==1||obj(old.files[0]).filename!==path||obj(old.files[0]).status!=='modified'
+    ||obj(old.files[0]).previous_filename||!sha(obj(old.files[0]).sha)
+    ||forward.status!=='ahead'||typeof forward.ahead_by!=='number'||forward.ahead_by<1||forward.behind_by!==0||obj(forward.merge_base_commit).sha!==ancestor)
+    return blocked('branch scope or ancestor unproven');
+  const files=await Promise.all([ancestor,main,head].map(ref=>read(prefix+'/contents/'+path+'?ref='+ref).then(obj)));
+  const values=files.map(verifiedText);
+  if(files.some(f=>f.type!=='file'||f.path!==path)||files[2].sha!==obj(old.files[0]).sha
+    ||values.some(v=>v===null)||new Set(values).size!==3)return blocked('three distinct full verified article versions required');
+  try {
+    const slug=path.split('/').pop()!.replace(/\.json$/,'');
+    if(values.some(v=>obj(JSON.parse(v!)).slug!==slug))return blocked('article identity mismatch');
+  }catch{return blocked('invalid article JSON');}
+  if(!isDeepStrictEqual(await readTask(),task)||await getMain()!==main||!await exactRemote())
+    return blocked('task/ref changed during observation');
+  return {kind:'retirement_candidate' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
+    observedAt:new Date(clock).toISOString(),branch:cp.branch,invalidRecordedBase:cp.baseSha,headSha:head,
+    commonAncestor:ancestor,currentMain:main,expiredClaimAt:c.expiresAt,allStatePullRequests:0,
+    path,originalBlob:files[0].sha,currentBlob:files[1].sha,legacyBlob:files[2].sha,
+    disposition:'invalid_self_base_retirement_eligible',
+    limitations:'Recorded provenance failure preserved; same-base/head handoff invalid, exact two-commit divergent branch changes one JSON article, three distinct verified versions, no PR. Terminal-only, no replay, ref write, merge or completion.'};
+}
+export async function retireSelfBaseLegacy(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,
+  readSite:()=>Promise<Site>,update:(input:Parameters<typeof seoTaskUpdate>[0])=>Promise<unknown>,clock:number) {
+  const packet=await selfBaseLegacyPacket(task,site,read,readTask,clock);
+  if(packet.kind!=='retirement_candidate')return packet;
+  const latestSite=await readSite();
+  if(!isDeepStrictEqual(latestSite,site))return {kind:'blocked' as const,id:task.id,revision:task.revision,reason:'site changed during observation'};
+  await update({id:task.id,expectedRevision:task.revision,status:'superseded',
+    appendHistory:{actor:'seo_interrupted_recovery',event:'invalid_self_base_retired',detail:JSON.stringify(packet)}});
+  const result=await readTask();
+  if(result.status!=='superseded'||result.revision!==task.revision+1||result.executionClaim!==null
+    ||!isDeepStrictEqual(result.gitOperationCheckpoint,task.gitOperationCheckpoint)||!isDeepStrictEqual(result.deliveryHandoff,task.deliveryHandoff))
+    throw Error('Legacy self-base retirement receipt mismatch; do not retry or create successor');
+  return {...packet,kind:'retired' as const,retiredRevision:result.revision};
+}
+
 async function main() {
-  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent;
-  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent]');
+  const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
+  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -361,7 +445,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=invalidLegacy
+  const packet=selfBase
+    ? await retireSelfBaseLegacy(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
+    : invalidLegacy
     ? await retireInvalidLegacyDelivery(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
     : apply
     ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift,staleSource,emptyVerified,abandonedIntent)

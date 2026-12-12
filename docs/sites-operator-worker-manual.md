@@ -53,6 +53,8 @@ Eligibility: active matching nonrestricted registry/repo, expired prepared/start
 
 Explicit `--retire-invalid-legacy-delivery` is a separate terminal-only route for the recorded legacy build.mjs placeholder defect. It requires no durable checkpoint, an expired exact legacy claim, only ordinary claim history, the known unfinished placeholder note, exact remote task head, no all-state PR, diverged ancestry, and verified full blob bytes proving the branch build.mjs is exactly DUMMY_FOR_SIZE while original and current main contain non-placeholder build source. Refusal/review/active ownership, any other history, any PR or unknown evidence fail closed. Only a CAS superseded transition is allowed; preserve the original ref and receipts, no Git writes, replay, re-label or automatic successor.
 
+Explicit `--retire-invalid-self-base` is a terminal-only disposition for the observed Manner legacy verified-branch corrective handoff: exact recorded base=head, original recorded invalid-provenance failure and exact eight-event history, original corrective claim expired, exact matching ref, no PR in any state, two commits diverged from current main and only one JSON article changed, three distinct full verified JSON blobs with matching slug. Retain the old branch, failure and checkpoint; no replay, merge, ref change, relabel or completion. Reject every other history, actual refusal, active claim, inconsistent or incomplete evidence. Reconsider the current article separately under ordinary eligibility.
+
 No new scheduled job, database, permission, approval queue or credential.
 
 ## Central CI and event handoff (2026-10-16)
