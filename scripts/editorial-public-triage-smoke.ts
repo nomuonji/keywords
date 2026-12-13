@@ -127,3 +127,22 @@ assert.deepEqual(selection.selected,[origin+'/blog/new']);
 const removed=await createEditorialTriage({},fetcher)(origin,many.slice(0,299),retain);
 assert.equal(removed.visits?.length,299);assert.equal(removed.queue.length,299);
 console.log('Unbounded backlog within current inventory, durable score reuse and first coverage tested');
+
+// Distinguish explicit transient service failure from quota/configuration denial.
+let transientCalls=0, failReason='PROVIDER_UNAVAILABLE';
+const serviceScan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free'},async(input)=>{
+ if(String(input).startsWith(origin))return new Response('<article>'+sample+'</article>',{headers:{'content-type':'text/html'}});
+ transientCalls++;return Response.json({mode:'unavailable',reason:failReason},{status:503});
+},()=>new Date('2026-12-14'));
+const e1=await serviceScan(origin,urls,undefined,{limit:4});
+assert.equal(e1.reason,'portal_http_503_PROVIDER_UNAVAILABLE');
+const e2=await serviceScan(origin,urls,undefined,{limit:4});
+assert.equal(e2.reason,'portal_http_503_PROVIDER_UNAVAILABLE');
+assert.equal((await serviceScan(origin,urls,undefined,{limit:4})).reason,'run_budget_or_provider_stop');assert.equal(transientCalls,2);
+const deniedScan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free'},async(input)=>{
+ if(String(input).startsWith(origin))return new Response('<article>'+sample+'</article>',{headers:{'content-type':'text/html'}});
+ return Response.json({reason:'FREE_CONFIGURATION_REQUIRED'},{status:503});
+},()=>new Date('2026-12-14'));
+assert.equal((await deniedScan(origin,urls,undefined,{limit:4})).reason,'portal_http_503_FREE_CONFIGURATION_REQUIRED');
+assert.equal((await deniedScan(origin,urls,undefined,{limit:4})).reason,'run_budget_or_provider_stop');
+console.log('Explicit transient circuit and fail-closed configuration denial tested');

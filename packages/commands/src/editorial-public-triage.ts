@@ -130,7 +130,7 @@ async function readBounded(res:Response) {
   return Buffer.concat(chunks).toString('utf8');
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
-  let requests=0,bytes=0,halted=false;
+  let requests=0,bytes=0,halted=false,transientFailures=0;
   return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
@@ -194,10 +194,24 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         try{
           const token=await config.tokenProvider();
           const res=await fetcher(PORTAL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body});
-          if(!res.ok){if([401,402,403,429,503].includes(res.status))halted=true;reason='portal_http_'+res.status;break;}
+          if(!res.ok){
+            // Only fixed reason codes are persisted; never store response bodies or credentials.
+            const allowedReasons=new Set(['FREE_CONFIGURATION_REQUIRED','FREE_LIMIT_OR_RATE_LIMIT','PROVIDER_UNAVAILABLE','INVALID_PROVIDER_RESPONSE','BUSY','INVALID_OR_UNSANITIZED_INPUT','INPUT_LIMIT','run_budget','busy']);
+            let code='';
+            try{const raw=await res.json();const candidate=raw?.reason??raw?.error;if(typeof candidate==='string'&&allowedReasons.has(candidate))code=candidate;}catch{}
+            reason='portal_http_'+res.status+(code?'_'+code:'');
+            // Never retry permission, free-quota or run-budget denials. A transient provider
+            // failure may be retried once by the next ordinary site, within the same caps.
+            if(res.status===503&&['PROVIDER_UNAVAILABLE','BUSY','INVALID_PROVIDER_RESPONSE'].includes(code)){
+              transientFailures++;
+              if(transientFailures>=2)halted=true;
+            }else if([401,402,403,429,503].includes(res.status))halted=true;
+            break;
+          }
           const json=await res.json(),answers=json?.results;
           if(json?.mode!=='advisory'||json?.advisoryOnly!==true||!Array.isArray(answers)||answers.length!==samples.length||answers.some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))){reason='invalid_portal_response';break;}
           for(let i=0;i<samples.length;i++){const s=samples[i];store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt);}
+          transientFailures=0;
           base.scored+=samples.length;
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
           if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0)base.estimatedNeurons!+=json.estimatedNeurons;
