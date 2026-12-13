@@ -512,3 +512,47 @@ for(const detail of ['PR35 exact head, require successful preview before merge.'
  assert.equal((await interruptedDirectMergePacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked',detail);
 }
 console.log('Exact historical Book and qualification preview phrases accepted; unrecorded variants rejected.');
+
+import { reserveNonAppliedRecovery, beginRecoveryWrite, recordRecoveryOutcome, type RecoveryDecision, type BuildEvidence, type MergeReadback } from './seo-direct-recovery-protocol.js';
+const recoveryId='seo-books-migration-reading-guides-20261211', recoveryRepo='nomuonji/book-discovery', recoverySite='wiki-book-discovery';
+const recoveryHead='52a51dd8e9fb49416cac64054453675f52ad4ce8', recoveryMain='fcf1d9a31bf062b37de723d34e3f309fee219145', recoveryBase='c06a43ea60939624a6e9ab300afd88525479601d';
+const recoveryPaths=['src/data/categories/contemporary-fiction.json','src/data/categories/world-fiction.json'];
+const recoveryTask={...directTask,id:recoveryId,repo:recoveryRepo,siteId:recoverySite,revision:6,
+ gitOperationCheckpoint:{...directTask.gitOperationCheckpoint!,branch:'seo/'+recoveryId,baseSha:recoveryBase,headSha:recoveryHead,paths:recoveryPaths}} as SeoTaskRecord;
+const recoveryObs={kind:'direct_merge_recovery_observation' as const,id:recoveryId,repo:recoveryRepo,siteId:recoverySite,revision:6,
+ observedAt:new Date(clock).toISOString(),prNumber:35,branch:'seo/'+recoveryId,headSha:recoveryHead,originalBase:recoveryBase,currentMain:recoveryMain,
+ mainPaths:['src/lib/data.ts'],fingerprints:recoveryPaths.map(path=>({path,originalBlob:blob,mainBlob:blob,preparedBlob:directHead})),
+ expiredClaimAt:directClaim.expiresAt,disposition:'explicit_recovery_resolution_required',limitations:'fixture'};
+const recoveryDecision:RecoveryDecision={decisionId:'fixture-authenticated-decision',id:recoveryId,revision:6,prNumber:35,headSha:recoveryHead,currentMain:recoveryMain,action:'resolve_non_applied_then_new_merge'};
+const recoveryBuild:BuildEvidence={run:49157863912,job:151219515622,headSha:recoveryHead,currentMain:recoveryMain,result:'passed',htmlCanonicalTargets:2};
+const reservation=reserveNonAppliedRecovery(recoveryTask,recoveryObs,recoveryDecision,recoveryBuild,clock,null);
+assert.equal(reservation.state,'reserved');assert.deepEqual(reservation.original.checkpoint,recoveryTask.gitOperationCheckpoint);
+assert.deepEqual(reservation.original.history,recoveryTask.history);assert.notEqual(reservation.original.history,recoveryTask.history);
+for(const bad of [
+ {...recoveryTask,revision:7},
+ {...recoveryTask,history:[...recoveryTask.history,{event:'worker_operation_refused',detail:'denied'}]},
+ {...recoveryTask,deliveryHandoff:{...recoveryTask.deliveryHandoff,state:'push_pending'}},
+ {...recoveryTask,executionClaim:{...directClaim,expiresAt:'2026-12-13T00:00:00Z'}}
+] as SeoTaskRecord[])assert.throws(()=>reserveNonAppliedRecovery(bad,recoveryObs,recoveryDecision,recoveryBuild,clock,null));
+assert.throws(()=>reserveNonAppliedRecovery(recoveryTask,recoveryObs,{...recoveryDecision,decisionId:''},recoveryBuild,clock,null));
+assert.throws(()=>reserveNonAppliedRecovery(recoveryTask,recoveryObs,{...recoveryDecision,currentMain:base},recoveryBuild,clock,null));
+assert.throws(()=>reserveNonAppliedRecovery(recoveryTask,recoveryObs,recoveryDecision,{...recoveryBuild,job:1},clock,null));
+assert.throws(()=>reserveNonAppliedRecovery(recoveryTask,recoveryObs,recoveryDecision,recoveryBuild,clock+120001,null));
+assert.throws(()=>reserveNonAppliedRecovery(recoveryTask,recoveryObs,recoveryDecision,recoveryBuild,clock,reservation));
+assert.throws(()=>beginRecoveryWrite(reservation,2,recoveryTask,recoveryObs,clock));
+assert.throws(()=>beginRecoveryWrite(reservation,1,recoveryTask,{...recoveryObs,currentMain:base},clock));
+const consumed=beginRecoveryWrite(reservation,1,recoveryTask,recoveryObs,clock);
+assert.equal(consumed.state,'write_started');assert.deepEqual(consumed.original,reservation.original);
+assert.throws(()=>beginRecoveryWrite(consumed,2,recoveryTask,recoveryObs,clock));
+const mergedCommit='e'.repeat(40);
+const readback:MergeReadback={prNumber:35,headSha:recoveryHead,merged:true,commitSha:mergedCommit,parentSha:recoveryMain,actualMain:mergedCommit,
+ files:recoveryObs.fingerprints.map(f=>({path:f.path,blob:f.preparedBlob}))};
+const merged=recordRecoveryOutcome(consumed,2,readback);
+assert.equal(merged.state,'merged_observed');assert.equal(merged.resultCommitSha,mergedCommit);
+for(const bad of [null,{...readback,merged:false},{...readback,parentSha:base},{...readback,actualMain:base},{...readback,files:[]},{...readback,files:[...readback.files,{path:'other',blob}]}]){
+ const uncertain=recordRecoveryOutcome(consumed,2,bad);
+ assert.equal(uncertain.state,'uncertain');assert.equal(uncertain.resultCommitSha,null);
+ assert.throws(()=>beginRecoveryWrite(uncertain,3,recoveryTask,recoveryObs,clock));
+}
+assert.throws(()=>recordRecoveryOutcome(merged,3,readback));
+console.log('Dormant direct recovery protocol: exact scope/decision/build, old receipt preservation, one-use reservation and ambiguous merge fail closed.');
