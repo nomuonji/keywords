@@ -76,6 +76,21 @@ export function verifyGeneratedPage(
   }
 }
 
+// Book Discovery's registered Cloudflare Pages contract deploys Next static
+// export from out/, not the intermediate .next/server/app (which stores
+// metadata routes as .body files). Require the matching source config;
+// do not silently fall back to an intermediate tree on export failure.
+export function generatedSiteDirectory(profile: {
+  astro: boolean; docusaurus: boolean; next: boolean; staticNode: boolean;
+  repo: string; nextConfig?: string;
+}): string {
+  if (profile.astro || profile.staticNode) return 'dist';
+  if (profile.docusaurus) return 'build';
+  if (profile.next && profile.repo === 'nomuonji/book-discovery' &&
+      /^\s*output:\s*["']export["']\s*,?\s*$/m.test(profile.nextConfig ?? '')) return 'out';
+  return '.next/server/app';
+}
+
 export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combineMainSha?: string): Promise<string> {
   if (!SAFE_REPO.test(task.repo) || !SHA.test(sha) || (combineMainSha !== undefined && !SHA.test(combineMainSha)) || task.targetUrls.length === 0) {
     throw Error('Central CI needs a valid repository, exact commit SHA and target URLs');
@@ -140,7 +155,9 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
     await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : '.next/server/app';
+    const nextConfig = next && task.repo === 'nomuonji/book-discovery'
+      ? await readFile(join(root, 'next.config.ts'), 'utf8') : undefined;
+    const generated = generatedSiteDirectory({astro, staticNode, docusaurus, next, repo: task.repo, nextConfig});
     const output = join(root, generated);
     let containerId = '';
     try {
