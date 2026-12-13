@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedDirectMergePacket, interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
+import { previewInterruptedDirectMerge, interruptedDirectMergePacket, interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -489,3 +489,18 @@ for(const bad of [
 }
 assert.equal((await interruptedDirectMergePacket(directTask,site,directReader(),async()=>({...directTask,revision:directTask.revision+1}),clock)).kind,'blocked');
 console.log('Interrupted direct merge: exact open-PR observation only, refusal and immutable intent preserved.');
+
+let previewCalls=0;
+const preview=await previewInterruptedDirectMerge(directTask,site,directReader(),async()=>directTask,async()=>site,async(t,h,m)=>{
+ previewCalls++;
+ assert.equal(t,directTask);assert.equal(h,directHead);assert.equal(m,main);return 'fixture isolated combined build';
+},clock);
+assert.equal(preview.kind,'direct_merge_recovery_preview');assert.equal(previewCalls,1);
+if(preview.kind==='direct_merge_recovery_preview')assert.equal(preview.disposition,'explicit_recovery_resolution_required');
+const mustNotBuild=async()=>{throw Error('must not build')};
+assert.equal((await previewInterruptedDirectMerge(directTask,site,directReader('review'),async()=>directTask,async()=>site,mustNotBuild,clock)).kind,'blocked');
+await assert.rejects(previewInterruptedDirectMerge(directTask,site,directReader(),async()=>directTask,async()=>site,async()=>{throw Error('actual build failed')},clock),/actual build failed/);
+let changedDuringBuild=false;
+assert.equal((await previewInterruptedDirectMerge(directTask,site,directReader(),async()=>changedDuringBuild?{...directTask,revision:directTask.revision+1}:directTask,async()=>site,async()=>{changedDuringBuild=true;return 'fixture';},clock)).kind,'blocked');
+assert.equal((await previewInterruptedDirectMerge(directTask,site,directReader(),async()=>directTask,async()=>({...site,status:'paused'}),async()=> 'fixture',clock)).kind,'blocked');
+console.log('Interrupted direct merge preview: actual builder invocation, failure and stale receipts rejected; no mutation.');
