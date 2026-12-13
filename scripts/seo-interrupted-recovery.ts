@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { seoTaskGet, seoTaskUpdate, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
@@ -527,10 +528,28 @@ export async function interruptedDirectMergePacket(task:Task,site:Site,read:Read
     limitations:'Exact original direct intent and current open unmerged PR observed; original target blobs unchanged on forward main. No approval, no replay, no ref/PR/Task write, no completed status. The old preview does not validate the current combined tree; fresh authorized resolution and actual required build must precede release.'};
 }
 
+/** Diagnostic only: build the actual combined tree under the existing
+ * isolated CI profile, then re-observe the unchanged task/ref/PR. No write
+ * authority is issued even when the preview passes. */
+export async function previewInterruptedDirectMerge(task:SeoTaskRecord,site:Site,read:Read,
+  readTask:()=>Promise<SeoTaskRecord>,readSite:()=>Promise<Site>,
+  build:typeof verifySeoSiteBuild,clock:number) {
+  const first=await interruptedDirectMergePacket(task,site,read,readTask,clock);
+  if(first.kind!=='direct_merge_recovery_observation')return first;
+  const receipt=await build(task,first.headSha,first.currentMain);
+  if(!isDeepStrictEqual(await readSite(),site))return {kind:'blocked' as const,id:task.id,revision:task.revision,reason:'site changed during preview'};
+  const after=await interruptedDirectMergePacket(task,site,read,readTask,clock);
+  if(after.kind!=='direct_merge_recovery_observation'||!isDeepStrictEqual(after,first))
+    return {kind:'blocked' as const,id:task.id,revision:task.revision,reason:'task/PR/main changed during preview'};
+  return {...first,kind:'direct_merge_recovery_preview' as const,buildReceipt:receipt,
+    limitations:'Actual isolated combined-tree build passed at these exact SHAs. Read-only evidence, not merge approval or a handoff. No claim, ref, PR, checkpoint or Task write; explicit recovery resolution remains required.'};
+}
+
 async function main() {
   const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
-  const inspectDirect=process.argv[3]==='--inspect-direct-merge';
-  if(!id||process.argv.length!==((apply||inspectDirect)?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--inspect-direct-merge|--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
+  const previewDirect=process.argv[3]==='--preview-direct-merge';
+  const inspectDirect=process.argv[3]==='--inspect-direct-merge'||previewDirect;
+  if(!id||process.argv.length!==((apply||inspectDirect)?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--preview-direct-merge|--inspect-direct-merge|--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -541,7 +560,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=inspectDirect
+  const packet=previewDirect
+    ? await previewInterruptedDirectMerge(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),verifySeoSiteBuild,Date.now())
+    : inspectDirect
     ? await interruptedDirectMergePacket(task,site,read,()=>seoTaskGet({id}),Date.now())
     : selfBase
     ? await retireSelfBaseLegacy(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
@@ -551,6 +572,7 @@ async function main() {
     ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift,staleSource,emptyVerified,abandonedIntent)
     : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
+  if(previewDirect&&packet.kind!=='direct_merge_recovery_preview')process.exitCode=1;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   main().catch(error=>{console.error(String(error));process.exitCode=1;});
