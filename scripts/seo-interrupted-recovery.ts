@@ -455,7 +455,7 @@ export async function interruptedDirectMergePacket(task:Task,site:Site,read:Read
     return blocked('not an expired original direct intent with no central ownership');
   const events=task.history, times=events.map(e=>Date.parse(e.at));
   const open=events[2], failure=events[3];
-  const m=open?.detail.match(/^PR(\d+) exact head, (?:require successful preview before merge\.|preview build active; require successful build before merge\.)$/);
+  const m=open?.detail.match(/^PR(\d+) exact head(?:; require successful preview before merge\.|, preview build active; require successful build before merge\.)$/);
   if(events.length!==4||events.map(e=>e.event).join(',')!=='ready,worker_claimed,direct_repository_batch_pr_open,merge_transport_error'
     ||events.slice(1).some(e=>e.actor!==claim.actor)||!events[1].detail.includes('run '+cp.runId+';')
     ||!m||!Number.isSafeInteger(Number(m[1]))||Number(m[1])<1
