@@ -76,19 +76,15 @@ export function verifyGeneratedPage(
   }
 }
 
-// Book Discovery's registered Cloudflare Pages contract deploys Next static
-// export from out/, not the intermediate .next/server/app (which stores
-// metadata routes as .body files). Require the matching source config;
-// do not silently fall back to an intermediate tree on export failure.
-export function generatedSiteDirectory(profile: {
-  astro: boolean; docusaurus: boolean; next: boolean; staticNode: boolean;
-  repo: string; nextConfig?: string;
-}): string {
-  if (profile.astro || profile.staticNode) return 'dist';
-  if (profile.docusaurus) return 'build';
-  if (profile.next && profile.repo === 'nomuonji/book-discovery' &&
-      /^\s*output:\s*["']export["']\s*,?\s*$/m.test(profile.nextConfig ?? '')) return 'out';
-  return '.next/server/app';
+// Book Discovery deploys Next's static export directory, not the server build's
+// intermediate .next/server/app tree. Keep the approved profile narrow; other
+// Next sites keep their existing output contract.
+export function nextGeneratedDirectory(task: Pick<SeoTaskRecord, 'repo' | 'siteId'>, config: string): 'out' | '.next/server/app' {
+  if (task.repo !== 'nomuonji/book-discovery' || task.siteId !== 'wiki-book-discovery') return '.next/server/app';
+  if (!/^\s*output:\s*["']export["']\s*,\s*$/m.test(config)) {
+    throw Error('Book Discovery static export config missing');
+  }
+  return 'out';
 }
 
 export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combineMainSha?: string): Promise<string> {
@@ -155,9 +151,11 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
     await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const nextConfig = next && task.repo === 'nomuonji/book-discovery'
-      ? await readFile(join(root, 'next.config.ts'), 'utf8') : undefined;
-    const generated = generatedSiteDirectory({astro, staticNode, docusaurus, next, repo: task.repo, nextConfig});
+    const bookExport = next && task.repo === 'nomuonji/book-discovery' && task.siteId === 'wiki-book-discovery';
+    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : nextGeneratedDirectory(task, bookExport ? await readFile(join(root, 'next.config.ts'), 'utf8') : '');
+    // A generated directory must not be a checked-in artifact masquerading as
+    // the actual build. This explicit export profile starts with no out tree.
+    if (generated === 'out' && await exists(join(root, generated))) throw Error('Static export output already exists before build');
     const output = join(root, generated);
     let containerId = '';
     try {
