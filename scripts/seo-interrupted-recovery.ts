@@ -432,9 +432,105 @@ export async function retireSelfBaseLegacy(task:Task,site:Site,read:Read,readTas
   return {...packet,kind:'retired' as const,retiredRevision:result.revision};
 }
 
+
+/** Read-only reconciliation of an interrupted direct-lane merge. The observed
+ * open PR is NOT a recovery authorization. No old claim is renewed, no
+ * checkpoint is changed, no PR is closed/merged, and no alternate transport
+ * is selected. A fresh, explicitly authorized recovery disposition is needed.
+ */
+export async function interruptedDirectMergePacket(task:Task,site:Site,read:Read,readTask:()=>Promise<Task>,clock:number) {
+  const cp=task.gitOperationCheckpoint, claim=task.executionClaim, h=task.deliveryHandoff;
+  const blocked=(reason:string)=>({kind:'blocked' as const,id:task.id,revision:task.revision,reason});
+  const marker='Direct-Repo-Batch: v1\n';
+  if(task.status!=='in_progress'||site.status!=='active'||site.id!==task.siteId||site.repository!==task.repo
+    ||!/^nomuonji\/[A-Za-z0-9_.-]+$/.test(task.repo)||task.repo==='nomuonji/moteru-lab'
+    ||!/^[A-Za-z0-9_-]{1,100}$/.test(task.id)||hasRecordedSeoTaskRefusal(task))return blocked('restricted site, mismatch or recorded refusal');
+  if(!cp||!claim||cp.phase!=='handoff_intent'||cp.transport!=='prepared'||!cp.detail.startsWith(marker)
+    ||!sha(cp.baseSha)||!sha(cp.headSha)||cp.baseSha===cp.headSha||cp.branch!=='seo/'+task.id
+    ||cp.runId!==claim.runId||claim.actor!=='chatgpt_seo_worker'||!cp.paths.length||cp.paths.length>50
+    ||new Set(cp.paths).size!==cp.paths.length||!cp.paths.every(safePath)
+    ||!Number.isFinite(clock)||!Number.isFinite(Date.parse(claim.expiresAt))||Date.parse(claim.expiresAt)>=clock
+    ||h.state!=='none'||h.branch||h.headSha||h.baseSha||h.prNumber||h.prUrl||h.handedOffAt||h.lastError||h.validationSummary)
+    return blocked('not an expired original direct intent with no central ownership');
+  const events=task.history, times=events.map(e=>Date.parse(e.at));
+  const open=events[2], failure=events[3];
+  const m=open?.detail.match(/^PR(\d+) exact head, (?:require successful preview before merge\.|preview build active; require successful build before merge\.)$/);
+  if(events.length!==4||events.map(e=>e.event).join(',')!=='ready,worker_claimed,direct_repository_batch_pr_open,merge_transport_error'
+    ||events.slice(1).some(e=>e.actor!==claim.actor)||!events[1].detail.includes('run '+cp.runId+';')
+    ||!m||!Number.isSafeInteger(Number(m[1]))||Number(m[1])<1
+    ||failure?.detail!=='Exact preview passed. Merge call returned internal error; readback shows open/unmerged and unchanged base. Preserve checkpoint; no alternate transport.'
+    ||times.some((v,i)=>!Number.isFinite(v)||(i>0&&v<times[i-1]))
+    ||times[1]!==Date.parse(claim.claimedAt)||times[3]!==Date.parse(claim.heartbeatAt)
+    ||times[3]>Date.parse(claim.expiresAt)||!Number.isFinite(Date.parse(cp.updatedAt))
+    ||Date.parse(cp.updatedAt)<times[1]||Date.parse(cp.updatedAt)>times[2])
+    return blocked('unclassified or changed merge error history');
+  const prNumber=Number(m[1]), prefix='/repos/'+task.repo, head=cp.headSha, originalBase=cp.baseSha;
+  const info=obj(await read(prefix)), branch=info.default_branch;
+  if(info.full_name!==task.repo||info.archived===true||typeof branch!=='string'||!['main','master'].includes(branch))
+    return blocked('repository/default branch mismatch');
+  const mainPath=prefix+'/git/ref/heads/'+branch;
+  const getMain=async()=>{const v=obj(await read(mainPath));return v.ref==='refs/heads/'+branch&&sha(obj(v.object).sha)?obj(v.object).sha as string:null;};
+  const prPath=prefix+'/pulls/'+prNumber;
+  const exactRemote=async()=>{
+    const refs=await read(prefix+'/git/matching-refs/heads/'+cp.branch);
+    const prs=await read(prefix+'/pulls?state=all&head='+encodeURIComponent('nomuonji:'+cp.branch)+'&per_page=100');
+    const p=obj(await read(prPath)), ph=obj(p.head), pb=obj(p.base);
+    return Array.isArray(refs)&&refs.length===1&&obj(refs[0]).ref==='refs/heads/'+cp.branch
+      &&obj(obj(refs[0]).object).sha===head&&Array.isArray(prs)&&prs.length===1&&obj(prs[0]).number===prNumber
+      &&p.number===prNumber&&p.state==='open'&&p.merged===false&&p.draft===false
+      &&p.html_url==='https://github.com/'+task.repo+'/pull/'+prNumber
+      &&ph.sha===head&&ph.ref===cp.branch&&obj(ph.repo).full_name===task.repo
+      &&pb.ref===branch&&obj(pb.repo).full_name===task.repo&&p.changed_files===cp.paths.length;
+  };
+  const current=await getMain();
+  if(!current||current===head||!await exactRemote())return blocked('exact open unmerged PR/ref not observed');
+  const commit=obj(await read(prefix+'/git/commits/'+head));
+  if(commit.sha!==head||!Array.isArray(commit.parents)||commit.parents.length!==1||obj(commit.parents[0]).sha!==originalBase)
+    return blocked('original single-parent commit not proven');
+  const delta=obj(await read(prefix+'/compare/'+originalBase+'...'+head));
+  const prFiles=await read(prPath+'/files?per_page=100');
+  const scope=(rows:unknown)=>{
+    if(!Array.isArray(rows)||rows.length!==cp.paths.length)return null;
+    const items=rows.map(obj);
+    if(items.some(v=>typeof v.filename!=='string'||v.status!=='modified'||v.previous_filename||!sha(v.sha))
+      ||!isDeepStrictEqual(items.map(v=>v.filename).sort(),[...cp.paths].sort()))return null;
+    return items.map(v=>({path:v.filename as string,blob:v.sha as string})).sort((a,b)=>a.path.localeCompare(b.path));
+  };
+  const exactScope=scope(delta.files);
+  if(delta.status!=='ahead'||delta.ahead_by!==1||delta.behind_by!==0||obj(delta.merge_base_commit).sha!==originalBase
+    ||!exactScope||!isDeepStrictEqual(exactScope,scope(prFiles)))return blocked('complete prepared and PR file scope mismatch');
+  let mainPaths:string[]=[];
+  if(current!==originalBase){
+    const forward=obj(await read(prefix+'/compare/'+originalBase+'...'+current));
+    if(forward.status!=='ahead'||forward.behind_by!==0||typeof forward.ahead_by!=='number'||forward.ahead_by<1||forward.ahead_by>50
+      ||obj(forward.merge_base_commit).sha!==originalBase||!Array.isArray(forward.files)||forward.files.length<1||forward.files.length>=300)
+      return blocked('bounded forward main ancestry not proven');
+    const rows=forward.files.map(obj);
+    if(rows.some(v=>typeof v.filename!=='string'||!safePath(v.filename)||!['modified','added'].includes(String(v.status))
+      ||v.previous_filename||cp.paths.includes(v.filename)))return blocked('main drift overlaps or has unclassified paths');
+    mainPaths=rows.map(v=>v.filename as string).sort();
+  }
+  const fingerprints=[];
+  for(const {path,blob} of exactScope){
+    const file=prefix+'/contents/'+path.split('/').map(encodeURIComponent).join('/');
+    const [a,b,c]=await Promise.all([originalBase,current,head].map(ref=>read(file+'?ref='+ref).then(obj)));
+    if([a,b,c].some(v=>v.type!=='file'||v.path!==path||!sha(v.sha))||a.sha!==b.sha||c.sha!==blob||a.sha===c.sha)
+      return blocked('target blob changed or unproven: '+path);
+    fingerprints.push({path,originalBlob:a.sha,mainBlob:b.sha,preparedBlob:c.sha});
+  }
+  const noReviews=async()=>{const v=await read(prPath+'/reviews?per_page=100');return Array.isArray(v)&&v.length===0;};
+  if(!await noReviews()||!isDeepStrictEqual(await readTask(),task)||await getMain()!==current||!await exactRemote()||!await noReviews())
+    return blocked('review present or task/ref changed during inspection');
+  return {kind:'direct_merge_recovery_observation' as const,id:task.id,revision:task.revision,repo:task.repo,siteId:task.siteId,
+    observedAt:new Date(clock).toISOString(),prNumber,branch:cp.branch,headSha:head,originalBase,currentMain:current,
+    mainPaths,fingerprints,expiredClaimAt:claim.expiresAt,disposition:'explicit_recovery_resolution_required',
+    limitations:'Exact original direct intent and current open unmerged PR observed; original target blobs unchanged on forward main. No approval, no replay, no ref/PR/Task write, no completed status. The old preview does not validate the current combined tree; fresh authorized resolution and actual required build must precede release.'};
+}
+
 async function main() {
   const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
-  if(!id||process.argv.length!==(apply?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
+  const inspectDirect=process.argv[3]==='--inspect-direct-merge';
+  if(!id||process.argv.length!==((apply||inspectDirect)?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--inspect-direct-merge|--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -445,7 +541,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=selfBase
+  const packet=inspectDirect
+    ? await interruptedDirectMergePacket(task,site,read,()=>seoTaskGet({id}),Date.now())
+    : selfBase
     ? await retireSelfBaseLegacy(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())
     : invalidLegacy
     ? await retireInvalidLegacyDelivery(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now())

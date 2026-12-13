@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
+import { interruptedDirectMergePacket, interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
@@ -437,3 +437,55 @@ assert.equal((await retireSelfBaseLegacy(selfTask,selfSite,selfReader(),async()=
  selfCurrent={...selfTask,status:'superseded',revision:selfTask.revision+1,executionClaim:null};
 },clock)).kind,'retired');assert.equal(selfWrites,1);
 console.log('Legacy self-base: explicit terminal-only Manner recovery, provenance failure and exact remote preserved.');
+
+const directHead='d'.repeat(40), directPath='docs/article.md', directId='direct-fixture';
+const directBranch='seo/'+directId, directRepo='nomuonji/site';
+const directClaim={runId:'direct-worker',actor:'chatgpt_seo_worker',claimedAt:'2026-12-10T17:01:32.788Z',heartbeatAt:'2026-12-10T17:05:58.738Z',expiresAt:'2026-12-10T18:20:58.738Z'};
+const directTask={...task,id:directId,executionClaim:directClaim,gitOperationCheckpoint:{...task.gitOperationCheckpoint!,phase:'handoff_intent',transport:'prepared',runId:directClaim.runId,headSha:directHead,baseSha:base,branch:directBranch,paths:[directPath],detail:'Direct-Repo-Batch: v1\nExact verified source.',updatedAt:directClaim.claimedAt},
+history:[
+ {event:'ready',actor:'planner',at:'2026-12-10T17:01:20.189Z',detail:'ready'},
+ {event:'worker_claimed',actor:directClaim.actor,at:directClaim.claimedAt,detail:'Claimed execution with ephemeral run direct-worker; lease expires.'},
+ {event:'direct_repository_batch_pr_open',actor:directClaim.actor,at:'2026-12-10T17:03:33.597Z',detail:'PR35 exact head, require successful preview before merge.'},
+ {event:'merge_transport_error',actor:directClaim.actor,at:directClaim.heartbeatAt,detail:'Exact preview passed. Merge call returned internal error; readback shows open/unmerged and unchanged base. Preserve checkpoint; no alternate transport.'}
+]} as SeoTaskRecord;
+function directReader(mode='clean'){
+ let mainReads=0,refReads=0,reviewReads=0;
+ const file={filename:directPath,status:'modified',sha:directHead};
+ const pr={number:35,state:'open',merged:mode==='merged',draft:false,html_url:'https://github.com/'+directRepo+'/pull/35',head:{sha:directHead,ref:directBranch,repo:{full_name:directRepo}},base:{ref:'main',repo:{full_name:directRepo}},changed_files:1};
+ return async(p:string):Promise<unknown>=>{
+  if(p==='/repos/'+directRepo)return {full_name:directRepo,default_branch:'main'};
+  if(p.endsWith('/git/ref/heads/main'))return {ref:'refs/heads/main',object:{sha:++mainReads===2&&mode==='main-race'?base:main}};
+  if(p.endsWith('/git/matching-refs/heads/'+directBranch))return [{ref:'refs/heads/'+directBranch,object:{sha:mode==='wrong-ref'||(++refReads===2&&mode==='ref-race')?base:directHead}}];
+  if(p.includes('/pulls?state=all'))return mode==='duplicate-pr'?[pr,{...pr,number:36}]:[pr];
+  if(p.endsWith('/pulls/35'))return pr;
+  if(p.endsWith('/pulls/35/files?per_page=100'))return mode==='scope'?[]:[file];
+  if(p.endsWith('/pulls/35/reviews?per_page=100'))return mode==='review'||(++reviewReads===2&&mode==='review-race')?[{state:'CHANGES_REQUESTED'}]:[];
+  if(p.endsWith('/git/commits/'+directHead))return {sha:directHead,parents:[{sha:mode==='wrong-parent'?main:base}]};
+  if(p.endsWith('/compare/'+base+'...'+directHead))return {status:'ahead',ahead_by:1,behind_by:0,merge_base_commit:{sha:base},files:[file]};
+  if(p.endsWith('/compare/'+base+'...'+main))return {status:'ahead',ahead_by:5,behind_by:0,merge_base_commit:{sha:base},files:[{filename:mode==='overlap'?directPath:'docs/unrelated.md',status:'modified'}]};
+  if(p.includes('/contents/'+directPath+'?ref='))return {type:'file',path:directPath,sha:p.endsWith(directHead)?directHead:p.endsWith(main)&&mode==='blob-drift'?main:blob};
+  throw Error('unexpected read '+p);
+ };
+}
+const directObservation=await interruptedDirectMergePacket(directTask,site,directReader(),async()=>directTask,clock);
+assert.equal(directObservation.kind,'direct_merge_recovery_observation');
+if(directObservation.kind==='direct_merge_recovery_observation'){
+ assert.equal(directObservation.disposition,'explicit_recovery_resolution_required');
+ assert.equal(directObservation.prNumber,35);
+ assert.deepEqual(directObservation.mainPaths,['docs/unrelated.md']);
+ assert.equal(directObservation.fingerprints[0].preparedBlob,directHead);
+}
+for(const mode of ['merged','wrong-ref','ref-race','main-race','duplicate-pr','scope','review','review-race','wrong-parent','overlap','blob-drift']){
+ assert.equal((await interruptedDirectMergePacket(directTask,site,directReader(mode),async()=>directTask,clock)).kind,'blocked',mode);
+}
+for(const bad of [
+ {...directTask,history:[...directTask.history,{event:'worker_operation_refused'}]},
+ {...directTask,history:directTask.history.map((e,i)=>i===3?{...e,detail:'Permission denied'}:e)},
+ {...directTask,executionClaim:{...directClaim,expiresAt:'2026-12-13T00:00:00Z'}},
+ {...directTask,deliveryHandoff:{...directTask.deliveryHandoff,state:'push_pending'}}
+]){
+ const invalid=bad as SeoTaskRecord;
+ assert.equal((await interruptedDirectMergePacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked');
+}
+assert.equal((await interruptedDirectMergePacket(directTask,site,directReader(),async()=>({...directTask,revision:directTask.revision+1}),clock)).kind,'blocked');
+console.log('Interrupted direct merge: exact open-PR observation only, refusal and immutable intent preserved.');
