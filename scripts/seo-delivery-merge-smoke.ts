@@ -664,3 +664,37 @@ assert.equal(driftGate(correctedOpen,driftPr,{...disjointDelta,files:[{filename:
 assert.equal(driftGate({...correctedOpen,history:[...correctedOpen.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
 console.log('Disjoint post-correction main drift preserves the old receipt, exact PR, and rejects overlapping or protected paths');
 
+
+/** Actual museum recovery: later chmod failure and a valid one-shot retry
+ * must preserve the prior corrective-main receipt. The stored history
+ * detail has no trailing LF although the handoff lastError had one. */
+const museumId='a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a';
+const museumHead='7dc7c22ec2a1fb35a9faa320b1d6d813c1c7c628';
+const museumBranch='seo/'+museumId,museumUrl='https://github.com/nomuonji/job-world/pull/42';
+const museumPath='src/data/jobs/heritage.json',museumTarget='https://job.antonbase.com/jobs/museum-curator';
+const museumFailure='Central site CI: chmod failed (1): chmod: No such file or directory';
+const museumConflict={actor:'seo_delivery_controller',event:'delivery_failed',at:rollout,detail:CORRECTIVE_MAIN_MERGE_MARKER+JSON.stringify({branch:museumBranch,previousHead,mainAtConflict:advancedMain,prNumber:42,prUrl:museumUrl,paths:[museumPath]})};
+const museumReconcile={actor:'seo_delivery_controller',event:'delivery_push_reconciled',at:rollout,detail:'Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for '+museumBranch+'@'+museumHead+'.'};
+const museumOpened={actor:'seo_delivery_controller',event:'delivery_pr_opened',at:rollout,detail:'PR #42 opened for '+museumBranch+' -> main; central delivery will verify exact Git ref and mergeability without peripheral Actions.'};
+const museumError={actor:'seo_delivery_controller',event:'delivery_failed',at:rollout,detail:museumFailure};
+const museumRetryEvent={actor:'seo_delivery_controller',event:'central_ci_target_verifier_retry',at:rollout,detail:'Retrying PR #42 at exact '+museumHead+' once after the recorded central validator or isolated build defect was corrected; no Worker ref/source write.'};
+const museumEvents=[museumConflict,{actor:'chatgpt_seo_worker',event:'delivery_push_pending',detail:'Corrective same PR',at:rollout},museumReconcile,museumOpened,museumError,museumRetryEvent];
+const museumTask={...correctedOpen,id:museumId,repo:'nomuonji/job-world',siteId:'wiki-job-world',taskType:'revise',targetUrls:[museumTarget],
+ deliveryHandoff:{...correctedOpen.deliveryHandoff,branch:museumBranch,headSha:museumHead,prNumber:42,prUrl:museumUrl},
+ gitOperationCheckpoint:{...correctedOpen.gitOperationCheckpoint!,branch:museumBranch,headSha:museumHead,paths:[museumPath]},history:museumEvents} as SeoTaskRecord;
+const museumPr={...driftPr,number:42,html_url:museumUrl,head:{sha:museumHead,ref:museumBranch}};
+const museumCommit={...correctedCommit};
+const museumNet={...correctedNet,files:[{filename:museumPath,status:'modified'}]};
+const museumDrift={...disjointDelta,files:[{filename:'src/data/jobs/public.json',status:'modified'},{filename:'src/data/generated/stats.json',status:'modified'}]};
+const museumGate=(t=museumTask,d=museumDrift)=>verifiedCorrectiveReleaseDrift(t,driftMain,museumHead,museumPr,'main',museumCommit,museumNet,d);
+assert.equal(verifiedTargetVerifierRetryReceipt(museumTask),true);
+assert.equal(museumGate(),true);
+assert.equal(museumGate({...museumTask,history:museumEvents.slice(0,-1)}),false);
+assert.equal(museumGate({...museumTask,history:museumEvents.map(e=>e===museumError?{...e,detail:'Central site CI: actual build failed'}:e)}),false);
+assert.equal(museumGate({...museumTask,history:[...museumEvents,{...museumError,detail:'new failure'}]}),false);
+assert.equal(museumGate({...museumTask,history:[...museumEvents,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
+assert.equal(museumGate({...museumTask,history:museumEvents.filter(e=>e!==museumReconcile)}),false);
+assert.equal(museumGate({...museumTask,history:[museumConflict,museumError,...museumEvents.slice(1)]}),false);
+assert.equal(museumGate({...museumTask,history:[...museumEvents,museumRetryEvent]}),false);
+assert.equal(museumGate(museumTask,{...museumDrift,files:[{filename:museumPath,status:'modified'}]}),false);
+console.log('Corrective-main receipt survives exact recorded controller-only chmod retry; all other failures remain blocking.');

@@ -94,6 +94,10 @@ export function centralTargetVerifierRetry(task: {
     ['seo-kaerimichi-share-search-20261212','nomuonji/kaerimichi-blog','Central site CI: No approved site build profile for this repository','https://kaerimichi.antonbase.com/situations/','123599fbd057d0e5064f136de4a7ca554d26aeb4']
   ];
   return affected.some(([id,repo,error,target,head]) => task.id===id && task.repo===repo
-    && task.deliveryHandoff?.lastError===error && task.deliveryHandoff?.headSha===head && task.targetUrls.includes(target))
+    && (task.deliveryHandoff?.lastError===error
+      // The API trims appendHistory.detail, but not deliveryHandoff.lastError.
+      // Only the exact observed chmod error may have this one trailing LF.
+      || (id==='a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a' && task.deliveryHandoff?.lastError===error.slice(0,-1)))
+    && task.deliveryHandoff?.headSha===head && task.targetUrls.includes(target))
     && !task.history?.some(e => e.event === 'central_ci_target_verifier_retry');
 }
