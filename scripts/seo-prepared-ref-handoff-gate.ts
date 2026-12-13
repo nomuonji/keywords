@@ -269,6 +269,46 @@ export function verifiedCorrectiveMainMerge(
     && gitOperationPathsError({...task,gitOperationCheckpointRequired:true},paths)===null;
 }
 
+/** A previously reconciled corrective PR can survive subsequent disjoint
+ * main changes without rewriting the PR or weakening its original receipt.
+ * This is a release-only proof; never use it for prepared ref admission.
+ * Current-main editorial review and combined-tree CI are still required. */
+export function verifiedCorrectiveReleaseDrift(
+  task: SeoTaskRecord, liveMain: string, actualBranch: string|null, pr: CorrectivePull,
+  defaultBranch: string, commit: {message?:string;parents?:readonly {sha:string}[]},
+  correctedNet: ContentDelta, mainDelta: ContentDelta
+): boolean {
+  const integratedMain=commit.parents?.[1]?.sha;
+  const h=task.deliveryHandoff;
+  if (!sha40(integratedMain) || !sha40(liveMain) || integratedMain===liveMain
+      || h.state!=='pr_open' || task.executionClaim!==null || actualBranch!==h.headSha
+      || pr.mergeable!==true
+      || !verifiedCorrectiveMainMerge(task,integratedMain,actualBranch,pr,defaultBranch,commit,correctedNet)) return false;
+  const sourceFiles=correctedNet.files??[], mainFiles=mainDelta.files??[];
+  const sourcePaths=new Set(sourceFiles.map(f=>f.filename));
+  if (mainDelta.status!=='ahead' || mainDelta.behind_by!==0
+      || mainDelta.ahead_by<1 || mainDelta.ahead_by>10
+      || mainDelta.merge_base_commit?.sha!==integratedMain
+      || !mainFiles.length || mainFiles.length>50
+      || new Set(mainFiles.map(f=>f.filename)).size!==mainFiles.length
+      || mainFiles.some(f=>f.status!=='modified'||f.previous_filename||sourcePaths.has(f.filename))) return false;
+  if (ownedDisjointSourceScope(task,sourceFiles,mainFiles)) return true;
+  // Exact existing static search route, with an unrelated static DV guide edit.
+  if (task.repo==='nomuonji/bloom-life' && task.siteId==='bloom-life' && task.taskType==='technical') {
+    return sourceFiles.length===1 && sourceFiles[0].filename==='src/pages/search.astro'
+      && mainFiles.every(f=>f.filename==='src/pages/soudan-guide.astro');
+  }
+  // Job World has an existing approved Next build; a stats refresh caused by
+  // another collection's edit is checked in the combined tree, not replayed.
+  if (task.repo==='nomuonji/job-world' && task.siteId==='wiki-job-world' && task.taskType==='revise') {
+    return sourceFiles.length===1 && /^src\/data\/jobs\/[a-z0-9-]+\.json$/.test(sourceFiles[0].filename)
+      && mainFiles.every(f=>/^src\/data\/jobs\/[a-z0-9-]+\.json$/.test(f.filename)
+        || /^sns-bot\/[A-Za-z0-9_-]+_state\.json$/.test(f.filename)
+        || f.filename==='src/data/generated/stats.json');
+  }
+  return false;
+}
+
 /**
  * Recognize bounded source-only scope profiles for centrally owned PRs.
  * This is called only inside the full ownership/ancestor/receipt gate.

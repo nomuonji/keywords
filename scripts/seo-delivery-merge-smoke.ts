@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, verifiedBranchHandoffPreflight, BRANCH_HANDOFF_MARKER, selectSeoGitTransport, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, verifiedCorrectiveReleaseDrift, ownedDisjointSourceScope, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
@@ -648,3 +648,19 @@ const correctedOpen={...correctedTask,executionClaim:null,deliveryHandoff:{...co
 assert.equal(correctionGate(correctedOpen,{...dirtyPr,mergeable:true,head:{...dirtyPr.head,sha:correctedHead}},correctedHead),true);
 assert.equal(correctionGate(correctedOpen,{...dirtyPr,mergeable:true,head:{...dirtyPr.head,sha:correctedHead}},correctedHead,correctedCommit,correctedNet,base),false);
 console.log('Dirty existing PR recovery preserves exact scope, old PR, and current-main ancestry');
+const driftMain='f'.repeat(40);
+const driftPr={...dirtyPr,mergeable:true,head:{...dirtyPr.head,sha:correctedHead}};
+const disjointDelta={status:'ahead',ahead_by:2,behind_by:0,merge_base_commit:{sha:advancedMain},files:[{filename:'src/content/another.md',status:'modified'}]};
+const driftGate=(t=correctedOpen,p=driftPr,d=disjointDelta,branch:string|null=correctedHead)=>
+ verifiedCorrectiveReleaseDrift(t,driftMain,branch,p,'main',correctedCommit,correctedNet,d);
+assert.equal(driftGate(),true);
+assert.equal(driftGate(correctedTask),false);
+assert.equal(driftGate(correctedOpen,{...driftPr,mergeable:false}),false);
+assert.equal(driftGate(correctedOpen,driftPr,disjointDelta,previousHead),false);
+assert.equal(driftGate(correctedOpen,driftPr,{...disjointDelta,merge_base_commit:{sha:base}}),false);
+assert.equal(driftGate(correctedOpen,driftPr,{...disjointDelta,files:[{filename:'src/content/article.md',status:'modified'}]}),false);
+assert.equal(driftGate(correctedOpen,driftPr,{...disjointDelta,files:[{filename:'package.json',status:'modified'}]}),false);
+assert.equal(driftGate(correctedOpen,driftPr,{...disjointDelta,files:[{filename:'src/content/another.md',status:'renamed'}]}),false);
+assert.equal(driftGate({...correctedOpen,history:[...correctedOpen.history,{actor:'seo_worker',event:'authorization_denied',detail:'denied',at:rollout}]}),false);
+console.log('Disjoint post-correction main drift preserves the old receipt, exact PR, and rejects overlapping or protected paths');
+
