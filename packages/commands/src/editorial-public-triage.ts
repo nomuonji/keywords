@@ -181,7 +181,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         if(old?.fullSha===s.fullSha&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
         }
-        if(old?.fullSha&&old.fullSha!==s.fullSha)qmap.delete(canonicalKey(u));
+        if(old?.fullSha&&old.fullSha!==s.fullSha){
+          // An invalidated score must not reappear from the retained ledger if scoring fails.
+          qmap.delete(canonicalKey(u));history.delete(canonicalKey(u));
+        }
         samples.push(s);
       }
       if(samples.length){

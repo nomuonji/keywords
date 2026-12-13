@@ -53,7 +53,10 @@ const blocked=new Set([canonicalKey(urls[0])]);
 const suppressed=await scan(origin,urls,unchanged,{blockedKeys:blocked,limit:4});assert.equal(suppressed.taskSuppressed,1);assert.ok(!suppressed.queue.some(q=>q.url===urls[0]));
 const partial=await scan(origin,[],suppressed,{blockedKeys:blocked,complete:false});assert.ok(partial.queue.length>0);assert.ok(!partial.queue.some(q=>q.url===urls[0]));
 time+=31*86400000;
-mode='invalid';const invalid=await scan(origin,urls,second,{limit:4});assert.equal(invalid.status,'failed');assert.equal(invalid.cursor,second.cursor);
+changed=true;mode='invalid';const invalid=await scan(origin,urls,second,{limit:4});assert.equal(invalid.status,'failed');assert.equal(invalid.cursor,second.cursor);
+// Changed pages whose scoring failed must not resurrect a stale queue score.
+const invalidKeys=new Set(selectEligible(urls,second.cursor,second.visits??[],time,4,second.routeCursors).selected.map(canonicalKey));
+assert.ok(invalidKeys.size>0);assert.ok(!invalid.queue.some(q=>invalidKeys.has(canonicalKey(q.url))));assert.ok(!invalid.visits?.some(v=>invalidKeys.has(v.key)));
 mode='denied';assert.equal((await scan(origin,urls,second,{limit:4})).reason,'portal_http_403');const count=provider;assert.equal((await scan(origin,urls,second,{limit:4})).reason,'run_budget_or_provider_stop');assert.equal(provider,count);
 const mixed=selectEligible([origin+'/blog/a',origin+'/blog/b',origin+'/blog/c',origin+'/blog/d',origin+'/root-slug'],null,[],time,4);
 assert.ok(mixed.selected.includes(origin+'/root-slug'));
