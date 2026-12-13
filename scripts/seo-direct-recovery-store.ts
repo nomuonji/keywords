@@ -21,10 +21,8 @@ function validSnapshot(s:TaskSnapshot) {
     !Number.isSafeInteger(s.task.revision)||s.task.revision<1)
     throw Error('Invalid exact existing Task snapshot');
 }
-export function ordinaryRecoveryMutationBlocked(task:StoredTask):boolean {
-  // Even unknown/malformed persisted recovery states fail closed.
-  return task.directRecovery!==undefined&&task.directRecovery!==null;
-}
+export { ordinaryRecoveryMutationBlocked } from '../packages/commands/src/seo-direct-recovery-guard.js';
+import { ordinaryRecoveryMutationBlocked } from '../packages/commands/src/seo-direct-recovery-guard.js';
 function plan(s:TaskSnapshot,record:RecoveryRecord,now:number):RecoveryCommit {
   validSnapshot(s);
   if(!Number.isFinite(now)||now<Date.parse(s.updateTime))throw Error('Invalid recovery clock');

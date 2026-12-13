@@ -596,3 +596,11 @@ assert.throws(()=>consumeRecoveryCommit(persisted,3,recoveryObs,clock+3));
 assert.throws(()=>observeRecoveryCommit(persisted,3,readback,clock+3));
 assert.equal(ordinaryRecoveryMutationBlocked(persisted.task),true);
 console.log('Dormant same-document CAS write plans: racing reserve/consume blocked; original receipts retained; ambiguous result never completes or retries.');
+
+import { assertNoOrdinaryRecoveryMutation } from '../packages/commands/src/seo-direct-recovery-guard.js';
+assert.doesNotThrow(()=>assertNoOrdinaryRecoveryMutation({}));
+assert.doesNotThrow(()=>assertNoOrdinaryRecoveryMutation({directRecovery:null}));
+for(const directRecovery of [p1.next.directRecovery,p3.next.directRecovery,unknown.next.directRecovery,{},false,'unexpected']){
+ assert.throws(()=>assertNoOrdinaryRecoveryMutation({directRecovery}),/ordinary mutation is blocked/);
+}
+console.log('Ordinary recovery guard rejects reserved, consumed, uncertain and malformed records.');
