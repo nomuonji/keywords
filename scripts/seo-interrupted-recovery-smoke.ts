@@ -556,3 +556,43 @@ for(const bad of [null,{...readback,merged:false},{...readback,parentSha:base},{
 }
 assert.throws(()=>recordRecoveryOutcome(merged,3,readback));
 console.log('Dormant direct recovery protocol: exact scope/decision/build, old receipt preservation, one-use reservation and ambiguous merge fail closed.');
+
+import { reserveRecoveryCommit, consumeRecoveryCommit, observeRecoveryCommit, ordinaryRecoveryMutationBlocked,
+ type TaskSnapshot, type RecoveryCommit } from './seo-direct-recovery-store.js';
+const taskDoc='projects/fixture/databases/(default)/documents/seoTasks/'+recoveryId;
+let persisted:TaskSnapshot={name:taskDoc,updateTime:new Date(clock-1000).toISOString(),task:structuredClone(recoveryTask)};
+function applyRecoveryFixture(c:RecoveryCommit,time:number) {
+ // Model Firestore atomic compare-and-swap, not a live storage connection.
+ if(c.write.currentDocument.updateTime!==persisted.updateTime||c.write.update.name!==persisted.name)throw Error('CAS conflict');
+ assert.deepEqual(c.write.updateMask.fieldPaths.sort(),['directRecovery','revision','updatedAt']);
+ assert.equal(c.next.revision,persisted.task.revision+1);
+ assert.deepEqual(c.next.gitOperationCheckpoint,persisted.task.gitOperationCheckpoint);
+ assert.deepEqual(c.next.history,persisted.task.history);
+ assert.deepEqual(c.next.deliveryHandoff,persisted.task.deliveryHandoff);
+ assert.deepEqual(c.next.executionClaim,persisted.task.executionClaim);
+ persisted={name:taskDoc,updateTime:new Date(time).toISOString(),task:structuredClone(c.next)};
+}
+assert.equal(ordinaryRecoveryMutationBlocked(persisted.task),false);
+const p1=reserveRecoveryCommit(persisted,recoveryObs,recoveryDecision,recoveryBuild,clock);
+const p2=reserveRecoveryCommit(persisted,recoveryObs,recoveryDecision,recoveryBuild,clock);
+applyRecoveryFixture(p1,clock);
+assert.throws(()=>applyRecoveryFixture(p2,clock+1),/CAS conflict/);
+assert.equal(ordinaryRecoveryMutationBlocked(persisted.task),true);
+assert.throws(()=>reserveRecoveryCommit(persisted,recoveryObs,recoveryDecision,recoveryBuild,clock+1));
+const ready=structuredClone(persisted);
+const p3=consumeRecoveryCommit(ready,1,recoveryObs,clock+1);
+const p4=consumeRecoveryCommit(ready,1,recoveryObs,clock+1);
+applyRecoveryFixture(p3,clock+1);
+assert.throws(()=>applyRecoveryFixture(p4,clock+2),/CAS conflict/);
+assert.throws(()=>consumeRecoveryCommit(persisted,2,recoveryObs,clock+2));
+assert.throws(()=>observeRecoveryCommit({...persisted,task:{...persisted.task,revision:99}},2,readback,clock+2));
+assert.throws(()=>observeRecoveryCommit({...persisted,task:{...persisted.task,history:[...persisted.task.history,{event:'worker_operation_refused'}]} as SeoTaskRecord},2,readback,clock+2));
+assert.throws(()=>reserveRecoveryCommit({...ready,name:'projects/fixture/databases/(default)/documents/seoTasks/other'},recoveryObs,recoveryDecision,recoveryBuild,clock+2));
+const unknown=observeRecoveryCommit(persisted,2,null,clock+2);
+applyRecoveryFixture(unknown,clock+2);
+assert.equal(persisted.task.directRecovery?.state,'uncertain');
+assert.equal(persisted.task.status,'in_progress');
+assert.throws(()=>consumeRecoveryCommit(persisted,3,recoveryObs,clock+3));
+assert.throws(()=>observeRecoveryCommit(persisted,3,readback,clock+3));
+assert.equal(ordinaryRecoveryMutationBlocked(persisted.task),true);
+console.log('Dormant same-document CAS write plans: racing reserve/consume blocked; original receipts retained; ambiguous result never completes or retries.');
