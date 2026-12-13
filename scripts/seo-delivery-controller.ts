@@ -12,7 +12,7 @@ import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
 import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, verifiedCorrectiveReleaseDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -781,10 +781,20 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   let ownedContentDrift = false;
   let targetVerifierDrift = false;
   let correctiveMainRelease = false;
-  if (isCorrectiveMainMerge(task)) {
+  // Revalidate the original two-parent correction and, if main advanced,
+  // require a new bounded disjoint ancestry proof. Never rewrite its ref.
+  const verifyCorrectiveRelease=async (record:SeoTaskRecord, branch:string|null, pull:typeof freshPr)=>{
+    type Delta={status:string;ahead_by:number;behind_by:number;merge_base_commit:{sha:string};files:{filename:string;status?:string;previous_filename?:string|null}[]};
     const commit=await gh<{message:string;parents:{sha:string}[]}>(api(task.repo,'/git/commits/'+handoff.headSha));
-    const net=await gh<{status:string;ahead_by:number;behind_by:number;merge_base_commit:{sha:string};files:{filename:string;status?:string;previous_filename?:string|null}[]}>(api(task.repo,'/compare/'+currentMainSha+'...'+handoff.headSha));
-    if(!verifiedCorrectiveMainMerge(task,currentMainSha,actualBranchSha,freshPr,base,commit,net)){
+    const integrated=commit.parents?.[1]?.sha;
+    if (!integrated || !/^[a-f0-9]{40}$/.test(integrated)) return false;
+    const net=await gh<Delta>(api(task.repo,'/compare/'+integrated+'...'+handoff.headSha));
+    if (integrated===currentMainSha) return verifiedCorrectiveMainMerge(record,currentMainSha,branch,pull,base,commit,net);
+    const drift=await gh<Delta>(api(task.repo,'/compare/'+integrated+'...'+currentMainSha));
+    return verifiedCorrectiveReleaseDrift(record,currentMainSha,branch,pull,base,commit,net,drift);
+  };
+  if (isCorrectiveMainMerge(task)) {
+    if(!(await verifyCorrectiveRelease(task,actualBranchSha,freshPr))){
       console.log('Waiting: '+task.id+' corrective main merge no longer matches current default branch.');
       return;
     }
@@ -966,9 +976,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   if (ownedContentDrift || correctiveMainRelease) {
     const latestSite = await siteRegistryGet({id:task.siteId});
     const latestPr = await pullByNumber(task.repo, pr.number);
-    const correctiveStillValid = !correctiveMainRelease || verifiedCorrectiveMainMerge(currentTask,currentMainSha,await branchSha(task.repo,handoff.branch),latestPr,base,
-      await gh<{message:string;parents:{sha:string}[]}>(api(task.repo,'/git/commits/'+handoff.headSha)),
-      await gh<{status:string;ahead_by:number;behind_by:number;merge_base_commit:{sha:string};files:{filename:string;status?:string;previous_filename?:string|null}[]}>(api(task.repo,'/compare/'+currentMainSha+'...'+handoff.headSha)));
+    const correctiveStillValid = !correctiveMainRelease || await verifyCorrectiveRelease(currentTask,await branchSha(task.repo,handoff.branch),latestPr);
     if (latestSite.status !== 'active' || latestSite.repository !== task.repo
         || currentTask.executionClaim !== null || preparedHandoffHasRecordedRefusal(currentTask)
         || currentTask.deliveryHandoff.lastError || gitOperationPathsError(correctiveMainRelease?{...currentTask,gitOperationCheckpointRequired:true}:currentTask, reviewFiles.map(f => f.filename))
