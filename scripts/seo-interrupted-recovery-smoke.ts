@@ -445,7 +445,7 @@ const directTask={...task,id:directId,executionClaim:directClaim,gitOperationChe
 history:[
  {event:'ready',actor:'planner',at:'2026-12-10T17:01:20.189Z',detail:'ready'},
  {event:'worker_claimed',actor:directClaim.actor,at:directClaim.claimedAt,detail:'Claimed execution with ephemeral run direct-worker; lease expires.'},
- {event:'direct_repository_batch_pr_open',actor:directClaim.actor,at:'2026-12-10T17:03:33.597Z',detail:'PR35 exact head, require successful preview before merge.'},
+ {event:'direct_repository_batch_pr_open',actor:directClaim.actor,at:'2026-12-10T17:03:33.597Z',detail:'PR35 exact head; require successful preview before merge.'},
  {event:'merge_transport_error',actor:directClaim.actor,at:directClaim.heartbeatAt,detail:'Exact preview passed. Merge call returned internal error; readback shows open/unmerged and unchanged base. Preserve checkpoint; no alternate transport.'}
 ]} as SeoTaskRecord;
 function directReader(mode='clean'){
@@ -504,3 +504,11 @@ let changedDuringBuild=false;
 assert.equal((await previewInterruptedDirectMerge(directTask,site,directReader(),async()=>changedDuringBuild?{...directTask,revision:directTask.revision+1}:directTask,async()=>site,async()=>{changedDuringBuild=true;return 'fixture';},clock)).kind,'blocked');
 assert.equal((await previewInterruptedDirectMerge(directTask,site,directReader(),async()=>directTask,async()=>({...site,status:'paused'}),async()=> 'fixture',clock)).kind,'blocked');
 console.log('Interrupted direct merge preview: actual builder invocation, failure and stale receipts rejected; no mutation.');
+
+const qualificationHistory={...directTask,history:directTask.history.map((e,i)=>i===2?{...e,detail:'PR35 exact head, preview build active; require successful build before merge.'}:e)};
+assert.equal((await interruptedDirectMergePacket(qualificationHistory,site,directReader(),async()=>qualificationHistory,clock)).kind,'direct_merge_recovery_observation');
+for(const detail of ['PR35 exact head, require successful preview before merge.','PR35 exact head; preview build active; require successful build before merge.','PR35 exact head; merge approved.','PR35 exact head; require successful preview before merge. Permission denied.']){
+ const invalid={...directTask,history:directTask.history.map((e,i)=>i===2?{...e,detail}:e)};
+ assert.equal((await interruptedDirectMergePacket(invalid,site,async()=>{throw Error('must not read Git')},async()=>invalid,clock)).kind,'blocked',detail);
+}
+console.log('Exact historical Book and qualification preview phrases accepted; unrecorded variants rejected.');

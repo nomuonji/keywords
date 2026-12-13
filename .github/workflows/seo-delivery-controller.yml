@@ -78,7 +78,7 @@ jobs:
       # Prefer repo variable, but accept an existing Actions secret as well.
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      SEO_RECOVERY_PREVIEW_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_preview_only) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Preview interrupted SEO merges (read only)')) }}
+      SEO_RECOVERY_PREVIEW_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_preview_only) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Preview interrupted Book merge (read only)')) }}
       SEO_DELIVERY_MAX_TASKS: '2'
       # Normal delivery never rescans and deletes up to 100 historical refs.
       # A manual workflow_dispatch may opt in to at most ten legacy deletions.
@@ -130,12 +130,10 @@ jobs:
             test -n "$SEO_RECOVERY_EXACT_TASK"
             npx tsx scripts/seo-interrupted-recovery.ts "$SEO_RECOVERY_EXACT_TASK" --preview-direct-merge
           else
-            # Explicit one-shot rollout commit title only; at most two builds.
-            # Never run these on routine schedules or ordinary pushes.
-            result=0
-            npx tsx scripts/seo-interrupted-recovery.ts seo-books-migration-reading-guides-20261211 --preview-direct-merge || result=1
-            npx tsx scripts/seo-interrupted-recovery.ts seo-shikaku-webdesign-fees-eligibility-20261211 --preview-direct-merge || result=1
-            exit "$result"
+            # Exact Book preview retry after its observed history-parser defect.
+            # The qualification preview already passed; do not rebuild it.
+            # Never run this on routine schedules or ordinary pushes.
+            npx tsx scripts/seo-interrupted-recovery.ts seo-books-migration-reading-guides-20261211 --preview-direct-merge
           fi
 
       - name: Deliver SEO branches
