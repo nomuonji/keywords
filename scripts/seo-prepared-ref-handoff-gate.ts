@@ -247,7 +247,22 @@ export function verifiedCorrectiveMainMerge(
       || !commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length!==2
       || commit.parents[0].sha!==h.baseSha || commit.parents[1].sha!==main) return false;
   const history=task.history??[];
-  const failure=history.reduce((i,e,j)=>e.event==='delivery_failed'||e.event==='implementation_blocked'?j:i,-1);
+  let failure=history.reduce((i,e,j)=>e.event==='delivery_failed'||e.event==='implementation_blocked'?j:i,-1);
+  // An exact, already authorized controller-only verifier retry does not
+  // erase the earlier corrective-main scope receipt. Never skip a generic
+  // failure, a new Worker attempt, or an unrecorded retry.
+  if (failure>=0 && !history[failure].detail.startsWith(CORRECTIVE_MAIN_MERGE_MARKER)
+      && verifiedTargetVerifierRetryReceipt(task)) {
+    const retryFailure=failure;
+    const original=history.reduce((i,e,j)=>j<retryFailure && (e.event==='delivery_failed'||e.event==='implementation_blocked')?j:i,-1);
+    if(original<0 || !history[original].detail.startsWith(CORRECTIVE_MAIN_MERGE_MARKER)
+      || history.slice(original+1,retryFailure).filter(e=>e.event==='delivery_push_pending').length!==1
+      || !history.slice(original+1,retryFailure).some(e=>e.actor==='seo_delivery_controller'
+        && e.event==='delivery_push_reconciled'
+        && e.detail==='Exact remote HEAD matched write-ahead checkpoint; promoted push_pending -> branch_ready for '+h.branch+'@'+h.headSha+'.'))
+      return false;
+    failure=original;
+  }
   if(failure<0 || history[failure].actor!=='seo_delivery_controller'
       || !history[failure].detail.startsWith(CORRECTIVE_MAIN_MERGE_MARKER))return false;
   let released:{branch?:string;previousHead?:string;mainAtConflict?:string;prNumber?:number;prUrl?:string;paths?:string[]};
