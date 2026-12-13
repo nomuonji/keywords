@@ -76,6 +76,17 @@ export function verifyGeneratedPage(
   }
 }
 
+// Book Discovery deploys Next's static export directory, not the server build's
+// intermediate .next/server/app tree. Keep the approved profile narrow; other
+// Next sites keep their existing output contract.
+export function nextGeneratedDirectory(task: Pick<SeoTaskRecord, 'repo' | 'siteId'>, config: string): 'out' | '.next/server/app' {
+  if (task.repo !== 'nomuonji/book-discovery' || task.siteId !== 'wiki-book-discovery') return '.next/server/app';
+  if (!/^\s*output:\s*["']export["']\s*,\s*$/m.test(config)) {
+    throw Error('Book Discovery static export config missing');
+  }
+  return 'out';
+}
+
 export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combineMainSha?: string): Promise<string> {
   if (!SAFE_REPO.test(task.repo) || !SHA.test(sha) || (combineMainSha !== undefined && !SHA.test(combineMainSha)) || task.targetUrls.length === 0) {
     throw Error('Central CI needs a valid repository, exact commit SHA and target URLs');
@@ -140,7 +151,11 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
     await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : '.next/server/app';
+    const bookExport = next && task.repo === 'nomuonji/book-discovery' && task.siteId === 'wiki-book-discovery';
+    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : nextGeneratedDirectory(task, bookExport ? await readFile(join(root, 'next.config.ts'), 'utf8') : '');
+    // A generated directory must not be a checked-in artifact masquerading as
+    // the actual build. This explicit export profile starts with no out tree.
+    if (generated === 'out' && await exists(join(root, generated))) throw Error('Static export output already exists before build');
     const output = join(root, generated);
     let containerId = '';
     try {

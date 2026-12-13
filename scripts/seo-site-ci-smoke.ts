@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { isSitemapTarget, parseDeliverySitemap, verifySitemapTarget, verifySitemapCompanions, robotsNoindex, sitemapFileSegments } from './seo-sitemap-evidence.js';
-import { verifyGeneratedPage } from './seo-site-ci.js';
+import { verifyGeneratedPage, nextGeneratedDirectory } from './seo-site-ci.js';
 import { approvedStaticNodeProfile, YOHaku_BUILD, KAERIMICHI_BUILD } from './seo-static-node-profile.js';
 import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 
@@ -154,3 +154,17 @@ assert.equal(robotsNoindex('<meta name="description" content="noindex">'),false)
 assert.throws(() => verifySitemapCompanions(new Set(), [], {id:'72fb7b13-26a8-4f07-901e-eea740ae2004',repo:'nomuonji/bloom-life',siteId:'bloom-life'}), /requires noindex/);
 assert.throws(() => verifySitemapCompanions(new Set(), [], {id:'011bea99-1feb-45b1-ba25-08a3ff34acc2',repo:'nomuonji/kaisha-compass',siteId:'kaisha-compass'}), /route family missing/);
 console.log('Sitemap target XML/index/companion regression passed');
+
+const bookTask = { repo:'nomuonji/book-discovery', siteId:'wiki-book-discovery' };
+const bookConfig = 'const nextConfig = {\n  output: "export",\n  trailingSlash: true,\n};';
+assert.equal(nextGeneratedDirectory(bookTask, bookConfig), 'out');
+assert.equal(nextGeneratedDirectory({ ...bookTask, repo:'nomuonji/job-world' }, bookConfig), '.next/server/app');
+assert.equal(nextGeneratedDirectory({ ...bookTask, siteId:'wrong-site' }, bookConfig), '.next/server/app');
+assert.throws(() => nextGeneratedDirectory(bookTask, 'const nextConfig = {\n  // output: "export",\n};'), /static export config missing/);
+assert.throws(() => nextGeneratedDirectory(bookTask, 'const nextConfig = {\n  output: "standalone",\n};'), /static export config missing/);
+const bookRetry = { ...bookTask, id:'seo-books-sf-first-book-current-master-20261214', targetUrls:['https://books.antonbase.com/sitemap.xml'], deliveryHandoff:{lastError:'Central site CI: Missing generated sitemap XML at /sitemap.xml',headSha:'a6be4c6781f7147bb741178d55bbc5f16868ae45'},history:[] };
+assert.equal(centralTargetVerifierRetry(bookRetry), true);
+assert.equal(centralTargetVerifierRetry({...bookRetry,deliveryHandoff:{...bookRetry.deliveryHandoff,headSha:'b'.repeat(40)}}), false);
+assert.equal(centralTargetVerifierRetry({...bookRetry,deliveryHandoff:{...bookRetry.deliveryHandoff,lastError:'Central site CI: actual build failed'}}), false);
+assert.equal(centralTargetVerifierRetry({...bookRetry,history:[{event:'central_ci_target_verifier_retry',detail:'already retried'}]}), false);
+console.log('Book Discovery exact export output and one-shot verifier repair smoke passed');
