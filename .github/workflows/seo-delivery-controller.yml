@@ -89,8 +89,6 @@ jobs:
       # Set repo variable ENABLED=0 only to halt new prepared-ref delivery.
       SEO_PREPARED_REF_HANDOFF_ENABLED: ${{ vars.SEO_PREPARED_REF_HANDOFF_ENABLED || '1' }}
       SEO_PREPARED_REF_HANDOFF_NOT_BEFORE: ${{ vars.SEO_PREPARED_REF_HANDOFF_NOT_BEFORE || '2026-10-13T05:50:00.000Z' }}
-      # Optional only; do not configure before actual hosted validation and approval.
-      SEO_VINEXT_BUILD_PROFILE: ${{ secrets.SEO_VINEXT_BUILD_PROFILE }}
 
     steps:
       - name: Check central delivery credentials
