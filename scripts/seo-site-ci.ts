@@ -1,6 +1,6 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
@@ -25,6 +25,19 @@ async function command(bin: string, argv: string[], cwd: string, timeoutMs: numb
       code === 0 ? fulfill(output) : reject(Error(`${bin} failed (${signal ?? code}): ${output.slice(-3000)}`));
     });
   });
+}
+
+// Match a+rwX for the private temporary checkout using Node's filesystem
+// primitives. Do not follow symlinks or chmod their targets. Fail closed on
+// missing/unreadable paths rather than masking an incomplete checkout.
+export async function prepareCheckoutPermissions(path: string): Promise<void> {
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return;
+  if (!info.isDirectory() && !info.isFile()) throw Error('Unexpected special file in isolated checkout');
+  await chmod(path, (info.mode & 0o7777) | 0o666 | (info.isDirectory() || (info.mode & 0o111) ? 0o111 : 0));
+  if (info.isDirectory()) {
+    for (const entry of await readdir(path)) await prepareCheckoutPermissions(join(path, entry));
+  }
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -150,7 +163,7 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // of this temporary, private (mkdtemp 0700) checkout on the runner first;
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
-    await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
+    await prepareCheckoutPermissions(root);
     const bookExport = next && task.repo === 'nomuonji/book-discovery' && task.siteId === 'wiki-book-discovery';
     const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : nextGeneratedDirectory(task, bookExport ? await readFile(join(root, 'next.config.ts'), 'utf8') : '');
     // A generated directory must not be a checked-in artifact masquerading as

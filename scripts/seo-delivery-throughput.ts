@@ -86,6 +86,7 @@ export function centralTargetVerifierRetry(task: {
   history?: readonly { event: string; detail: string }[];
 }): boolean {
   const affected = [
+    ['a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a','nomuonji/job-world','Central site CI: chmod failed (1): chmod: No such file or directory\n','https://job.antonbase.com/jobs/museum-curator','7dc7c22ec2a1fb35a9faa320b1d6d813c1c7c628'],
     ['seo-books-sf-first-book-current-master-20261214','nomuonji/book-discovery','Central site CI: Missing generated sitemap XML at /sitemap.xml','https://books.antonbase.com/sitemap.xml','a6be4c6781f7147bb741178d55bbc5f16868ae45'],
     ['d0355492-ba55-4d8f-8773-b7d75cc08977','nomuonji/kampo-wiki','Central site CI: Required internal link missing at /kampo-basics/what-is-kampo/','https://kampo.antonbase.com/kampo-basics/what-is-kampo/','4bec383e304de3023d34dcb3b11ae6a1c7ce1192'],
     ['72fb7b13-26a8-4f07-901e-eea740ae2004','nomuonji/bloom-life','Central site CI: No generated HTML for target /sitemap-index.xml','https://bloom.antonbase.com/sitemap-index.xml','e9b7a04833b03e399b2653e00678a9797f8ad8c6'],
