@@ -3,6 +3,7 @@ import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { assertNoOrdinaryRecoveryMutation } from './seo-direct-recovery-guard.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -447,6 +448,12 @@ async function commitAuditWrites(command: string, targetId: string, items: Array
   const createdAt = now();
   const writes: any[] = items.map(item => {
     const update = (item.data as any).__write as { collection: string; id: string; fields: object };
+    // Defense in depth for any ordinary auditWrite/Batch path. The existing
+    // updateTime precondition also rejects a reservation racing this read.
+    if (update.collection === 'seoTasks') {
+      if (item.previous) assertNoOrdinaryRecoveryMutation(decoded(item.previous));
+      assertNoOrdinaryRecoveryMutation(update.fields as {directRecovery?:unknown});
+    }
     return { update: { name: firestoreDocumentName(`${update.collection}/${update.id}`), fields: encodeFields(update.fields) }, currentDocument: item.previous ? { updateTime: item.previous.updateTime } : { exists: false } };
   });
   writes.push({ update: { name: firestoreDocumentName(`runs/${runId}`), fields: encodeFields({ id: runId, command, targetId, actor: 'sites_remote_mcp', createdAt, outcome: 'succeeded', ...(auditDetail ?? {}) }) }, currentDocument: { exists: false } });
@@ -1208,6 +1215,7 @@ export async function seoTaskClaim(input: unknown) {
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
+  assertNoOrdinaryRecoveryMutation(current as SeoTaskRecord & {directRecovery?:unknown});
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and retry the claim');
   if (hasRecordedSeoTaskRefusal(current)) {
     throw new Error('Safety-rejected SEO task cannot be reclaimed or continued by a scheduled Worker');
@@ -1279,6 +1287,7 @@ export async function seoTaskHeartbeat(input: unknown) {
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
+  assertNoOrdinaryRecoveryMutation(current as SeoTaskRecord & {directRecovery?:unknown});
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task before heartbeat');
   if (current.status !== 'in_progress' || !current.executionClaim) throw new Error('SEO task has no active execution claim to heartbeat');
   if (current.executionClaim.runId !== args.runId) throw new Error('Execution claim belongs to a different run');
@@ -1305,6 +1314,7 @@ export async function seoTaskUpdate(input: unknown) {
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
+  assertNoOrdinaryRecoveryMutation(current as SeoTaskRecord & {directRecovery?:unknown});
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
   // A capability gap in an external runner does not change the Task. Its
   // identical preflight report must not write another document revision every
