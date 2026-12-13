@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-12",
-  "generatedAt": "2026-12-12T10:20:24.903Z",
+  "date": "2026-12-13",
+  "generatedAt": "2026-12-13T08:14:33.651Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,19 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 209
+    "historicObservations": 216
   },
   "warnings": [
     {
-      "genreId": "101972",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "100000",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "567846",
+      "genreId": "210908",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,7 +26,15 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "304564",
+      "genreId": "100001",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "100000",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "101115",
       "reason": "unsupported_subgenre"
     },
     {
@@ -13426,6 +13426,421 @@
         "previousDate": "2026-12-11",
         "sameItemCount": 7,
         "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "562637",
+      "rootName": "家電",
+      "genreId": "100191",
+      "genreName": "美容・健康家電",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "ulike-store:10000046",
+          "rank": 1
+        },
+        {
+          "itemCode": "mtgec-beauty:10002724",
+          "rank": 2
+        },
+        {
+          "itemCode": "mtgec-beauty:10002142",
+          "rank": 3
+        },
+        {
+          "itemCode": "kobe-beauty-labo:10001795",
+          "rank": 4
+        },
+        {
+          "itemCode": "leapgrow:10000648",
+          "rank": 5
+        },
+        {
+          "itemCode": "kobe-beauty-labo:10000074",
+          "rank": 6
+        },
+        {
+          "itemCode": "mtgec-beauty:10002330",
+          "rank": 7
+        },
+        {
+          "itemCode": "mtgec-beauty:10002127",
+          "rank": 8
+        },
+        {
+          "itemCode": "panasonic-store:10002135",
+          "rank": 9
+        },
+        {
+          "itemCode": "marble-inc:10000649",
+          "rank": 10
+        },
+        {
+          "itemCode": "mycosmeticbox:10000390",
+          "rank": 11
+        },
+        {
+          "itemCode": "panasonic-store:10001789",
+          "rank": 12
+        },
+        {
+          "itemCode": "panasonic-store:10000005",
+          "rank": 13
+        },
+        {
+          "itemCode": "kobe-beauty-labo:10002650",
+          "rank": 14
+        },
+        {
+          "itemCode": "mycosmeticbox:10000138",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "112493",
+      "rootName": "楽器・音響機器",
+      "genreId": "204210",
+      "genreName": "管楽器・吹奏楽器",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "sakuragk:10019082",
+          "rank": 1
+        },
+        {
+          "itemCode": "arabasta:10003704",
+          "rank": 2
+        },
+        {
+          "itemCode": "kurashi-nexus:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "luxs-1:10003833",
+          "rank": 4
+        },
+        {
+          "itemCode": "supplement-life:10000118",
+          "rank": 5
+        },
+        {
+          "itemCode": "shimamuragakki:10275988",
+          "rank": 6
+        },
+        {
+          "itemCode": "shopworld:10142095",
+          "rank": 7
+        },
+        {
+          "itemCode": "thoradia:10024710",
+          "rank": 8
+        },
+        {
+          "itemCode": "maxshare:10059901",
+          "rank": 9
+        },
+        {
+          "itemCode": "wendshi:10002648",
+          "rank": 10
+        },
+        {
+          "itemCode": "gakkiwatanabe:10101513",
+          "rank": 11
+        },
+        {
+          "itemCode": "gakufu-nets:10182962",
+          "rank": 12
+        },
+        {
+          "itemCode": "ishibashi:10216692",
+          "rank": 13
+        },
+        {
+          "itemCode": "miyaji-onlineshop:10024477",
+          "rank": 14
+        },
+        {
+          "itemCode": "sakuragk:10029969",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "100804",
+      "rootName": "インテリア・寝具・収納",
+      "genreId": "111346",
+      "genreName": "テーブル",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "auc-qualial:10025870",
+          "rank": 1
+        },
+        {
+          "itemCode": "auc-qualial:10026083",
+          "rank": 2
+        },
+        {
+          "itemCode": "t-interior:10000310",
+          "rank": 3
+        },
+        {
+          "itemCode": "arne:10097516",
+          "rank": 4
+        },
+        {
+          "itemCode": "kaitekilife117:10000224",
+          "rank": 5
+        },
+        {
+          "itemCode": "panas:10022200",
+          "rank": 6
+        },
+        {
+          "itemCode": "tansu:10056968",
+          "rank": 7
+        },
+        {
+          "itemCode": "shiorigaru:10011829",
+          "rank": 8
+        },
+        {
+          "itemCode": "mujirushi-ryohin:10004808",
+          "rank": 9
+        },
+        {
+          "itemCode": "dondon:10007332",
+          "rank": 10
+        },
+        {
+          "itemCode": "dondon:10009034",
+          "rank": 11
+        },
+        {
+          "itemCode": "tansu:10057528",
+          "rank": 12
+        },
+        {
+          "itemCode": "lifinique:10000266",
+          "rank": 13
+        },
+        {
+          "itemCode": "tansu:10055092",
+          "rank": 14
+        },
+        {
+          "itemCode": "tansu:10055875",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "100533",
+      "rootName": "キッズ・ベビー・マタニティ",
+      "genreId": "508445",
+      "genreName": "出産祝い・ギフト",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "ringbellshop:10003629",
+          "rank": 1
+        },
+        {
+          "itemCode": "justrich:10001494",
+          "rank": 2
+        },
+        {
+          "itemCode": "gihee:10000089",
+          "rank": 3
+        },
+        {
+          "itemCode": "omutsufactory:10006459",
+          "rank": 4
+        },
+        {
+          "itemCode": "omutsufactory:10006123",
+          "rank": 5
+        },
+        {
+          "itemCode": "qualif-shop:10000178",
+          "rank": 6
+        },
+        {
+          "itemCode": "gihee:10001816",
+          "rank": 7
+        },
+        {
+          "itemCode": "omutsufactory:10004232",
+          "rank": 8
+        },
+        {
+          "itemCode": "auc-worldstore:10055040",
+          "rank": 9
+        },
+        {
+          "itemCode": "omutsufactory:10001843",
+          "rank": 10
+        },
+        {
+          "itemCode": "omutsufactory:10006687",
+          "rank": 11
+        },
+        {
+          "itemCode": "honeyandmum:10000464",
+          "rank": 12
+        },
+        {
+          "itemCode": "gihee:10000087",
+          "rank": 13
+        },
+        {
+          "itemCode": "harmonick:10000041",
+          "rank": 14
+        },
+        {
+          "itemCode": "omutsufactory:10004168",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "565004",
+      "rootName": "光回線・モバイル通信",
+      "genreId": "565006",
+      "genreName": "SIMカード・端末セット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 11 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bwi-shop:10000319",
+          "rank": 1
+        },
+        {
+          "itemCode": "bwi-shop:10000383",
+          "rank": 2
+        },
+        {
+          "itemCode": "rennga:10000118",
+          "rank": 3
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 1
+        },
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 2
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 3
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 4
+        },
+        {
+          "itemCode": "farson:10006797",
+          "rank": 5
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 6
+        },
+        {
+          "itemCode": "lexstore:10232693",
+          "rank": 7
+        },
+        {
+          "itemCode": "dtc:13086805",
+          "rank": 8
+        },
+        {
+          "itemCode": "farson:10009010",
+          "rank": 9
+        },
+        {
+          "itemCode": "cocoiine:10002353",
+          "rank": 10
+        },
+        {
+          "itemCode": "e-kurashi:10052401",
+          "rank": 11
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 12
+        },
+        {
+          "itemCode": "fa-fe:10002779",
+          "rank": 13
+        },
+        {
+          "itemCode": "kounotorinodvd:10008707",
+          "rank": 14
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-12",
+        "sameItemCount": 4,
+        "denominator": 14
+      }
+    },
+    {
+      "date": "2026-12-13",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-12",
+        "sameItemCount": 2,
+        "denominator": 2
       }
     }
   ]
