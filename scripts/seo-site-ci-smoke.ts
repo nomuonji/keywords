@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { chmod, lstat, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { isSitemapTarget, parseDeliverySitemap, verifySitemapTarget, verifySitemapCompanions, robotsNoindex, sitemapFileSegments } from './seo-sitemap-evidence.js';
-import { verifyGeneratedPage, nextGeneratedDirectory } from './seo-site-ci.js';
+import { verifyGeneratedPage, nextGeneratedDirectory, prepareCheckoutPermissions } from './seo-site-ci.js';
 import { approvedStaticNodeProfile, YOHaku_BUILD, KAERIMICHI_BUILD } from './seo-static-node-profile.js';
 import { centralTargetVerifierRetry } from './seo-delivery-throughput.js';
 
@@ -168,3 +171,40 @@ assert.equal(centralTargetVerifierRetry({...bookRetry,deliveryHandoff:{...bookRe
 assert.equal(centralTargetVerifierRetry({...bookRetry,deliveryHandoff:{...bookRetry.deliveryHandoff,lastError:'Central site CI: actual build failed'}}), false);
 assert.equal(centralTargetVerifierRetry({...bookRetry,history:[{event:'central_ci_target_verifier_retry',detail:'already retried'}]}), false);
 console.log('Book Discovery exact export output and one-shot verifier repair smoke passed');
+
+// Regression: isolated build no longer needs an external chmod executable.
+// Preserve executable bits and never chmod a symlink target outside the checkout.
+const permissionFixture = await mkdtemp(join(tmpdir(), 'seo-mode-test-'));
+try {
+  const checkout = join(permissionFixture, 'checkout');
+  const outside = join(permissionFixture, 'outside');
+  const nested = join(checkout, 'nested');
+  await mkdir(nested, { recursive: true });
+  await writeFile(join(nested, 'data'), 'content');
+  await writeFile(join(nested, 'run'), '#!/bin/sh');
+  await writeFile(outside, 'private');
+  await chmod(join(nested, 'data'), 0o400);
+  await chmod(join(nested, 'run'), 0o500);
+  await chmod(outside, 0o600);
+  await chmod(nested, 0o500);
+  await chmod(checkout, 0o500);
+  // Create the link before restricting the parent is unnecessary on root,
+  // but on a normal runner we must restore write access just for the fixture.
+  await chmod(checkout, 0o700);
+  await symlink(outside, join(checkout, 'external'));
+  await chmod(checkout, 0o500);
+  await prepareCheckoutPermissions(checkout);
+  assert.equal((await lstat(checkout)).mode & 0o777, 0o777);
+  assert.equal((await lstat(nested)).mode & 0o777, 0o777);
+  assert.equal((await lstat(join(nested, 'data'))).mode & 0o777, 0o666);
+  assert.equal((await lstat(join(nested, 'run'))).mode & 0o777, 0o777);
+  assert.equal((await lstat(outside)).mode & 0o777, 0o600);
+  assert.ok((await lstat(join(checkout, 'external'))).isSymbolicLink());
+  await assert.rejects(prepareCheckoutPermissions(join(checkout, 'absent')), /ENOENT/);
+} finally { await rm(permissionFixture, { recursive: true, force: true }); }
+const museumRetry = { id:'a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a', repo:'nomuonji/job-world', targetUrls:['https://job.antonbase.com/jobs/museum-curator'], deliveryHandoff:{lastError:'Central site CI: chmod failed (1): chmod: No such file or directory\n',headSha:'7dc7c22ec2a1fb35a9faa320b1d6d813c1c7c628'},history:[] };
+assert.equal(centralTargetVerifierRetry(museumRetry), true);
+assert.equal(centralTargetVerifierRetry({...museumRetry,deliveryHandoff:{...museumRetry.deliveryHandoff,lastError:'Central site CI: docker failed (1): build failed'}}), false);
+assert.equal(centralTargetVerifierRetry({...museumRetry,deliveryHandoff:{...museumRetry.deliveryHandoff,headSha:'0'.repeat(40)}}), false);
+assert.equal(centralTargetVerifierRetry({...museumRetry,history:[{event:'central_ci_target_verifier_retry',detail:'already retried'}]}), false);
+console.log('Checkout permissions and exact museum build-environment retry regression passed');
