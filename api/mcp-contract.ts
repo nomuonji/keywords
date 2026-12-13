@@ -1,4 +1,4 @@
-export const KEYWORDS_MCP_SERVER_VERSION = '1.32.0';
+export const KEYWORDS_MCP_SERVER_VERSION = '1.33.0';
 
 export const KEYWORDS_MCP_TOOL_NAMES = [
   'remote_keyword_status',
@@ -61,5 +61,7 @@ export const KEYWORDS_MCP_TOOL_NAMES = [
   'technique_get',
   'technique_save',
   'technique_use',
-  'technique_archive'
+  'technique_archive',
+  'monid_social_catalog',
+  'monid_social_research'
 ] as const;

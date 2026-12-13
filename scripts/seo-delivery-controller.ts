@@ -10,8 +10,9 @@ import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/s
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
-import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget } from './seo-delivery-throughput.js';
-import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
+import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
+import { transientDeliveryError, retryMergeability, cleanupSweepLimit, firestoreRateLimited, reportFirestoreQuota, recoverySweepCandidates, recoveryAttemptBudget, centralTargetVerifierRetry } from './seo-delivery-throughput.js';
+import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPreflight, preparedRefHandoffScopeError, BRANCH_HANDOFF_MARKER, verifiedBranchHandoffPreflight, verifiedBranchMainDriftIsNonInterfering, verifiedCorrectiveMainNetDiff, verifiedDisjointCorrectiveDrift, verifiedOwnedContentMainDrift, verifiedTargetVerifierRetryReceipt, verifiedTargetVerifierCorrectiveDrift, CORRECTIVE_MAIN_MERGE_MARKER, correctiveConflictReceipt, isCorrectiveMainMerge, verifiedCorrectiveMainMerge, verifiedCorrectiveReleaseDrift, ownedContentReleaseIdentity, acceptanceContract, deliveryBuildReceipt, preparedHandoffHasRecordedRefusal, gitOperationPathsError } from './seo-prepared-ref-handoff-gate.js';
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
@@ -252,7 +253,8 @@ function retryableSiteBuildEnvironmentFailure(task: SeoTaskRecord): boolean {
     && task.executionClaim === null
     && h?.state === 'ci_failed'
     && Boolean(h.prNumber && h.prUrl && h.headSha && h.branch)
-    && Boolean(ogError || chmodError || locklessBuildError)
+    && Boolean(ogError || chmodError || locklessBuildError || (centralTargetVerifierRetry(task)
+      && (!task.gitOperationCheckpoint || task.gitOperationCheckpoint.phase === 'handed_off')))
     && !preparedHandoffHasRecordedRefusal(task);
 }
 
@@ -278,11 +280,12 @@ async function resumeSiteBuildEnvironmentFailure(task: SeoTaskRecord): Promise<S
     deliveryHandoff: nextHandoff(h, { state: 'pr_open', lastError: '' }),
     appendHistory: {
       actor: 'seo_delivery_controller',
-      event: h.lastError === 'Central site CI: Central CI requires a committed package-lock.json'
+      event: centralTargetVerifierRetry(current) ? 'central_ci_target_verifier_retry'
+        : h.lastError === 'Central site CI: Central CI requires a committed package-lock.json'
         ? 'central_ci_lockless_npm_retry'
         : h.lastError.includes('chmod: changing permissions of')
           ? 'central_ci_checkout_permission_retry' : 'central_ci_og_permission_retry',
-      detail: `Retrying PR #${pr.number} at exact ${h.headSha} once after central isolated build handling was corrected; no Worker ref/source write.`
+      detail: `Retrying PR #${pr.number} at exact ${h.headSha} once after the recorded central validator or isolated build defect was corrected; no Worker ref/source write.`
     }
   });
 }
@@ -364,10 +367,21 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   const commit = await gh<{ message: string; parents: { sha: string }[] }>(
     api(task.repo, `/git/commits/${h.headSha}`)
   );
-  const misplacedMarker = recoverablePreparedSubjectError(task, existingSha, defaultHead, commit);
+  const conflictCorrection = isCorrectiveMainMerge(task);
+  if (conflictCorrection) {
+    if (!h.prNumber) throw Error('Corrective merge requires the original PR');
+    const pr = await pullByNumber(task.repo,h.prNumber);
+    const net = await gh<{status:string;ahead_by:number;behind_by:number;merge_base_commit:{sha:string};files:{filename:string;status?:string;previous_filename?:string|null}[]}>(api(task.repo,'/compare/'+defaultHead+'...'+h.headSha));
+    if (!verifiedCorrectiveMainMerge(task,defaultHead,existingSha,pr,repository.default_branch,commit,net)) {
+      console.log('Waiting: '+task.id+' corrective main merge receipt/net scope/parent/PR mismatch.');
+      return existingSha;
+    }
+  }
+  const misplacedMarker = !conflictCorrection && recoverablePreparedSubjectError(task, existingSha, defaultHead, commit);
   if (h.lastError && !misplacedMarker) return existingSha;
-  if (!misplacedMarker && (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
+  if (!conflictCorrection && !misplacedMarker && (!commit.message?.startsWith('[CF-Pages-Skip]') || commit.parents?.length !== 1
       || commit.parents[0].sha !== h.baseSha)) throw Error(`Invalid prepared commit ${task.id}`);
+  if (!conflictCorrection) {
   const compare = await gh<{
     status: string; ahead_by: number; behind_by: number;
     merge_base_commit: { sha: string }; files: { filename: string }[];
@@ -381,6 +395,7 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   if (scopeError) throw Error(`Unsafe prepared commit ${task.id}: ${scopeError}`);
   const checkpointPathsError = gitOperationPathsError(task, compare.files.map(file => file.filename));
   if (checkpointPathsError) throw Error(`Unsafe prepared checkpoint ${task.id}: ${checkpointPathsError}`);
+  }
   // Prevent stale observations from being delivered after a rival Worker
   // or the Task controller has changed its revision/claim/checkpoint.
   const current = await seoTaskGet({ id: task.id });
@@ -390,6 +405,9 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
     console.log(`Waiting: ${task.id} checkpoint changed`);
     return existingSha;
   }
+  if (conflictCorrection && (current.deliveryHandoff.validationSummary!==h.validationSummary
+      || await branchSha(task.repo,repository.default_branch)!==defaultHead
+      || await branchSha(task.repo,h.branch)!==existingSha)) return existingSha;
   if (misplacedMarker) {
     // This path NEVER writes a Git ref. Preserve the rejected SHA/checkpoint;
     // only the central owner may release the Worker for a new verified receipt.
@@ -423,18 +441,14 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
   }
   // An existing exact branch must pass the same provenance and scope checks.
   if (existingSha === h.headSha) return existingSha;
-  const refPath = `/git/refs/heads/${encodeURIComponent(h.branch)}`;
-  if (existingSha === null) {
-    await gh(api(task.repo, '/git/refs'), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ref: `refs/heads/${h.branch}`, sha: h.baseSha })
-    });
-  }
-  await gh(api(task.repo, refPath), {
-    method: 'PATCH',
+  // A new ref can be created at the already verified exact head in one call.
+  // No intermediate base-only branch; corrections retain the non-force update.
+  const request = preparedRefWriteRequest(h.branch, existingSha, h.baseSha, h.headSha);
+  if (!request) return existingSha;
+  await gh(api(task.repo, request.path), {
+    method: request.method,
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sha: h.headSha, force: false })
+    body: JSON.stringify(request.body)
   });
   const actual = await branchSha(task.repo, h.branch);
   if (actual !== h.headSha) throw Error(`Prepared ref readback mismatch ${task.id}`);
@@ -738,12 +752,55 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
     return;
   }
   if (freshPr.mergeable !== true) {
+    // Dirty is a real conflict, not an asynchronous unknown. Hand ownership
+    // back only after re-reading the exact central task, registry and PR.
+    if (freshPr.mergeable===false && freshPr.mergeable_state==='dirty' && isPrepared(task)) {
+      const current=await seoTaskGet({id:task.id});
+      const site=await siteRegistryGet({id:task.siteId});
+      const liveMain=await branchSha(task.repo,base);
+      const actual=await branchSha(task.repo,handoff.branch);
+      const latestPr=await pullByNumber(task.repo,pr.number);
+      const oldFiles=await gh<{filename:string;status?:string;previous_filename?:string|null}[]>(api(task.repo,`/pulls/${pr.number}/files?per_page=100&page=1`));
+      const receipt=typeof latestPr.changed_files==='number' && latestPr.changed_files===oldFiles.length && oldFiles.length<=50
+        ? correctiveConflictReceipt(current,latestPr,base,liveMain,oldFiles) : null;
+      if (receipt && current.revision===task.revision && actual===handoff.headSha
+          && current.deliveryHandoff.headSha===handoff.headSha
+          && site.status==='active' && site.repository===task.repo) {
+        if (!dryRun) await seoTaskUpdate({id:current.id,expectedRevision:current.revision,
+          deliveryHandoff:nextHandoff(current.deliveryHandoff,{state:'ci_failed',lastError:receipt}),
+          appendHistory:{actor:'seo_delivery_controller',event:'delivery_failed',detail:receipt}});
+        console.log('Released confirmed dirty PR '+pr.number+' for a new same-PR corrective Worker claim: '+task.id);
+        return;
+      }
+    }
     console.log(`Waiting: ${task.id} PR #${pr.number} not yet GitHub-mergeable (mergeable=${String(freshPr.mergeable)}, state=${freshPr.mergeable_state ?? 'unknown'}).`);
     return;
   }
   const currentMainSha = await branchSha(task.repo, base);
   let combinedMainSha: string | undefined;
-  if (handoff.baseSha !== currentMainSha) {
+  let ownedContentDrift = false;
+  let targetVerifierDrift = false;
+  let correctiveMainRelease = false;
+  // Revalidate the original two-parent correction and, if main advanced,
+  // require a new bounded disjoint ancestry proof. Never rewrite its ref.
+  const verifyCorrectiveRelease=async (record:SeoTaskRecord, branch:string|null, pull:typeof freshPr)=>{
+    type Delta={status:string;ahead_by:number;behind_by:number;merge_base_commit:{sha:string};files:{filename:string;status?:string;previous_filename?:string|null}[]};
+    const commit=await gh<{message:string;parents:{sha:string}[]}>(api(task.repo,'/git/commits/'+handoff.headSha));
+    const integrated=commit.parents?.[1]?.sha;
+    if (!integrated || !/^[a-f0-9]{40}$/.test(integrated)) return false;
+    const net=await gh<Delta>(api(task.repo,'/compare/'+integrated+'...'+handoff.headSha));
+    if (integrated===currentMainSha) return verifiedCorrectiveMainMerge(record,currentMainSha,branch,pull,base,commit,net);
+    const drift=await gh<Delta>(api(task.repo,'/compare/'+integrated+'...'+currentMainSha));
+    return verifiedCorrectiveReleaseDrift(record,currentMainSha,branch,pull,base,commit,net,drift);
+  };
+  if (isCorrectiveMainMerge(task)) {
+    if(!(await verifyCorrectiveRelease(task,actualBranchSha,freshPr))){
+      console.log('Waiting: '+task.id+' corrective main merge no longer matches current default branch.');
+      return;
+    }
+    correctiveMainRelease=true;
+    combinedMainSha=currentMainSha;
+  } else if (handoff.baseSha !== currentMainSha) {
     // Standard fallback accepts only unrelated SNS bot-state main drift.
     // Corrective prepared commits are different: they must fast-forward an
     // EXACT existing task branch after an independently recorded failure.
@@ -771,32 +828,55 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
         && commit.parents?.length === 1
         && commit.parents[0].sha === handoff.baseSha;
       if (exactCorrectiveParent) {
-        const net = await gh<{
-          status: string; ahead_by: number; behind_by: number;
-          merge_base_commit: { sha: string };
-          files: { filename: string }[];
-        }>(api(task.repo, `/compare/${currentMainSha}...${handoff.headSha}`));
-        correctiveCompatible = verifiedCorrectiveMainNetDiff(task, currentMainSha, net);
-        if (!correctiveCompatible && net.status === 'diverged'
-            && net.ahead_by >= 1 && net.ahead_by <= 10
-            && net.behind_by >= 1 && net.behind_by <= 10) {
-          const fork = net.merge_base_commit?.sha;
-          if (fork && /^[a-f0-9]{40}$/.test(fork)) {
-            const [sourceDelta, mainDelta] = await Promise.all([
-              gh<{
-                status: string; ahead_by: number; behind_by: number;
-                merge_base_commit: { sha: string };
-                files: { filename: string }[];
-              }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
-              gh<{
-                status: string; ahead_by: number; behind_by: number;
-                merge_base_commit: { sha: string };
-                files: { filename: string }[];
-              }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
-            ]);
-            if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
-              correctiveCompatible = true;
-              combinedMainSha = currentMainSha;
+        // A previously accepted initial content PR with an unchanged scope
+        // can be checked against main without a new Worker write. The existing
+        // corrective lane below is separate and remains unchanged.
+        if (task.gitOperationCheckpointRequired && task.gitOperationCheckpoint?.phase === 'handed_off'
+            && !(task.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event))) {
+          type Delta = {status:string; ahead_by:number; behind_by:number; merge_base_commit:{sha:string}; files:{filename:string;status?:string;previous_filename?:string|null}[]};
+          const [workerDelta, mainDelta] = await Promise.all([
+            gh<Delta>(api(task.repo, '/compare/' + handoff.baseSha + '...' + handoff.headSha)),
+            gh<Delta>(api(task.repo, '/compare/' + handoff.baseSha + '...' + currentMainSha))
+          ]);
+          if (verifiedOwnedContentMainDrift(task, currentMainSha, commit, workerDelta, mainDelta)) {
+            correctiveCompatible = true;
+            ownedContentDrift = true;
+            combinedMainSha = currentMainSha;
+          }
+        }
+        if (!ownedContentDrift) {
+          const net = await gh<{
+            status: string; ahead_by: number; behind_by: number;
+            merge_base_commit: { sha: string };
+            files: { filename: string }[];
+          }>(api(task.repo, `/compare/${currentMainSha}...${handoff.headSha}`));
+          correctiveCompatible = verifiedCorrectiveMainNetDiff(task, currentMainSha, net);
+          if (!correctiveCompatible && net.status === 'diverged'
+              && net.ahead_by >= 1 && net.ahead_by <= 10
+              && net.behind_by >= 1 && net.behind_by <= 10) {
+            const fork = net.merge_base_commit?.sha;
+            if (fork && /^[a-f0-9]{40}$/.test(fork)) {
+              const [sourceDelta, mainDelta] = await Promise.all([
+                gh<{
+                  status: string; ahead_by: number; behind_by: number;
+                  merge_base_commit: { sha: string };
+                  files: { filename: string; status?: string; previous_filename?: string | null }[];
+                }>(api(task.repo, `/compare/${fork}...${handoff.headSha}`)),
+                gh<{
+                  status: string; ahead_by: number; behind_by: number;
+                  merge_base_commit: { sha: string };
+                  files: { filename: string; status?: string; previous_filename?: string | null }[];
+                }>(api(task.repo, `/compare/${fork}...${currentMainSha}`))
+              ]);
+              if (verifiedTargetVerifierCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
+                correctiveCompatible = true;
+                ownedContentDrift = true;
+                targetVerifierDrift = true;
+                combinedMainSha = currentMainSha;
+              } else if (verifiedDisjointCorrectiveDrift(task, fork, sourceDelta, mainDelta)) {
+                correctiveCompatible = true;
+                combinedMainSha = currentMainSha;
+              }
             }
           }
         }
@@ -806,7 +886,7 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
       console.log(`Waiting: ${task.id} current-main ancestry or bounded corrective provenance cannot be proved.`);
       return;
     }
-    console.log(`Verified ${combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
+    console.log(`Verified ${targetVerifierDrift ? 'exact central verifier retry with disjoint corrective drift' : ownedContentDrift ? 'centrally owned disjoint content drift' : combinedMainSha ? 'strictly disjoint corrective main drift' : correctiveCompatible ? 'bounded corrective net diff' : 'SNS bot-state-only drift'} for ${task.id}; exact PR HEAD, mergeability and central build remain mandatory.`);
   }
 
   // Fail closed on unreviewed content. Read the actual PR files, not its task label.
@@ -818,6 +898,10 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   }
   if(!reviewFiles.length || reviewFiles.length>=1000 || (typeof freshPr.changed_files==='number'&&reviewFiles.length!==freshPr.changed_files)) {
     console.log(`Waiting: ${task.id} complete editorial diff scope unavailable.`);return;
+  }
+  if ((ownedContentDrift || correctiveMainRelease) && gitOperationPathsError(correctiveMainRelease?{...task,gitOperationCheckpointRequired:true}:task, reviewFiles.map(f => f.filename))) {
+    console.log('Waiting: ' + task.id + ' PR diff differs from the immutable content checkpoint.');
+    return;
   }
   const editorialRequired=requiresEditorialReview(task.taskType,reviewFiles,task.repo);
   const checkEditorial=async()=>{
@@ -842,14 +926,15 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
 
   // GitHub mergeability only proves that git can merge. Build the exact
   // immutable PR head and inspect generated target HTML before merge.
-  const receipt = `head=${handoff.headSha};${combinedMainSha ? `combinedMain=${combinedMainSha};` : ''}urls=${task.targetUrls.join('|')}`;
+  const receipt = deliveryBuildReceipt(task, handoff.headSha!, combinedMainSha);
   if (!(task.history ?? []).some(entry => entry.event === 'central_ci_passed' && entry.detail.startsWith(receipt + ';'))) {
     try {
       const summary = await verifySeoSiteBuild(task, handoff.headSha, combinedMainSha);
       console.log(summary);
       if (!dryRun) {
         const current = await seoTaskGet({ id: task.id });
-        if (current.status !== 'in_progress' || current.deliveryHandoff.headSha !== handoff.headSha) return;
+        if (current.status !== 'in_progress' || current.deliveryHandoff.headSha !== handoff.headSha
+            || acceptanceContract(current) !== acceptanceContract(task)) return;
         await seoTaskUpdate({
           id: task.id, expectedRevision: current.revision,
           claimRunId: current.executionClaim?.runId,
@@ -883,12 +968,42 @@ async function processTask(task: SeoTaskRecord, activeSites: Awaited<ReturnType<
   // or an updated handoff/claim by another actor.
   const currentTask = await seoTaskGet({ id: task.id });
   if (currentTask.status !== 'in_progress' || currentTask.deliveryHandoff.headSha !== handoff.headSha
-      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open') {
+      || currentTask.deliveryHandoff.prNumber !== pr.number || currentTask.deliveryHandoff.state !== 'pr_open'
+      || acceptanceContract(currentTask) !== acceptanceContract(task)) {
     console.log(`Waiting: ${task.id} delivery Task changed before merge; refusing stale PR action.`);
     return;
   }
+  if (ownedContentDrift || correctiveMainRelease) {
+    const latestSite = await siteRegistryGet({id:task.siteId});
+    const latestPr = await pullByNumber(task.repo, pr.number);
+    const correctiveStillValid = !correctiveMainRelease || await verifyCorrectiveRelease(currentTask,await branchSha(task.repo,handoff.branch),latestPr);
+    if (latestSite.status !== 'active' || latestSite.repository !== task.repo
+        || currentTask.executionClaim !== null || preparedHandoffHasRecordedRefusal(currentTask)
+        || currentTask.deliveryHandoff.lastError || gitOperationPathsError(correctiveMainRelease?{...currentTask,gitOperationCheckpointRequired:true}:currentTask, reviewFiles.map(f => f.filename))
+        || currentTask.deliveryHandoff.branch !== handoff.branch
+        || currentTask.deliveryHandoff.baseSha !== handoff.baseSha
+        || currentTask.deliveryHandoff.prUrl !== handoff.prUrl
+        || currentTask.deliveryHandoff.validationSummary !== handoff.validationSummary
+        || (correctiveMainRelease ? !correctiveStillValid
+          : targetVerifierDrift ? !verifiedTargetVerifierRetryReceipt(currentTask)
+          : (currentTask.history ?? []).some(e => /(?:failed|blocked|refus|denied|reject|transport_error|review_required)/i.test(e.event)))
+        || currentTask.gitOperationCheckpoint?.phase !== 'handed_off'
+        || currentTask.gitOperationCheckpoint.headSha !== handoff.headSha
+        || currentTask.gitOperationCheckpoint.baseSha !== handoff.baseSha
+        || !ownedContentReleaseIdentity(currentTask, latestPr, base, currentMainSha, await branchSha(task.repo, base))) {
+      console.log('Waiting: ' + task.id + ' owned content PR or release evidence changed after combined build.');
+      return;
+    }
+  }
   // A review can be withdrawn or superseded while the build runs.
   {const decision=await checkEditorial();if(decision.status!=='pass'){console.log(`Waiting: ${task.id} editorial approval changed: ${decision.reason}`);return;}}
+  // The review request itself can take time. Re-read the actual branch
+  // immediately before the merge request as well. The merge API pins HEAD
+  // but does not offer a compare-and-swap for the default branch.
+  if ((ownedContentDrift || correctiveMainRelease) && await branchSha(task.repo, base) !== currentMainSha) {
+    console.log(`Waiting: ${task.id} default branch changed during final editorial check.`);
+    return;
+  }
   let mergeResult: { sha?: string; merged: boolean; message?: string };
   try {
     mergeResult = await mergePull(task, pr.number, handoff.headSha, mergeMethod(info));

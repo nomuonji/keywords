@@ -189,6 +189,23 @@ try {
   assert.equal(safetyCancelled.status, 'cancelled');
   assert.equal(safetyCancelled.executionClaim, null);
   await assert.rejects(seoTaskCreate(rejectedFixture), /Safety-rejected SEO task/);
+  // Historical Worker refusal used a different stable event than the older
+  // safety-cancelled event. Preserve the same quarantine on all entry points.
+  const workerRefusedFixture = {...rejectedFixture, dedupeKey:'site-a:revise:worker-operation-refused'};
+  const workerRefusedReady = await seoTaskCreate(workerRefusedFixture);
+  const workerRefusedCancelled = await seoTaskUpdate({
+    id:workerRefusedReady.id,expectedRevision:workerRefusedReady.revision,status:'cancelled',
+    appendHistory:{actor:'site-operations-smoke',event:'worker_operation_refused',detail:'Synthetic explicit checkpoint write refusal; no retry.'}
+  });
+  await assert.rejects(seoTaskCreate(workerRefusedFixture), /Safety-rejected SEO task/);
+  await assert.rejects(seoTaskUpdate({id:workerRefusedCancelled.id,expectedRevision:workerRefusedCancelled.revision,status:'ready'}),/Safety-rejected SEO task cannot be restarted/);
+  await assert.rejects(seoTaskClaim({id:workerRefusedCancelled.id,expectedRevision:workerRefusedCancelled.revision,runId:'smoke-worker-refusal-run-001'}),/Safety-rejected SEO task cannot be reclaimed/);
+  const {hasRecordedSeoTaskRefusal}=await import('../packages/commands/src/seo-task-refusal.js');
+  const {preparedHandoffHasRecordedRefusal}=await import('./seo-prepared-ref-handoff-gate.js');
+  assert.equal(preparedHandoffHasRecordedRefusal(workerRefusedCancelled),true);
+  assert.equal(hasRecordedSeoTaskRefusal({history:[{event:'confirmed_refused_execution_cancelled'}]}),true);
+  assert.equal(hasRecordedSeoTaskRefusal({gitOperationCheckpoint:{phase:'refused'}}),true);
+  assert.equal(hasRecordedSeoTaskRefusal({history:[{event:'worker_reclaimed_checkpoint_review_required'},{event:'merge_transport_error'}],gitOperationCheckpoint:{phase:'handoff_intent'}}),false);
   await assert.rejects(seoTaskUpdate({
     id: safetyCancelled.id, expectedRevision: safetyCancelled.revision, status: 'ready'
   }), /Safety-rejected SEO task cannot be restarted/);
@@ -217,7 +234,7 @@ try {
     id: readyTask.id,
     expectedRevision: readyTask.revision,
     runId: 'smoke-run-0001',
-    actor: 'site-operations-smoke',
+    actor: 'seo_worker',
     leaseMinutes: 75
   });
   assert.equal(startedTask.status, 'in_progress');
@@ -255,10 +272,26 @@ try {
       updatedAt: '2026-10-18T00:00:00.000Z'
     };
     const articleQueriesBeforeReceipts = articleRegistryQueries;
+    for (const paths of [['package.json'], ['src/content/../package.json'], ['src/content/article.md','src/content/article.md']]) {
+      await assert.rejects(seoTaskUpdate({
+        id: task.id, expectedRevision: task.revision, claimRunId: runId,
+        gitOperationCheckpoint: { ...common, paths, phase: 'started', headSha: null }
+      }), /independent authorized review|Unsafe or duplicate/);
+    }
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: task.revision, claimRunId: runId,
+      gitOperationCheckpoint: { ...common, baseSha: 'abcdef1', phase: 'started', headSha: null }
+    }), /full lowercase/);
+    assert.equal((await seoTaskGet({id:task.id})).revision, task.revision, 'Invalid scope must not leave a started checkpoint');
+
     const started = await seoTaskUpdate({
       id: task.id, expectedRevision: task.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
     });
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: started.revision, claimRunId: runId,
+      gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: common.baseSha }
+    }), /distinct full lowercase/);
     const intent = await seoTaskUpdate({
       id: task.id, expectedRevision: started.revision, claimRunId: runId,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
@@ -270,6 +303,16 @@ try {
     heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`
   );
   const articleQueriesBeforeHandoff = articleRegistryQueries;
+  for (const validationSummary of ['targeted checks passed','Action-Branch-Handoff: v1\nWrong transport']) {
+    await assert.rejects(seoTaskUpdate({
+      id: readyTask.id, expectedRevision: testCheckpoint.intent.revision, claimRunId: 'smoke-run-0001',
+      gitOperationCheckpoint: { ...testCheckpoint.common, phase:'handed_off', headSha:'c'.repeat(40) },
+      deliveryHandoff: {state:'push_pending',branch:testCheckpoint.common.branch,headSha:'c'.repeat(40),baseSha:testCheckpoint.common.baseSha,
+        validationSummary, handedOffAt:null, prNumber:null,prUrl:null,lastError:'',updatedAt:null}
+    }), /exact transport marker/);
+  }
+  assert.equal((await seoTaskGet({id:readyTask.id})).revision,testCheckpoint.intent.revision, 'Bad marker must not persist or dispatch');
+
   const pushPendingTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: testCheckpoint.intent.revision,
@@ -281,7 +324,7 @@ try {
       branch: `seo/${readyTask.id}`,
       headSha: 'c'.repeat(40),
       baseSha: 'b'.repeat(40),
-      validationSummary: 'targeted checks passed',
+      validationSummary: 'Action-Ref-Handoff: v1\n' + 'targeted checks passed',
       handedOffAt: null,
       prNumber: null,
       prUrl: null,
@@ -481,14 +524,41 @@ try {
       executionClaim: field({ ...interruptedStart.executionClaim, expiresAt: '2000-01-01T00:00:00.000Z' })
     }
   });
+  await assert.rejects(seoTaskClaim({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    actor: 'seo_worker', runId: 'interrupted-worker-001'
+  }), /fresh read-only recovery run/);
+  await assert.rejects(seoTaskHeartbeat({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    runId: 'interrupted-worker-001'
+  }), /expired interrupted run cannot be renewed by heartbeat/);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    claimRunId: 'interrupted-worker-001', executionSummary: 'Attempted late lease renewal'
+  }), /expired interrupted run cannot be renewed by update/);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    claimRunId: 'interrupted-worker-001',
+    gitOperationCheckpoint: {
+      ...interruptedStart.gitOperationCheckpoint!, phase: 'handoff_intent',
+      headSha: 'c'.repeat(40), updatedAt: '2026-10-18T00:01:00.000Z'
+    }
+  }), /expired interrupted run cannot be renewed by update/);
+  assert.equal((await seoTaskGet({id: interruptedReady.id})).revision, interruptedStart.revision);
   const reclaimed = await seoTaskClaim({
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
     actor: 'seo_worker', runId: 'replacement-worker-002'
   });
   assert.equal(reclaimed.recoveryRequired, true);
   assert.equal(reclaimed.gitOperationCheckpoint?.phase, 'started');
-  await assert.rejects(seoTaskUpdate({
+  const refreshedRecovery = await seoTaskClaim({
     id: interruptedReady.id, expectedRevision: reclaimed.revision,
+    actor: 'seo_worker', runId: 'replacement-worker-002'
+  });
+  assert.equal(refreshedRecovery.recoveryRequired, true, 'same-run refresh must preserve read-only recovery');
+  assert.deepEqual(refreshedRecovery.gitOperationCheckpoint, reclaimed.gitOperationCheckpoint);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: refreshedRecovery.revision,
     claimRunId: 'replacement-worker-002',
     gitOperationCheckpoint: {
       ...reclaimed.gitOperationCheckpoint!,
@@ -512,6 +582,10 @@ try {
   assert.equal(handedOffTask.status, 'in_progress');
   assert.equal(handedOffTask.deliveryHandoff.state, 'branch_ready');
   assert.equal(handedOffTask.executionClaim, null, 'branch_ready must release Worker lease');
+  await assert.rejects(seoTaskClaim({
+    id: readyTask.id, expectedRevision: handedOffTask.revision,
+    actor: 'seo_worker', runId: 'central-branch-race-001'
+  }), /Pending centralized Actions handoff/);
 
   const prOpenTask = await seoTaskUpdate({
     id: readyTask.id,
@@ -528,6 +602,10 @@ try {
   assert.equal(prOpenTask.status, 'in_progress');
   assert.equal(prOpenTask.deliveryHandoff.prNumber, 123);
   assert.equal(prOpenTask.executionClaim, null);
+  await assert.rejects(seoTaskClaim({
+    id: readyTask.id, expectedRevision: prOpenTask.revision,
+    actor: 'seo_worker', runId: 'central-pr-race-001'
+  }), /Pending centralized Actions handoff/);
 
   const completedTask = await seoTaskUpdate({
     id: readyTask.id,
@@ -878,6 +956,35 @@ try {
   assert.ok(active.evaluateAfter && Date.parse(active.evaluateAfter) > Date.parse(active.changedAt!));
   const context = await optimizationContext({ siteId: 'site-a', articleId: 'article-a' });
   assert.equal(context.changeAllowed, false);
+  const exactUrl = await optimizationContext({ siteId:'site-a',targetUrl:'https://EXAMPLE.com:443/article-a/?utm_source=test#x' });
+  assert.equal(exactUrl.articleId,'article-a');
+  assert.equal(exactUrl.scope,'article');
+  assert.equal(exactUrl.changeAllowed,false);
+  assert.equal(exactUrl.activeOptimization?.id,'opt-a');
+  assert.equal((await optimizationContext({siteId:'site-a'})).changeAllowed,false,'Site summary still shows pending aggregate');
+  const otherUrl = await optimizationContext({siteId:'site-a',targetUrl:'https://example.com/independent-fact-repair/'});
+  assert.equal(otherUrl.scope,'unregistered_url');
+  assert.equal(otherUrl.articleId,null);
+  assert.equal(otherUrl.changeAllowed,true,'Unrelated URL must not inherit the known article cooldown');
+  assert.deepEqual(otherUrl.latestMetrics,{gsc:null,ga4:null},'Unmapped article must not borrow site metrics');
+  await assert.rejects(optimizationContext({siteId:'site-a',targetUrl:'https://other.example/article-a'}),/registered site origin/);
+  await assert.rejects(optimizationContext({siteId:'site-a',articleId:'article-a',targetUrl:'https://example.com/article-a'}),/not both/);
+  // Existing pending event without a resolvable URL must keep unmapped work blocked.
+  const fixturePath=`${root}optimizationEvents/opt-orphan-url`;
+  const activeFixture=docs.get(`${root}optimizationEvents/opt-a`);
+  docs.set(fixturePath,{...activeFixture,name:fixturePath,fields:{...activeFixture.fields,id:field('opt-orphan-url'),articleId:field('missing-article')}});
+  const unresolvedUrl=await optimizationContext({siteId:'site-a',targetUrl:'https://example.com/independent-fact-repair/'});
+  assert.equal(unresolvedUrl.changeAllowed,false);
+  assert.equal(unresolvedUrl.activeOptimization?.id,'opt-orphan-url');
+  docs.delete(fixturePath);
+  // A newer proposed event must not hide the older pending event when eventLimit=1.
+  const proposedFixturePath=`${root}optimizationEvents/opt-newer-proposed`;
+  docs.set(proposedFixturePath,{...activeFixture,name:proposedFixturePath,fields:{...activeFixture.fields,id:field('opt-newer-proposed'),phase:field('proposed'),updatedAt:field('2099-01-01T00:00:00.000Z')}});
+  const limited=await optimizationContext({siteId:'site-a',articleId:'article-a',eventLimit:1});
+  assert.equal(limited.optimizationEvents[0].id,'opt-newer-proposed');
+  assert.equal(limited.changeAllowed,false);
+  assert.equal(limited.activeOptimization?.id,'opt-a');
+  docs.delete(proposedFixturePath);
   assert.equal((context.latestMetrics.gsc as any)?.provider, 'gsc');
   assert.equal((context.latestMetrics.ga4 as any)?.provider, 'ga4');
   await assert.rejects(optimizationEventCreate({
@@ -1063,7 +1170,7 @@ try {
   assert.ok(firestorePointReads.some(p => p.includes('seoPortfolioPolicies/')));
   assert.equal(agentPolicy.structuredContent.recovery.sitesOmitted, true);
   assert.equal(agentPolicy.structuredContent.recovery.macroPolicyRevision, 1);
-  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.2');
+  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.5');
   assert.ok(agentPolicy.structuredContent.instructions.some((s: string) => s.startsWith('CONTINUOUS IMPROVEMENT LOOP:')));
   assert.match(agentPolicy.structuredContent.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(agentPolicy.structuredContent.acquisitionReview.scopeBoundary, /cannot own social/);
@@ -1137,7 +1244,7 @@ try {
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /repository batch/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /Direct-Repo-Batch: v1/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /editorial_quality_check/);
-  assert.equal(executorPolicy.structuredContent.policyVersion, '1.34.2');
+  assert.equal(executorPolicy.structuredContent.policyVersion, '1.34.5');
   assert.ok(executorPolicy.structuredContent.instructions.some((s: string) => s.startsWith('FINAL ARTIFACT CLEF COVERAGE:') && s.includes('unavailable is not passed')));
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /Central Keywords GitHub Actions/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /branch cleanup/);

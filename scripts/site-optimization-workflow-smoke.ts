@@ -43,10 +43,14 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith(':runQuery')) {
     const query = body.structuredQuery;
     const collection = query.from[0].collectionId;
-    const filter = query.where.fieldFilter;
-    const expected = decodeField(filter.value);
+    const filters = query.where.compositeFilter?.filters ?? [query.where];
+    assert.ok(!query.where.compositeFilter || query.where.compositeFilter.op === 'AND');
+    for (const entry of filters) assert.equal(entry.fieldFilter?.op, 'EQUAL');
     const result = [...docs.values()]
-      .filter(doc => doc.name.startsWith(`${root}${collection}/`) && decodeField(doc.fields?.[filter.field.fieldPath]) === expected)
+      .filter(doc => doc.name.startsWith(`${root}${collection}/`) && filters.every((entry: any) => {
+        const filter = entry.fieldFilter;
+        return decodeField(doc.fields?.[filter.field.fieldPath]) === decodeField(filter.value);
+      }))
       .slice(0, Number(query.limit ?? 500))
       .map(document => ({ document }));
     return Response.json(result);

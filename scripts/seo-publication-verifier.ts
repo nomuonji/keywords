@@ -1,17 +1,20 @@
+import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
+import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
-  seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet,
+  seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { reportFirestoreQuota } from './seo-delivery-throughput.js';
+import { isSitemapTarget, sitemapXmlContentType, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
 
 const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, line => {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  boundGitHubPagesProject, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject
+  activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  legacyPagesHtmlTarget, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -78,7 +81,7 @@ const cloudflareAccountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
 const cloudflareApiToken = process.env.CLOUDFLARE_API_TOKEN?.trim();
 const pagesApi = (path: string) => `https://api.cloudflare.com/client/v4/accounts/${cloudflareAccountId}/pages${path}`;
 
-type PagesResultInfo = { page: number; per_page: number; count: number; total_count: number; total_pages: number };
+import { readCompletePagesProjects, type PagesResultInfo } from '../packages/commands/src/cloudflare-pages-pagination.js';
 
 async function cloudflareResponse<T>(path: string): Promise<{ result: T; result_info?: PagesResultInfo }> {
   const response = await fetch(pagesApi(path), {
@@ -102,34 +105,8 @@ async function cloudflare<T>(path: string): Promise<T> {
 }
 
 async function readPagesProjects(): Promise<PagesProject[]> {
-  const perPage = 10;
-  const maxPages = 10;
-  const projects = new Map<string, PagesProject>();
-  let total: number | undefined;
-  let pages = 1;
-  for (let page = 1; page <= pages; page++) {
-    const { result, result_info: info } = await cloudflareResponse<PagesProject[]>(`/projects?page=${page}&per_page=${perPage}`);
-    if (!Array.isArray(result) || !info || info.page !== page || info.per_page !== perPage
-        || !Number.isSafeInteger(info.total_count) || info.total_count < 0
-        || (total !== undefined && info.total_count !== total)
-        || (info.total_count === 0 ? ![0, 1].includes(info.total_pages) : info.total_pages !== Math.ceil(info.total_count / perPage))) {
-      throw Error('Cloudflare Pages project pagination is inconsistent');
-    }
-    if (info.total_pages > maxPages) throw Error('Cloudflare Pages project pagination exceeds the verification limit');
-    total = info.total_count;
-    pages = info.total_pages;
-    if (info.count !== result.length || result.length !== Math.min(perPage, total - (page - 1) * perPage)) {
-      throw Error('Cloudflare Pages project pagination is incomplete');
-    }
-    for (const project of result) {
-      if (!project || typeof project.name !== 'string'
-          || !/^[a-z0-9][a-z0-9-]*$/.test(project.name) || projects.has(project.name)) {
-        throw Error('Cloudflare Pages project listing has an invalid or duplicate project');
-      }
-      projects.set(project.name, project);
-    }
-  }
-  return [...projects.values()];
+  return readCompletePagesProjects<PagesProject>((page, perPage) =>
+    cloudflareResponse<PagesProject[]>(`/projects?page=${page}&per_page=${perPage}`));
 }
 
 let pagesProjects: Promise<PagesProject[]> | undefined;
@@ -143,10 +120,11 @@ function listPagesProjects(): Promise<PagesProject[]> {
 
 // Use only the currently canonical deployment of a uniquely bound GitHub
 // Pages project. A historical successful deploy cannot prove the live origin.
-async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<{ sha: string; at: string } | null> {
+async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<ProductionProof | null> {
   if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
   const hostname = new URL(productionUrl).hostname;
-  const candidate = boundGitHubPagesProject(await listPagesProjects(), task.repo, hostname);
+  const projects = await listPagesProjects();
+  const candidate = boundGitHubPagesProject(projects, task.repo, hostname);
   if (!candidate) return null;
   const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
   if (current.name !== candidate.name || !boundGitHubPagesProject([current], task.repo, hostname)) return null;
@@ -154,16 +132,35 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   if (!sha) return null;
   const proof = exactGitHubPagesProduction(current, sha);
   if (!proof) return null;
-  if (sha === task.resultCommitSha) return proof;
-  const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
-  return relation.status === 'ahead' ? proof : null;
+  if (sha !== task.resultCommitSha) {
+    const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
+    if (relation.status !== 'ahead') return null;
+  }
+  const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
+  return legacyPagesOrigin ? {...proof, legacyPagesOrigin} : proof;
+}
+
+async function readWorkersProof(path: string): Promise<unknown> {
+  // Only the fixed read paths in freeConsultWorkerProduction are used. Never
+  // pass the token to a public origin or alternate credential after denial.
+  const response = await fetch('https://api.cloudflare.com/client/v4/accounts/'+cloudflareAccountId+path, {
+    headers: { authorization: 'Bearer '+cloudflareApiToken, accept:'application/json' },
+    redirect:'error', signal:AbortSignal.timeout(12_000)
+  });
+  if (!response.ok) throw Error('Cloudflare Workers evidence HTTP '+response.status);
+  return response.json();
 }
 
 export async function productionDeployment(
   task: Pick<SeoTaskRecord, 'id' | 'repo' | 'resultCommitSha'>,
   site: { deploymentProvider: string; productionUrl: string }
-): Promise<{ sha: string; at: string } | null> {
+): Promise<ProductionProof | null> {
   try {
+    if (task.repo === FREE_CONSULT_WORKER.repo || site.productionUrl === FREE_CONSULT_WORKER.origin) {
+      if (task.repo !== FREE_CONSULT_WORKER.repo || site.productionUrl !== FREE_CONSULT_WORKER.origin
+          || site.deploymentProvider !== 'other' || !cloudflareAccountId || !cloudflareApiToken) return null;
+      return await freeConsultWorkerProduction(task, readWorkersProof, comparePublicationCommits);
+    }
     if (site.deploymentProvider === 'cloudflare_pages') {
       // An explicitly registered Pages origin cannot be verified by an
       // unrelated GitHub deployment if Pages binding or proof is missing.
@@ -258,16 +255,33 @@ export async function hasCompleteVerifiedReceipt(
   }
 }
 
-export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'>, productionUrl: string): Promise<string> {
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
+  const sitemapPages = new Set<string>();
+  const companions: {raw:string; noindex:boolean}[] = [];
+  let sitemapCount = 0;
+  const mapped: string[] = [];
   for (const raw of task.targetUrls) {
-    const url = new URL(raw);
+    let url = new URL(raw);
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password || url.href.includes('#')) {
-      throw Error('target_outside_registered_site');
+      const replacement = !isSitemapTarget(raw) && legacyPagesHtmlTarget(raw, productionUrl, legacyPagesOrigin, checks.length > 0);
+      if (!replacement || replacement.origin !== origin || replacement.pathname !== url.pathname) throw Error('target_outside_registered_site');
+      mapped.push(raw + ' -> ' + replacement.href);
+      url = replacement;
     }
     const accepted = checks.filter(check => check.url === raw);
+    if (isSitemapTarget(raw)) {
+      const pages = await verifySitemapTarget(raw, async child => {
+        const {response} = await fetchPublicTarget(child);
+        if (!response.ok || !sitemapXmlContentType(response.headers.get('content-type'))) throw Error(`public_sitemap_http_or_content_type_${response.status}`);
+        return response.text();
+      }, accepted);
+      pages.forEach(page => sitemapPages.add(page));
+      sitemapCount++;
+      continue;
+    }
     // Legacy tasks may have no Manager text assertions. Verify actual live HTML
     // and canonical anyway; optional text/link assertions run when provided.
     const { response, finalUrl } = await fetchPublicTarget(url);
@@ -276,15 +290,19 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     if (html.length < 300 || !/<(?:main|article|body)\b/i.test(html)) throw Error('public_body_missing');
     const actual = canonical(html);
     if (!actual || new URL(actual, finalUrl).href !== finalUrl.href) throw Error('public_canonical_mismatch');
+    companions.push({raw, noindex: robotsNoindex(html) || /(?:^|[\s,])(?:noindex|none)(?:$|[\s,])/i.test(response.headers.get('x-robots-tag') ?? '')});
+    const destinations = generatedAnchorDestinations(html, finalUrl.href);
     for (const check of accepted) {
       if (!html.includes(check.containsText)) throw Error('public_acceptance_text_missing');
       for (const link of check.internalLinks) {
-        const path = new URL(link).pathname;
-        if (!html.includes(link) && !html.includes(path)) throw Error('public_internal_link_missing');
+        const expected = linkIdentity(link, finalUrl.href);
+        if (!expected || !destinations.has(expected)) throw Error('public_internal_link_missing');
       }
     }
   }
-  return `public HTTP/body/canonical passed for ${task.targetUrls.length} target(s); ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}`;
+  if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
+  const aliasReceipt = mapped.length ? '; bound legacy Pages HTML targets: ' + mapped.join(', ') : '';
+  return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}` + aliasReceipt;
 }
 
 async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
@@ -316,10 +334,16 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
   }
   let detail: string;
   try {
-    detail = await publicEvidence(task, site.productionUrl);
+    detail = await publicEvidence(task, site.productionUrl, deployed.legacyPagesOrigin);
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error);
     const current = await seoTaskGet({ id: task.id });
+    // A scheduled failure must not downgrade a verified receipt or write
+    // evidence collected for an older result/revision into a newer Task.
+    if (!publicationAttemptStillCurrent(task, current)) {
+      console.log(`${task.id}: Task changed during publication probe; ignoring stale failure evidence.`);
+      return 'skipped';
+    }
     const unverifiable = /^(?:missing_|target_outside_registered_site|public_http_(?:429|5\d\d)|fetch failed|this operation was aborted|timeout)/i.test(detail);
     const nextStatus = unverifiable ? 'pending' : 'failed';
     if (immediate) {
@@ -329,8 +353,7 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
       console.log(`${task.id}: immediate page evidence not ready (${detail}); keeping pending.`);
       return 'pending';
     }
-    if (current.status === 'completed'
-        && (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== detail)) {
+    if (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== detail) {
       await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
         deploymentVerification: { status: nextStatus, checkedAt: new Date().toISOString(), productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail }
       });
@@ -339,11 +362,13 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
     return nextStatus;
   }
   const current = await seoTaskGet({ id: task.id });
-  if (current.status !== 'completed' || current.resultCommitSha !== task.resultCommitSha
-      || current.deploymentVerification.status === 'verified') return 'skipped';
+  if (!publicationAttemptStillCurrent(task, current)) {
+    console.log(`${task.id}: Task changed during publication probe; ignoring stale success evidence.`);
+    return 'skipped';
+  }
   await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
     deploymentVerification: { status: 'verified', checkedAt: new Date().toISOString(),
-      productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` }
+      productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` + (deployed.providerDetail ? '; '+deployed.providerDetail : '') }
   });
   await connectEvent(task, deployed.at);
   console.log(`${task.id}: verified ${deployed.sha}; optimization window linked where uniquely matched.`);
@@ -427,7 +452,14 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     const failed = await seoTaskList({ status: 'completed', deploymentVerificationStatus: 'failed', limit: 100 });
     // Sweep different due Tasks every 2h even when a blocked Task cannot
     // produce fresh evidence (and therefore must not be rewritten to Firestore).
-    const due = duePublicationBatch([...pending.items, ...failed.items], Date.now(), 12);
+    const backlog = [...pending.items, ...failed.items];
+    // Do not let paused or rebound repositories consume the bounded batch.
+    // Re-read the exact site inside verify() before any proof or write.
+    const registry = backlog.length ? await siteRegistryList({ status: 'active', limit: 100 }) : { items: [] };
+    if (registry.items.length >= 100) throw Error('Active site registry selection may be incomplete');
+    const eligible = activePublicationTasks(backlog, registry.items);
+    console.log(`Publication backlog: ${eligible.length} active-site task(s); ${backlog.length - eligible.length} inactive/unbound task(s) left unchanged.`);
+    const due = duePublicationBatch(eligible, Date.now(), 12);
     let quotaStopped = false;
     for (const task of due) {
       try { await verify(task); }

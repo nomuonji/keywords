@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readCompletePagesProjects, type PagesResultInfo } from './cloudflare-pages-pagination.js';
 
 const entityId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const deploymentId = z.string().trim().min(1).max(200);
@@ -71,7 +72,7 @@ type CloudflareEnvelope<T> = {
   result: T;
   errors?: Array<{ code?: number; message?: string }>;
   messages?: Array<{ code?: number; message?: string }>;
-  result_info?: { page?: number; total_pages?: number; count?: number; total_count?: number };
+  result_info?: Partial<PagesResultInfo>;
 };
 
 function cloudflareConfiguration() {
@@ -193,8 +194,8 @@ async function resolveProject(site: SiteTarget) {
   }
 
   {
-    const envelope = await cloudflare<any[]>('/pages/projects');
-    const projects = Array.isArray(envelope.result) ? envelope.result : [];
+    const projects = await readCompletePagesProjects<any>((page, perPage) =>
+      cloudflare<any[]>(`/pages/projects?page=${page}&per_page=${perPage}`));
     const matches = projects
       .map(project => ({ project, ...matchesSite(project) }))
       .filter(item => item.sourceMatches || item.domainMatches);

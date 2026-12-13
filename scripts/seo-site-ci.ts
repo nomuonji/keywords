@@ -1,9 +1,11 @@
+import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { approvedStaticNodeProfile } from './seo-static-node-profile.js';
+import { isSitemapTarget, sitemapFileSegments, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
 
 const SAFE_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const SHA = /^[a-f0-9]{40}$/;
@@ -23,6 +25,19 @@ async function command(bin: string, argv: string[], cwd: string, timeoutMs: numb
       code === 0 ? fulfill(output) : reject(Error(`${bin} failed (${signal ?? code}): ${output.slice(-3000)}`));
     });
   });
+}
+
+// Match a+rwX for the private temporary checkout using Node's filesystem
+// primitives. Do not follow symlinks or chmod their targets. Fail closed on
+// missing/unreadable paths rather than masking an incomplete checkout.
+export async function prepareCheckoutPermissions(path: string): Promise<void> {
+  const info = await lstat(path);
+  if (info.isSymbolicLink()) return;
+  if (!info.isDirectory() && !info.isFile()) throw Error('Unexpected special file in isolated checkout');
+  await chmod(path, (info.mode & 0o7777) | 0o666 | (info.isDirectory() || (info.mode & 0o111) ? 0o111 : 0));
+  if (info.isDirectory()) {
+    for (const entry of await readdir(path)) await prepareCheckoutPermissions(join(path, entry));
+  }
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -62,16 +77,28 @@ export function verifyGeneratedPage(
   if (!canonical || normalized(canonical) !== normalized(raw)) {
     throw Error(`Canonical mismatch at ${url.pathname}: ${canonical ?? 'absent'}`);
   }
+  const destinations = generatedAnchorDestinations(html, raw);
   for (const check of checks) {
     if (check.url !== raw || !html.includes(check.containsText)) throw Error(`Required page text missing at ${url.pathname}`);
     for (const link of check.internalLinks) {
-      if (!html.includes(link) && !html.includes(new URL(link).pathname)) {
+      const expected = linkIdentity(link, raw);
+      if (!expected || !destinations.has(expected)) {
         throw Error(`Required internal link missing at ${url.pathname}`);
       }
     }
   }
 }
 
+// Book Discovery deploys Next's static export directory, not the server build's
+// intermediate .next/server/app tree. Keep the approved profile narrow; other
+// Next sites keep their existing output contract.
+export function nextGeneratedDirectory(task: Pick<SeoTaskRecord, 'repo' | 'siteId'>, config: string): 'out' | '.next/server/app' {
+  if (task.repo !== 'nomuonji/book-discovery' || task.siteId !== 'wiki-book-discovery') return '.next/server/app';
+  if (!/^\s*output:\s*["']export["']\s*,\s*$/m.test(config)) {
+    throw Error('Book Discovery static export config missing');
+  }
+  return 'out';
+}
 
 type SiteBuildManifest = {
   name?: string;
@@ -151,19 +178,20 @@ for (const raw of targets) {
 process.stdout.write(JSON.stringify(results));
 `;
 
-type SiteBuildProfile = {generated: string; name: string; renderer: string[] | null};
+type VinextBuildProfile = {name: 'Vinext Cloudflare'; renderer: string[]};
 
-export function siteBuildProfile(
+export function vinextBuildProfile(
   task: Pick<SeoTaskRecord, 'repo' | 'siteId' | 'targetUrls'>,
   pkg: SiteBuildManifest,
   locked: boolean,
   configuredProfile?: string
-): SiteBuildProfile {
+): VinextBuildProfile {
   if (!pkg.scripts?.build) throw Error('Approved site profile lacks a build script');
-  if (pkg.dependencies?.astro) return {generated:'dist',name:'Astro',renderer:null};
-  if (pkg.dependencies?.['@docusaurus/core']) return {generated:'build',name:'Docusaurus',renderer:null};
-  if (pkg.dependencies?.next) return {generated:'.next/server/app',name:'Next',renderer:null};
-  if (approvedStaticNodeProfile(task,pkg)) return {generated:'dist',name:'Yohaku static Node',renderer:null};
+  // This isolated opt-in branch must not change an already-approved static
+  // profile, including Next export and either allowlisted static Node site.
+  if (pkg.dependencies?.astro || pkg.dependencies?.['@docusaurus/core'] || pkg.dependencies?.next || approvedStaticNodeProfile(task,pkg)) {
+    throw Error('Static profile must use the existing static verifier');
+  }
   const vinext = pkg.devDependencies?.vinext ?? pkg.dependencies?.vinext;
   if (!vinext) throw Error('No approved site build profile for this repository');
   const cloudflare = pkg.devDependencies?.['@cloudflare/vite-plugin'] ?? pkg.dependencies?.['@cloudflare/vite-plugin'];
@@ -181,12 +209,12 @@ export function siteBuildProfile(
     // This narrowly scoped profile accepts root or plain, ASCII slug routes.
     // Comparing before using WHATWG-normalized paths rejects encoded paths,
     // dot traversal, backslashes, noncanonical authority and empty ?/# suffixes.
-    if (raw.length > VINEXT_MAX_URL_BYTES || raw !== profile.origin + url.pathname ||
+    if (isSitemapTarget(raw) || raw.length > VINEXT_MAX_URL_BYTES || raw !== profile.origin + url.pathname ||
         url.origin !== profile.origin || !/^\/(?:[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*\/?)?$/.test(url.pathname)) {
       throw Error('Vinext target must be a canonical HTTPS URL on its registered origin');
     }
   }
-  return {generated:'',name:'Vinext Cloudflare',
+  return {name:'Vinext Cloudflare',
     renderer:['node','--input-type=module','-e',VINEXT_RENDER,JSON.stringify(task.targetUrls)]};
 }
 
@@ -253,6 +281,45 @@ async function runVinextCapture(containerId: string, cwd: string, targetCount: n
   }
 }
 
+async function verifyIsolatedVinextBuild(task: SeoTaskRecord, root: string, profile: VinextBuildProfile): Promise<void> {
+  // A checked-in built Worker must not masquerade as actual build output.
+  if (await exists(join(root,'dist/server'))) throw Error('Vinext server output already exists before build');
+  // The source tree is sufficient; no repository history enters the containers.
+  await rm(join(root,'.git'),{recursive:true,force:true});
+  await prepareCheckoutPermissions(root);
+  let builder='', renderer='', snapshot='';
+  const options=['--security-opt=no-new-privileges','--cap-drop=ALL','--pids-limit=256','--memory=4g','--cpus=2','-w','/work'];
+  const containerId=(v:string)=>v.split(/\r?\n/).map(line=>line.trim()).filter(line=>/^[a-f0-9]{64}$/.test(line)).pop()??'';
+  try {
+    builder=containerId(await command('docker',['create',...options,'node:22-bookworm','sh','-lc','npm ci --no-audit --no-fund && npm run build'],root,120_000));
+    if(!builder)throw Error('Vinext builder ID missing');
+    const mounts=(await command('docker',['inspect','-f','{{json .Mounts}}',builder],root,20_000)).trim();
+    if(mounts!=='[]'&&mounts!=='null')throw Error('Vinext builder external mounts prohibited');
+    await command('docker',['cp',root+'/.',builder+':/work'],root,120_000);
+    await command('docker',['start','-a',builder],root,780_000);
+    if((await command('docker',['inspect','-f','{{.State.ExitCode}}',builder],root,20_000)).trim()!=='0')throw Error('Vinext builder failed');
+    snapshot=(await command('docker',['commit',builder],root,120_000)).trim();
+    if(!/^sha256:[a-f0-9]{64}$/.test(snapshot))throw Error('Vinext snapshot ID missing');
+    renderer=containerId(await command('docker',['create',...options,'--network=none','--read-only','--tmpfs','/tmp:rw,nosuid,nodev,noexec,size=16m',snapshot,...profile.renderer],root,120_000));
+    if(!renderer)throw Error('Vinext renderer ID missing');
+    const confinement=(await command('docker',['inspect','-f','{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}',renderer],root,20_000)).trim();
+    if(confinement!=='none true')throw Error('Vinext renderer confinement missing');
+    const renderMounts=(await command('docker',['inspect','-f','{{json .Mounts}}',renderer],root,20_000)).trim();
+    if(renderMounts!=='[]'&&renderMounts!=='null')throw Error('Vinext renderer external mounts prohibited');
+    verifyVinextCapture(await runVinextCapture(renderer,root,task.targetUrls.length),task.targetUrls,task.acceptanceChecks??[]);
+  } catch {
+    // Never publish private site build output, Docker output, or HTML in logs.
+    throw Error('Isolated Vinext build or target verification failed');
+  } finally {
+    for(const id of [renderer,builder].filter(Boolean)) {
+      try{await command('docker',['rm','-f',id],root,20_000);}catch{console.warn('Vinext container cleanup failed');}
+    }
+    if(/^sha256:[a-f0-9]{64}$/.test(snapshot)){
+      try{await command('docker',['image','rm',snapshot],root,20_000);}catch{console.warn('Vinext snapshot cleanup failed');}
+    }
+  }
+}
+
 export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combineMainSha?: string): Promise<string> {
   if (!SAFE_REPO.test(task.repo) || !SHA.test(sha) || (combineMainSha !== undefined && !SHA.test(combineMainSha)) || task.targetUrls.length === 0) {
     throw Error('Central CI needs a valid repository, exact commit SHA and target URLs');
@@ -291,10 +358,22 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     }
 
     const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8')) as SiteBuildManifest;
-    const locked = await exists(join(root, 'package-lock.json'));
-    // The runner-supplied mapping is never forwarded into either container.
-    const profile = siteBuildProfile(task, pkg, locked, process.env.SEO_VINEXT_BUILD_PROFILE);
-    const installCommand = locked ? 'npm ci --no-audit --no-fund' : 'npm install --no-audit --no-fund --package-lock=false';
+    const astro = Boolean(pkg.dependencies?.astro);
+    const docusaurus = Boolean(pkg.dependencies?.['@docusaurus/core']);
+    const next = Boolean(pkg.dependencies?.next);
+    const staticNode = !astro && !docusaurus && !next && approvedStaticNodeProfile(task, pkg);
+    if (!astro && !docusaurus && !next && !staticNode) {
+      const profile=vinextBuildProfile(task,pkg,await exists(join(root,'package-lock.json')),process.env.SEO_VINEXT_BUILD_PROFILE);
+      await verifyIsolatedVinextBuild(task,root,profile);
+      return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${profile.name} build and ${task.targetUrls.length} generated target checks (HTML/canonical and 0 sitemap XML).`;
+    }
+    if (!pkg.scripts?.build) throw Error('Approved site profile lacks a build script');
+    // A committed npm lockfile gets reproducible npm ci. Several existing
+    // Astro repos legitimately use npm without a committed lockfile; run the
+    // real build with npm install instead of rejecting them before testing.
+    const installCommand = await exists(join(root, 'package-lock.json'))
+      ? 'npm ci --no-audit --no-fund'
+      : 'npm install --no-audit --no-fund --package-lock=false';
     // Build untrusted site source without forwarding controller credentials.
     // Docker daemons behind hosted Actions runners may not share the runner's
     // filesystem: docker cp streams the checkout instead of relying on a bind
@@ -304,80 +383,67 @@ export async function verifySeoSiteBuild(task: SeoTaskRecord, sha: string, combi
     // of this temporary, private (mkdtemp 0700) checkout on the runner first;
     // the contents copied to Docker remain credential-free and writable for
     // generated OG images and static outputs.
-    await command('chmod', ['-R', 'a+rwX', root], root, 120_000);
-    const output = join(root, profile.generated);
-    let builder = '';
-    let renderer = '';
-    let snapshot = '';
-    const dockerOptions = [
-      '--security-opt=no-new-privileges', '--cap-drop=ALL',
-      '--pids-limit=256', '--memory=4g', '--cpus=2', '-w', '/work',
-    ];
-    const containerId = (v: string) => v.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
+    await prepareCheckoutPermissions(root);
+    const bookExport = next && task.repo === 'nomuonji/book-discovery' && task.siteId === 'wiki-book-discovery';
+    const generated = astro || staticNode ? 'dist' : docusaurus ? 'build' : nextGeneratedDirectory(task, bookExport ? await readFile(join(root, 'next.config.ts'), 'utf8') : '');
+    // A generated directory must not be a checked-in artifact masquerading as
+    // the actual build. This explicit export profile starts with no out tree.
+    if (generated === 'out' && await exists(join(root, generated))) throw Error('Static export output already exists before build');
+    const output = join(root, generated);
+    let containerId = '';
     try {
-      builder = containerId(await command('docker', [
-        'create', ...dockerOptions, 'node:22-bookworm', 'sh', '-lc', profile.name === 'Yohaku static Node' ? 'npm run build' : `${installCommand} && npm run build`
-      ], root, 120_000));
-      if (!builder) throw Error('Docker create returned no build container ID');
-      if (profile.renderer) {
-        // docker commit would omit bind-mounted and volume-backed files. The
-        // build input is copied into the container layer, never mounted.
-        const mounts = (await command('docker', ['inspect','-f','{{json .Mounts}}',builder], root, 20_000)).trim();
-        if (mounts !== '[]' && mounts !== 'null') throw Error('Vinext build container must not use external mounts');
-      }
-      await command('docker', ['cp', `${root}/.`, `${builder}:/work`], root, 120_000);
-      try { await command('docker', ['start', '-a', builder], root, 780_000); }
-      catch (error) {
-        // A build error includes untrusted site output. On the opt-in SSR
-        // profile do not emit its private source or output to public CI logs.
-        if (profile.renderer) throw Error('Isolated locked Vinext build failed');
-        throw error;
-      }
-      const exitCode = (await command('docker', ['inspect', '-f', '{{.State.ExitCode}}', builder], root, 20_000)).trim();
-      if (exitCode !== '0') throw Error(`Isolated site build failed (${exitCode})`);
-      if (profile.renderer) {
-        // Retain the build and its locked dependencies entirely inside the
-        // daemon. No untrusted output tree is copied or extracted on the host.
-        const result = (await command('docker', ['commit', builder], root, 120_000)).trim();
-        if (!/^sha256:[a-f0-9]{64}$/.test(result)) throw Error('Docker commit returned no build snapshot ID');
-        snapshot = result;
-        renderer = containerId(await command('docker', [
-          'create', ...dockerOptions, '--network=none', '--read-only',
-          '--tmpfs', '/tmp:rw,nosuid,nodev,noexec,size=16m', snapshot, ...profile.renderer
-        ], root, 120_000));
-        if (!renderer) throw Error('Docker create returned no render container ID');
-        const confinement = (await command('docker', ['inspect','-f','{{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}}',renderer], root, 20_000)).trim();
-        if (confinement !== 'none true') throw Error('Vinext renderer requires no network and a read-only filesystem');
-        const capture = await runVinextCapture(renderer, root, task.targetUrls.length);
-        verifyVinextCapture(capture, task.targetUrls, task.acceptanceChecks ?? []);
-      } else {
-        await mkdir(dirname(output), { recursive: true });
-        await command('docker', ['cp', `${builder}:/work/${profile.generated}`, output], root, 120_000);
-      }
+      const createOutput = await command('docker', [
+        'create', '--security-opt=no-new-privileges', '--cap-drop=ALL',
+        '--pids-limit=256', '--memory=4g', '--cpus=2',
+        '-w', '/work', 'node:22-bookworm',
+        'sh', '-lc', staticNode ? 'npm run build' : `${installCommand} && npm run build`
+      ], root, 120_000);
+      // docker create may emit image-pull logs before its 64-hex container ID.
+      containerId = createOutput.split(/\r?\n/).map(line => line.trim()).filter(line => /^[a-f0-9]{64}$/.test(line)).pop() ?? '';
+      if (!containerId) throw Error(`Docker create returned no container ID: ${createOutput.slice(-400)}`);
+      // The '/.' copies the contents, not an extra nested source directory.
+      await command('docker', ['cp', `${root}/.`, `${containerId}:/work`], root, 120_000);
+      const buildLog = await command('docker', ['start', '-a', containerId], root, 780_000);
+      const exitCode = (await command('docker', ['inspect', '-f', '{{.State.ExitCode}}', containerId], root, 20_000)).trim();
+      if (exitCode !== '0') throw Error(`Isolated site build failed (${exitCode}): ${buildLog.slice(-3000)}`);
+      await mkdir(dirname(output), { recursive: true });
+      await command('docker', ['cp', `${containerId}:/work/${generated}`, output], root, 120_000);
     } finally {
-      for (const id of [renderer, builder].filter(Boolean)) {
-        try { await command('docker', ['rm', '-f', id], root, 20_000); }
+      if (containerId) {
+        try { await command('docker', ['rm', '-f', containerId], root, 20_000); }
         catch (error) { console.warn(`Docker container cleanup failed: ${String(error)}`); }
       }
-      if (snapshot) {
-        try { await command('docker', ['image', 'rm', snapshot], root, 20_000); }
-        catch (error) { console.warn(`Docker snapshot cleanup failed: ${String(error)}`); }
-      }
     }
-    if (!profile.renderer) {
-      if (!(await exists(output))) throw Error('Build succeeded without the expected generated HTML directory');
-      for (const raw of task.targetUrls) {
-        const url = new URL(raw);
-        if (url.protocol !== 'https:') throw Error('Target URL must use HTTPS');
-        const candidates = htmlPath(output, url.pathname);
-        const file = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
-        if (file < 0) throw Error(`No generated HTML for target ${url.pathname}`);
-        const html = await readFile(candidates[file], 'utf8');
-        // Optional text/link assertions supplement real build, route and canonical checks.
-        verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+    if (!(await exists(output))) throw Error('Build succeeded without the expected generated HTML directory');
+
+    const sitemapPages = new Set<string>();
+    const companions: {raw:string; noindex:boolean}[] = [];
+    let sitemapCount = 0;
+    for (const raw of task.targetUrls) {
+      const url = new URL(raw);
+      if (url.protocol !== 'https:') throw Error('Target URL must use HTTPS');
+      if (isSitemapTarget(raw)) {
+        const pages = await verifySitemapTarget(raw, async child => {
+          const file = join(output, ...sitemapFileSegments(child));
+          if (!resolve(file).startsWith(resolve(output) + '/') || !(await stat(file)).isFile()) {
+            throw Error('Missing generated sitemap XML at ' + child.pathname);
+          }
+          return readFile(file, 'utf8');
+        }, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+        pages.forEach(page => sitemapPages.add(page));
+        sitemapCount++;
+        continue;
       }
+      const candidates = htmlPath(output, url.pathname);
+      const file = (await Promise.all(candidates.map(exists))).findIndex(Boolean);
+      if (file < 0) throw Error(`No generated HTML for target ${url.pathname}`);
+      const html = await readFile(candidates[file], 'utf8');
+      // Optional text/link assertions supplement real build, route and canonical checks.
+      verifyGeneratedPage(html, raw, (task.acceptanceChecks ?? []).filter(check => check.url === raw));
+      companions.push({raw, noindex: robotsNoindex(html)});
     }
-    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${profile.name} build and ${task.targetUrls.length} generated target/canonical checks.`;
+    if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
+    return `Central CI passed at exact ${head}${combineMainSha ? ` combined with disjoint current main ${combineMainSha}` : ''}: approved ${staticNode ? 'static Node' : astro ? 'Astro' : docusaurus ? 'Docusaurus' : 'Next'} build and ${task.targetUrls.length} generated target checks (HTML/canonical and ${sitemapCount} sitemap XML).`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }

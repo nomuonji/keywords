@@ -13,6 +13,8 @@ import { analyzeSerp } from '../packages/research/src/index.js';
 import { marketplaceAdapterCapabilities, marketplaceResearch, supportedMarketplaceAdapters } from '../packages/research/src/marketplace.js';
 import { MARKET_SENSOR_SOURCE_IDS, marketSensorCapabilities, marketSignalScan } from '../packages/research/src/market-sensors.js';
 import { googleAdsDirectConfiguration, googleAdsKeywordHistoricalMetricsDirect, sanitizeGoogleAdsError } from './google-ads-direct.js';
+import { monidConfiguration, MONID_SOCIAL_PROVIDERS } from '../packages/research/src/monid-social.js';
+import { monidSocial } from '../packages/commands/src/monid-social.js';
 import { KEYWORDS_MCP_SERVER_VERSION, KEYWORDS_MCP_TOOL_NAMES } from './mcp-contract.js';
 import { siteStructureSave, siteStructureGet, siteStructureList, siteStructurePatch, siteStructureSaveShape, siteStructureGetShape, siteStructureListShape, siteStructurePatchShape } from '../packages/commands/src/site-structure.js';
 import {
@@ -144,6 +146,7 @@ function runtimeStatus() {
       capabilities: marketplaceAdapterCapabilities()
     },
     marketSensors: marketSensorCapabilities(),
+    monidSocial: monidConfiguration(),
     marketIntelligence: {
       onDemandOnly: true,
       snapshotPersistence: 'explicit_call_only',
@@ -346,6 +349,19 @@ function server() {
     annotations: { readOnlyHint: true, openWorldHint: true }
   }, async input => structured(await marketSignalScan(input)));
 
+  mcp.registerTool('monid_social_catalog', {
+    description: 'Discover or inspect read-only Reddit, TikTok and YouTube endpoint metadata from Monid. Never executes a data endpoint. Use this to find input schemas and explicit zero-dollar pricing before social research. A nonzero or unknown price is not eligible.',
+    inputSchema: { provider: z.enum(MONID_SOCIAL_PROVIDERS), query: z.string().min(1).max(200).optional(), endpoint: z.string().min(1).max(240).optional() },
+    annotations: { readOnlyHint: true, openWorldHint: true }
+  }, async ({ provider, query, endpoint }) => {
+    if (Boolean(query) === Boolean(endpoint)) throw new Error('Supply exactly one of query or endpoint');
+    return structured(endpoint ? await monidSocial.inspect(provider, endpoint) : await monidSocial.discover(provider, query!));
+  });
+  mcp.registerTool('monid_social_research', {
+    description: 'Supplement market_intelligence_research with direct public Reddit/TikTok/YouTube observations. First inspect the exact endpoint with monid_social_catalog and follow its input schema. Executes one explicitly zero-priced read endpoint after a fresh pricing check and shared quota reservation. No paid fallback, no automatic retry or content storage. Do not send private information. A provider error, empty or pending response is not market evidence.',
+    inputSchema: { provider: z.enum(MONID_SOCIAL_PROVIDERS), endpoint: z.string().min(1).max(240), input: z.record(z.string(), z.unknown()) },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+  }, async ({ provider, endpoint, input }) => structured(await monidSocial.run(provider, endpoint, input)));
   mcp.registerTool('market_intelligence_research', {
     description: 'On-demand marketing intelligence research. Without query it starts from generic TikTok/YouTube Shorts purchase, comparison, and tool-discovery searches, extracts repeated market clusters only from observed public posts, then re-roots the strongest observed clusters into explicit query research; under researchGoal=social_affiliate the top observed clusters are automatically validated through the normal SERP, Google Ads demand, indexed social-content, engagement-provenance, intent, and coverage gates. With query it runs hypothesis-led SERP/demand research plus query-relevant indexed TikTok/YouTube Shorts content (and optional Instagram Reels). Social discovery prefers Brave site-restricted search, falls back to the general SERP API, and preserves indexed snippet engagement plus best-effort public-page metrics with provenance. Missing social observations prevent market ranking/recommendation instead of being treated as zero demand. Intent branches remain separated, TikTok Top Ads stays cross-category creative reference only, and App Store evidence stays lexical. Read-only: does not save snapshots, candidates, or ideas.',
     inputSchema: marketIntelligenceResearchShape,

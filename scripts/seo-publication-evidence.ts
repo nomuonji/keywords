@@ -1,5 +1,6 @@
 export type PagesProject = {
   name: string;
+  subdomain?: string;
   domains?: string[];
   source?: { type?: string; config?: { owner?: string; repo_name?: string } };
   production_branch?: string;
@@ -53,6 +54,77 @@ export function exactGitHubPagesProduction(project: PagesProject, expectedSha: s
       || !project.production_branch || trigger.metadata?.branch !== project.production_branch
       || !at || !Number.isFinite(Date.parse(at))) return null;
   return { sha: expectedSha, at };
+}
+
+// A legacy bare Pages domain is admissible only when the live project and
+// the complete listing both identify that exact production project/repository.
+// Preview deployment hosts and unrelated custom domains are never aliases.
+export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesProject, repository: string, productionUrl: string): string | undefined {
+  const production = new URL(productionUrl);
+  const alias = current.subdomain;
+  if (production.protocol !== 'https:' || production.host !== production.hostname
+      || production.username || production.password || !alias
+      || alias !== current.name + '.pages.dev' || alias === production.hostname
+      || !boundGitHubPagesProject([current], repository, production.hostname)
+      || !boundGitHubPagesProject([current], repository, alias)) return undefined;
+  const matching = projects.filter(project => project.domains?.includes(alias));
+  if (matching.length !== 1 || matching[0].name !== current.name
+      || !boundGitHubPagesProject(matching, repository, alias)) return undefined;
+  return 'https://' + alias;
+}
+
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string};
+
+/** Resolve only historical HTML targets with no Manager assertions. Never
+ * rewrite sitemap, query, path, links or stored Task target identity. */
+export function legacyPagesHtmlTarget(raw: string, productionUrl: string, legacyPagesOrigin: string | undefined, hasAssertions: boolean): URL | null {
+  if (!legacyPagesOrigin || hasAssertions) return null;
+  const url = new URL(raw);
+  const production = new URL(productionUrl);
+  if (url.protocol !== 'https:' || url.origin !== legacyPagesOrigin
+      || url.host !== url.hostname || url.username || url.password || /[?#]/.test(raw)
+      || url.pathname.startsWith('//') || /\.xml(?:\.gz)?\/?$/i.test(url.pathname)) return null;
+  const mapped = new URL(production.origin);
+  mapped.pathname = url.pathname;
+  return mapped;
+}
+
+type PublicationAttemptIdentity = {
+  id: string;
+  revision: number;
+  repo: string;
+  siteId: string;
+  status: string;
+  resultCommitSha: string | null;
+  deploymentVerification: { status: string };
+};
+
+/** A probe is evidence for its exact Task snapshot, not a later revision. */
+export function publicationAttemptStillCurrent(initial: PublicationAttemptIdentity, current: PublicationAttemptIdentity): boolean {
+  return initial.status === 'completed'
+    && initial.deploymentVerification.status !== 'verified'
+    && current.status === 'completed'
+    && current.deploymentVerification.status !== 'verified'
+    && current.id === initial.id
+    && current.repo === initial.repo
+    && current.siteId === initial.siteId
+    && current.resultCommitSha === initial.resultCommitSha
+    && current.revision === initial.revision;
+}
+
+/** A paused or rebound site is not an eligible scheduled publication target.
+ * Keep its pending receipt intact; if reactivated it becomes eligible again.
+ * Duplicate registry identity is ambiguous and must not be accepted.
+ */
+export function activePublicationTasks<T extends {siteId:string; repo:string}>(
+  tasks: readonly T[], sites: readonly {id:string; repository:string; status:string}[]
+): T[] {
+  const byId = new Map<string, (typeof sites)[number] | null>();
+  for (const site of sites) byId.set(site.id, byId.has(site.id) ? null : site);
+  return tasks.filter(task => {
+    const site = byId.get(task.siteId);
+    return site?.status === 'active' && site.repository === task.repo;
+  });
 }
 
 // Rotate across the same durable pending/failed queue rather than repeatedly

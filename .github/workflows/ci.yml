@@ -1,7 +1,13 @@
 name: ci
 on:
+  # Feature-branch pushes are checked by the PR workflow, not by a
+  # second competing push run. Keep full CI for main and manual checks
+  # of branches that are not yet attached to a PR.
   push:
+    branches:
+      - main
   pull_request:
+  workflow_dispatch:
 concurrency:
   group: ci-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true

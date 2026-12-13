@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
+import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
+import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -286,7 +288,7 @@ export const optimizationEventUpdateShape = {
   result: optimizationResult.optional(), evaluationMetrics: metrics.optional(), notes: note.optional()
 };
 const optimizationUpdateSchema = z.object(optimizationEventUpdateShape).strict();
-export const optimizationContextShape = { siteId: entityId, articleId: entityId.optional(), metricLimit: z.number().int().min(1).max(100).default(30), eventLimit: z.number().int().min(1).max(100).default(30) };
+export const optimizationContextShape = { siteId: entityId, articleId: entityId.optional(), targetUrl: webUrl.optional(), metricLimit: z.number().int().min(1).max(100).default(30), eventLimit: z.number().int().min(1).max(100).default(30) };
 
 const encodeFields = (data: object) => Object.fromEntries(Object.entries(data).map(([key, item]) => [key, field(item)]));
 const decoded = (doc: any) => ({ id: doc.name.split('/').pop(), ...Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key, item]) => [key, value(item)])) });
@@ -1115,7 +1117,7 @@ export async function seoTaskCreate(input: unknown) {
   // silently route the rejected action back to another scheduled Worker.
   const safetyRefusedDuplicate = existing.find(task =>
     task.dedupeKey === args.dedupeKey &&
-    task.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')
+    hasRecordedSeoTaskRefusal(task)
   );
   if (safetyRefusedDuplicate) {
     throw new Error(`Safety-rejected SEO task ${safetyRefusedDuplicate.id} cannot be recreated under the same dedupeKey; independent review is required`);
@@ -1207,18 +1209,20 @@ export async function seoTaskClaim(input: unknown) {
   if (!previous) throw new Error('SEO task not found');
   const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and retry the claim');
-  if (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')) {
+  if (hasRecordedSeoTaskRefusal(current)) {
     throw new Error('Safety-rejected SEO task cannot be reclaimed or continued by a scheduled Worker');
   }
   if (!['ready', 'issued', 'in_progress'].includes(current.status)) {
     throw new Error('SEO task is not claimable in its current status');
   }
-  // Prepared commits belong to central delivery regardless of Worker runtime.
+  // Central delivery owns reconciled branches and open PRs, not Worker leases.
   // A runId/actor is not an authorization to reclaim a pending prepared ref.
-  // Ordinary direct-push Groq checkpoints remain reclaimable under lease rules.
-  if (current.status === 'in_progress'
-      && current.deliveryHandoff.state === 'push_pending'
-      && current.deliveryHandoff.validationSummary?.startsWith('Action-Ref-Handoff: v1\n')) {
+  // Preserve the existing legacy push_pending recovery contract.
+  if (current.status === 'in_progress' && (
+      ['branch_ready', 'pr_open'].includes(current.deliveryHandoff.state)
+      || (current.deliveryHandoff.state === 'push_pending'
+          && current.deliveryHandoff.validationSummary?.startsWith('Action-Ref-Handoff: v1\n'))
+  )) {
     throw new Error('Pending centralized Actions handoff cannot be reclaimed by any Worker lane');
   }
 
@@ -1235,7 +1239,17 @@ export async function seoTaskClaim(input: unknown) {
 
   const sameRun = current.executionClaim?.runId === requestedRunId;
   const reclaimed = current.status === 'in_progress' && !sameRun;
-  const recoveryRequired = reclaimed && ['started', 'handoff_intent', 'refused', 'review_required'].includes(current.gitOperationCheckpoint?.phase ?? '');
+  const checkpoint = current.gitOperationCheckpoint;
+  const unresolved = ['started', 'handoff_intent', 'refused', 'review_required'].includes(checkpoint?.phase ?? '');
+  // Reusing an expired original run ID is not proof that its interrupted
+  // operation is safe to replay. Require a distinct read-only recovery run.
+  if (unresolved && checkpoint?.runId === requestedRunId && (!sameRun || !active)) {
+    throw new Error('Unresolved Git checkpoint: use a fresh read-only recovery run; do not reuse the interrupted run ID');
+  }
+  // A recovery run stays read-only on a subsequent same-run claim refresh.
+  // Never clear the signal just because its diagnostic lease already exists.
+  const recoveryRequired = unresolved && (reclaimed || checkpoint?.runId !== requestedRunId
+    || ['refused', 'review_required'].includes(checkpoint?.phase ?? ''));
   const claimedAt = sameRun ? current.executionClaim!.claimedAt : t;
   const claim = executionClaim(requestedRunId, args.actor, claimedAt, t, args.leaseMinutes);
   const history = [...(current.history ?? []), {
@@ -1268,6 +1282,11 @@ export async function seoTaskHeartbeat(input: unknown) {
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task before heartbeat');
   if (current.status !== 'in_progress' || !current.executionClaim) throw new Error('SEO task has no active execution claim to heartbeat');
   if (current.executionClaim.runId !== args.runId) throw new Error('Execution claim belongs to a different run');
+  if (!claimIsActive(current.executionClaim)
+      && current.gitOperationCheckpoint?.runId === args.runId
+      && ['started', 'handoff_intent', 'refused', 'review_required'].includes(current.gitOperationCheckpoint.phase)) {
+    throw new Error('Unresolved Git checkpoint: expired interrupted run cannot be renewed by heartbeat');
+  }
 
   const t = now();
   const claim = executionClaim(args.runId, current.executionClaim.actor, current.executionClaim.claimedAt, t, args.leaseMinutes);
@@ -1316,7 +1335,7 @@ export async function seoTaskUpdate(input: unknown) {
     allocationPolicyRevision = macroPolicy.revision;
   }
   const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, ...patch } = args;
-  if (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled') &&
+  if (hasRecordedSeoTaskRefusal(current) &&
       patch.status && !['cancelled', 'superseded'].includes(patch.status)) {
     throw new Error('Safety-rejected SEO task cannot be restarted by changing its status; independent review is required');
   }
@@ -1330,6 +1349,17 @@ export async function seoTaskUpdate(input: unknown) {
   // Intent is saved BEFORE touching Git. A denied metadata update cannot erase
   // that intent, so a later Worker may reclaim only for read-only recovery.
   const previousCheckpoint = current.gitOperationCheckpoint;
+  // Ordinary updates renew leases too. An expired interrupted run must not
+  // use a metadata-only update (or late handoff) to restore write authority.
+  // Independent retirement without rewriting the Git receipt remains valid.
+  if (current.status === 'in_progress' && current.executionClaim
+      && !claimIsActive(current.executionClaim)
+      && claimRunId === current.executionClaim.runId
+      && previousCheckpoint?.runId === claimRunId
+      && ['started', 'handoff_intent', 'refused', 'review_required'].includes(previousCheckpoint.phase)
+      && !((patch.status === 'cancelled' || patch.status === 'superseded') && !checkpointPatch && !deliveryPatch)) {
+    throw new Error('Unresolved Git checkpoint: expired interrupted run cannot be renewed by update');
+  }
   const directMarker = 'Direct-Repo-Batch: v1\n';
   const directIntent = previousCheckpoint?.detail.startsWith(directMarker) === true;
   // Direct release is preselected before a Git write. Completion is an
@@ -1348,6 +1378,7 @@ export async function seoTaskUpdate(input: unknown) {
     && deliveryPatch.validationSummary.startsWith(directMarker)
     && appendHistory?.event === 'direct_repository_batch_merged'
     && current.repo !== 'nomuonji/moteru-lab'
+    && !hasRecordedSeoTaskRefusal(current)
     && !current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event));
   if (directIntent && (patch.status === 'completed' || deliveryPatch) && !directMerged) {
     throw new Error('Direct repository batch requires matching same-run merged receipt; no central dispatch or bare completion');
@@ -1363,6 +1394,8 @@ export async function seoTaskUpdate(input: unknown) {
     if (checkpointPatch.branch !== `seo/${current.id}`) {
       throw new Error('Git checkpoint requires the exact task-bound branch');
     }
+    const admissionError = centralCheckpointAdmissionError(checkpointPatch, current.executionClaim.actor);
+    if (admissionError) throw new Error(admissionError);
     const sameIdentity = previousCheckpoint
       && previousCheckpoint.transport === checkpointPatch.transport
       && previousCheckpoint.branch === checkpointPatch.branch
@@ -1371,6 +1404,7 @@ export async function seoTaskUpdate(input: unknown) {
     if (checkpointPatch.phase === 'started') {
       if (checkpointPatch.detail.startsWith(directMarker) &&
           (current.deliveryHandoff.state !== 'none' || previousCheckpoint || current.repo === 'nomuonji/moteru-lab' ||
+          hasRecordedSeoTaskRefusal(current) ||
           current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event)))) {
         throw new Error('Direct repository batch requires fresh unrefused unowned scope');
       }
@@ -1413,9 +1447,16 @@ export async function seoTaskUpdate(input: unknown) {
     throw new Error('New claims require durable started, handoff_intent and handed_off receipts');
   }
   if (deliveryPatch?.state === 'push_pending'
-      && (current.history?.some(event => event.event === 'safety_write_rejected_task_cancelled')
+      && (hasRecordedSeoTaskRefusal(current)
           || previousCheckpoint?.phase === 'refused' || previousCheckpoint?.phase === 'review_required')) {
     throw new Error('Unresolved safety or authorization review prohibits handoff');
+  }
+
+  // Reject deterministic malformed fallback handoffs before persisting a dispatchable queue record.
+  // Historical error amendments preserve immutable receipts; direct merges and old checkpoint-less deliveries retain their existing contract.
+  if (deliveryPatch?.state === 'push_pending' && checkpointPatch?.phase === 'handed_off' && !errorAmendment) {
+    const admissionError = centralHandoffAdmissionError(checkpointPatch, deliveryPatch, current.executionClaim?.actor, appendHistory);
+    if (admissionError) throw new Error(admissionError);
   }
 
   const terminalTransition = Boolean(patch.status && ['completed', 'cancelled', 'superseded'].includes(patch.status));
@@ -1568,11 +1609,44 @@ export async function optimizationEventUpdate(input: unknown) {
 
 export async function optimizationContext(input: unknown) {
   const args = z.object(optimizationContextShape).strict().parse(input); const site = await ensureSite(args.siteId);
-  if (args.articleId) await ensureArticle(args.articleId, args.siteId);
+  if (args.articleId && args.targetUrl) throw new Error('Specify articleId or targetUrl, not both');
+  let articleId = args.articleId;
+  // A site summary is not a cooldown decision for an unrelated URL. Resolve
+  // existing registry identity without creating metadata or inventing events.
+  // Bounded lookups fail closed on ambiguity, incomplete coverage or orphaned
+  // pending experiments whose target cannot be ruled out.
+  if (args.targetUrl) {
+    const targetUrl = normalizeWebIdentity(args.targetUrl);
+    if (new URL(targetUrl).origin !== new URL(site.productionUrl).origin) throw new Error('Target URL must match the registered site origin');
+    const articles = (await queryBySite('articles', args.siteId, 500)) as SiteArticleRecord[];
+    if (articles.length >= 500) throw new Error('Article registry coverage incomplete; use exact articleId');
+    const matching = articles.filter(a => a.canonicalUrl && normalizeWebIdentity(a.canonicalUrl) === targetUrl);
+    if (matching.length > 1 || matching.some(a => a.repo !== site.repository)) throw new Error('Target URL article identity ambiguous or repository mismatch');
+    if (matching.length === 1) articleId = matching[0].id;
+    else {
+      const pending = (await queryByEqualities('optimizationEvents', [['siteId', args.siteId], ['phase', 'implemented'], ['result', 'pending']], 500)).map(decoded) as OptimizationEvent[];
+      if (pending.length >= 500) throw new Error('Pending optimization coverage incomplete; resolve article identity');
+      const byId = new Map(articles.map(a => [a.id, a]));
+      const unresolved = pending.filter(event => {
+        const a = byId.get(event.articleId);
+        return !a?.canonicalUrl || a.repo !== site.repository || new URL(a.canonicalUrl).origin !== new URL(site.productionUrl).origin;
+      });
+      const active = unresolved[0];
+      return {
+        site, articleId: null, scope: 'unregistered_url' as const, targetUrl, articleTrackingAvailable: false,
+        changeAllowed: !active, activeOptimization: active ?? null, cooldownUntil: active?.evaluateAfter ?? null,
+        latestMetrics: { gsc: null, ga4: null }, metricSnapshots: [], optimizationEvents: unresolved.slice(0, args.eventLimit),
+        servedFrom: 'exact_url_registry_check' as const,
+        policy: { oneImplementedChangePerArticle: true, defaultEvaluationWaitDays: 14,
+          note: 'No registered article identity. Only independently evidenced factual/technical repair may proceed when changeAllowed=true, subject to all other task, scope and quality gates. Not an analytics experiment or permission to register metadata. Unknown/orphan pending targets block this decision.' }
+      };
+    }
+  }
+  if (articleId) await ensureArticle(articleId, args.siteId);
 
   // Site-level analytics are served from the canonical overwrite-only planning
   // digest. The old siteDigests cache is intentionally no longer read.
-  if (!args.articleId) {
+  if (!articleId) {
     try {
       const digest: any = await seoPlanningDigestGet({ siteId: args.siteId });
       if (digest?.generatedAt && digest.siteMetrics?.current7) {
@@ -1603,7 +1677,7 @@ export async function optimizationContext(input: unknown) {
         const latestGa4 = snapshotFromDigest('ga4', digest.siteMetrics?.current7?.ga4);
         const snapshots = [latestGsc, latestGa4].filter((item): item is MetricSnapshot => Boolean(item));
         return {
-          site, articleId: null, changeAllowed: !active, activeOptimization: active ?? null,
+          site, articleId: null, scope: 'site_summary' as const, changeAllowed: !active, activeOptimization: active ?? null,
           cooldownUntil: active?.evaluateAfter ?? null,
           latestMetrics: { gsc: latestGsc, ga4: latestGa4 },
           metricSnapshots: snapshots.slice(0, args.metricLimit),
@@ -1616,7 +1690,7 @@ export async function optimizationContext(input: unknown) {
             oneImplementedChangePerArticle: true,
             defaultEvaluationWaitDays: 14,
             analyticsStorage: 'seoPlanningDigests_latest_only',
-            note: 'URL-level access analytics remain ephemeral SQLite evidence. Historical metricSnapshots are legacy read-only compatibility evidence only.'
+            note: 'Site aggregate changeAllowed is not an individual URL gate; use articleId or targetUrl. URL-level access analytics remain ephemeral SQLite evidence. Historical metricSnapshots are legacy read-only compatibility evidence only.'
           }
         };
       }
@@ -1626,24 +1700,36 @@ export async function optimizationContext(input: unknown) {
     }
   }
 
-  const [metricRows, eventRows] = await Promise.all([queryBySite('metricSnapshots', args.siteId, 1000), queryBySite('optimizationEvents', args.siteId, 1000)]);
-  const metricsForTarget = metricRows.filter((item: any) => !args.articleId || item.articleId === args.articleId).sort((a: any, b: any) => String(b.capturedAt).localeCompare(String(a.capturedAt))).slice(0, args.metricLimit);
-  const eventsForTarget = eventRows.filter((item: any) => !args.articleId || item.articleId === args.articleId).sort((a: any, b: any) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, args.eventLimit);
-  const active = eventsForTarget.find((event: any) => event.phase === 'implemented' && event.result === 'pending') as OptimizationEvent | undefined;
+  const scopedRows = async (collection: string) => articleId
+    ? (await queryByEqualities(collection, [['siteId', args.siteId], ['articleId', articleId]], 1000)).map(decoded)
+    : queryBySite(collection, args.siteId, 1000);
+  const [metricRows, eventRows] = await Promise.all([scopedRows('metricSnapshots'), scopedRows('optimizationEvents')]);
+  const metricsForTarget = metricRows.sort((a: any, b: any) => String(b.capturedAt).localeCompare(String(a.capturedAt))).slice(0, args.metricLimit);
+  const eventsForTarget = eventRows.sort((a: any, b: any) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  // A presentation limit must never hide an older active experiment.
+  // At the query cap, separately check active state instead of claiming no cooldown.
+  let active = eventsForTarget.find((event: any) => event.phase === 'implemented' && event.result === 'pending') as OptimizationEvent | undefined;
+  if (!active && eventRows.length >= 1000) {
+    const filters: Array<[string, unknown]> = [['siteId', args.siteId], ['phase','implemented'], ['result','pending']];
+    if (articleId) filters.push(['articleId', articleId]);
+    active = (await queryByEqualities('optimizationEvents', filters, 1)).map(decoded)[0] as OptimizationEvent | undefined;
+  }
   return {
-    site, articleId: args.articleId ?? null, changeAllowed: !active, activeOptimization: active ?? null,
+    site, articleId: articleId ?? null, scope: articleId ? 'article' as const : 'site_summary' as const,
+    ...(args.targetUrl ? { targetUrl: normalizeWebIdentity(args.targetUrl), articleTrackingAvailable: true } : {}),
+    changeAllowed: !active, activeOptimization: active ?? null,
     cooldownUntil: active?.evaluateAfter ?? null,
     latestMetrics: {
       gsc: metricsForTarget.find((snapshot: any) => snapshot.provider === 'gsc') ?? null,
       ga4: metricsForTarget.find((snapshot: any) => snapshot.provider === 'ga4') ?? null
     },
-    metricSnapshots: metricsForTarget, optimizationEvents: eventsForTarget,
+    metricSnapshots: metricsForTarget, optimizationEvents: eventsForTarget.slice(0, args.eventLimit),
     servedFrom: 'legacy_metric_snapshot_fallback' as const,
     policy: {
       oneImplementedChangePerArticle: true,
       defaultEvaluationWaitDays: 14,
       analyticsStorage: 'legacy_read_only_fallback',
-      note: 'This fallback exists only for historical optimization evidence and is not a current analytics write path.'
+      note: 'Site aggregate changeAllowed is not an individual URL gate; use articleId or targetUrl. This fallback exists only for historical optimization evidence and is not a current analytics write path.'
     }
   };
 }

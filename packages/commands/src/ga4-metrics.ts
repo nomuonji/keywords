@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDatabase, schema } from '@keywords/db';
 import type { CommandContext } from '@keywords/domain';
-import { ga4Configured, ga4RunAffiliateClickReport, ga4RunLandingPageReport, ga4RunReport, normalizeGa4PropertyId } from '@keywords/research/ga4';
+import { ga4Configured, ga4RunAffiliateClickReport, ga4RunBloomOwnedCampaignReport, ga4RunLandingPageReport, ga4RunReport, normalizeGa4PropertyId } from '@keywords/research/ga4';
 import { assertOperationAllowed, fingerprint, reserveOperationBudget, settleOperationBudget } from './guard.js';
 import { recordMeasurementImport } from './measurement.js';
 import { remoteSitesStatus, siteRegistryResolve } from './remote-site-operations.js';
@@ -30,7 +30,7 @@ export function normalizeGa4Metrics(input: Awaited<ReturnType<typeof ga4RunRepor
 }
 
 /** Capture one explicit GA4 property/period into the shared measurement-import contract. */
-export async function captureGa4Period(ctx: CommandContext, input: { projectId: string; propertyId: string; targetOrigin?: string | null; startDate: string; endDate: string; captureAffiliateClicks?: boolean }) {
+export async function captureGa4Period(ctx: CommandContext, input: { projectId: string; propertyId: string; targetOrigin?: string | null; startDate: string; endDate: string; captureAffiliateClicks?: boolean; captureBloomCampaign?: boolean }) {
   assertOperationAllowed(ctx, { projectId: input.projectId, command: 'metrics.capture_ga4', capability: 'measurement.capture' });
   const propertyId = normalizeGa4PropertyId(input.propertyId);
   const property = `properties/${propertyId}`;
@@ -98,9 +98,22 @@ export async function captureGa4Period(ctx: CommandContext, input: { projectId: 
         affiliateClicks = {status:'failed',eventCount:null,reason:'ga4_affiliate_click_collection_failed'};
       }
     }
+    // Existing daily batch, one extra bounded request for Bloom current28 only.
+    let bloomOwnedCampaign: Awaited<ReturnType<typeof ga4RunBloomOwnedCampaignReport>> | {status:'failed';reason:string;startDate:string;endDate:string;tokens:[]} | null = null;
+    if (input.captureBloomCampaign && input.targetOrigin === 'https://bloom.antonbase.com') {
+      let reservation: ReturnType<typeof reserveOperationBudget> | null = null;
+      try {
+        reservation = reserveOperationBudget(ctx,input.projectId,'external_request',`ga4:bloom_owned_campaign:${property}:${input.startDate}:${input.endDate}`);
+        bloomOwnedCampaign = await ga4RunBloomOwnedCampaignReport({propertyId,startDate:input.startDate,endDate:input.endDate});
+        settleOperationBudget(reservation?.id,'succeeded');
+      } catch (error) {
+        settleOperationBudget(reservation?.id,'failed',error);
+        bloomOwnedCampaign = {status:'failed',reason:'ga4_bloom_campaign_collection_failed',startDate:input.startDate,endDate:input.endDate,tokens:[]};
+      }
+    }
     const metricScopes = { sessions: 'all channels', organicMetrics: 'Organic Search', landingPages: 'all channels', organicLandingPages: 'Organic Search' };
     const filters = [{ groupType: 'and', filters: [{ dimension: 'sessionDefaultChannelGroup', operator: 'equals', expression: 'Organic Search' }] }];
-    const sourceVersion = fingerprint({ provider: 'ga4', property, startDate: input.startDate, endDate: input.endDate, metrics, organicMetrics, organicStatus, organicError, metricScopes, landingPages, organicLandingPages, affiliateClicks });
+    const sourceVersion = fingerprint({ provider: 'ga4', property, startDate: input.startDate, endDate: input.endDate, metrics, organicMetrics, organicStatus, organicError, metricScopes, landingPages, organicLandingPages, affiliateClicks, bloomOwnedCampaign });
     const observation = recordMeasurementImport({
       projectId: input.projectId,
       provider: 'ga4',
@@ -117,7 +130,7 @@ export async function captureGa4Period(ctx: CommandContext, input: { projectId: 
       sourceLabel: `GA4 all-channel + Organic Search snapshot: ${input.startDate} → ${input.endDate}`,
       sourceVersion,
       capturedAt,
-      payload: { metrics, organicMetrics, organicStatus, organicError, metricScopes, landingPages, organicLandingPages, affiliateClicks, api: 'analyticsdata.googleapis.com/v1beta', rowCount: report.rowCount }
+      payload: { metrics, organicMetrics, organicStatus, organicError, metricScopes, landingPages, organicLandingPages, affiliateClicks, bloomOwnedCampaign, api: 'analyticsdata.googleapis.com/v1beta', rowCount: report.rowCount }
     });
     const source = {
       id: randomUUID(), projectId: input.projectId, type: 'ga4_snapshot',
@@ -178,7 +191,7 @@ export async function captureProjectGa4Metrics(ctx: CommandContext, input: { pro
   const captures: Array<Record<string, unknown>> = [];
   for (const period of input.periods.slice(0, 6)) {
     try {
-      captures.push({ key: period.key, ...(await captureGa4Period(ctx, { projectId: input.projectId, propertyId: site.ga4PropertyId, targetOrigin, startDate: period.startDate, endDate: period.endDate, captureAffiliateClicks: site.id === 'free-consult' && period.key === 'current28' })) });
+      captures.push({ key: period.key, ...(await captureGa4Period(ctx, { projectId: input.projectId, propertyId: site.ga4PropertyId, targetOrigin, startDate: period.startDate, endDate: period.endDate, captureAffiliateClicks: site.id === 'free-consult' && period.key === 'current28', captureBloomCampaign: site.id === 'bloom-life' && period.key === 'current28' })) });
     } catch (error) {
       captures.push({ key: period.key, status: 'failed', error: error instanceof Error ? error.message : String(error), period: { startDate: period.startDate, endDate: period.endDate } });
     }

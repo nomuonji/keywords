@@ -7,11 +7,11 @@ Owner 2026-12-10: central delivery is a fallback, not a mandatory path for a cap
 
 ## Ownership
 
-For new Tasks (created on or after 2026-10-13T05:50:00Z), **both ChatGPT and Groq Workers** stop after:
+For new Tasks using the **central fallback** (not a directly validated repository batch), both supported Worker runtimes stop after:
 
 `implementation -> validation -> unreferenced Git commit object -> deliveryHandoff.state=push_pending`
 
-They must not create/update refs. Central Actions independently validates the checkpoint and Git object and owns:
+Prepared-commit fallback Workers must not create/update refs. New central checkpoint admission shares the controller's allowed-path contract and rejects noncanonical claims, invalid full SHAs and malformed transport receipts before queueing. This is an early failure, not authorization to bypass the central checks or replay old work. Direct release retains its separate same-run receipt. Central Actions independently validates the checkpoint and Git object and owns:
 
 `push_pending -> non-force seo/* ref update + SHA readback -> branch_ready -> PR -> CI -> merge -> completed`
 
@@ -76,3 +76,8 @@ The Worker deliberately writes `[CF-Pages-Skip]` into its `seo/*` source commit 
 Regression: `npm run test:seo-delivery-controller` includes `scripts/seo-delivery-merge-smoke.ts`, which asserts skip-free main payload, task provenance and rebase rejection.
 
 This is a **forward fix**. Already merged/previously skipped deployments must be rechecked and redeployed under normal provider operations; a merged task is not evidence of a live asset. The original `seoTasks.status=completed` remains a GitHub delivery fact; `deploymentVerification` and optimization-event publication time remain separate. Do not start Search uplift evaluation from a skipped production deployment.
+
+
+### Fixed dependency-free site profiles
+
+The isolated central build accepts only the exact repository, active registry identity, package name, literal reviewed build script and same-origin canonical target for each static Node profile (Yohaku and Kaerimichi). No dependencies/workspaces or prebuild/postbuild hooks are admitted. Kaerimichi's full existing build includes content/situation/guide checks, its existing licensed photo preparation, static build and affiliate landing checks, with no controller credentials in Docker. An exact once-only central retry is scoped to Kaerimichi PR #15's saved Task/head and missing-profile error; the existing active-site, ref/PR, refusal, editorial, build and publication gates still apply. Do not modify the Worker source merely to retry this controller defect.

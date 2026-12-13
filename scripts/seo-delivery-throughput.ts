@@ -75,3 +75,29 @@ export function recoveryAttemptBudget(maxAttempts:number, startedMs:number) {
     used:()=>used
   };
 }
+
+
+// These exact failures were recorded before controller-side validator/profile fixes.
+// Retry the same existing PR once, not a Worker mutation or a bypass. The
+// caller still verifies active site, exact head, ref, PR and refusal history.
+export function centralTargetVerifierRetry(task: {
+  id: string; repo: string; targetUrls: readonly string[];
+  deliveryHandoff?: { lastError?: string; headSha?: string | null };
+  history?: readonly { event: string; detail: string }[];
+}): boolean {
+  const affected = [
+    ['a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a','nomuonji/job-world','Central site CI: chmod failed (1): chmod: No such file or directory\n','https://job.antonbase.com/jobs/museum-curator','7dc7c22ec2a1fb35a9faa320b1d6d813c1c7c628'],
+    ['seo-books-sf-first-book-current-master-20261214','nomuonji/book-discovery','Central site CI: Missing generated sitemap XML at /sitemap.xml','https://books.antonbase.com/sitemap.xml','a6be4c6781f7147bb741178d55bbc5f16868ae45'],
+    ['d0355492-ba55-4d8f-8773-b7d75cc08977','nomuonji/kampo-wiki','Central site CI: Required internal link missing at /kampo-basics/what-is-kampo/','https://kampo.antonbase.com/kampo-basics/what-is-kampo/','4bec383e304de3023d34dcb3b11ae6a1c7ce1192'],
+    ['72fb7b13-26a8-4f07-901e-eea740ae2004','nomuonji/bloom-life','Central site CI: No generated HTML for target /sitemap-index.xml','https://bloom.antonbase.com/sitemap-index.xml','e9b7a04833b03e399b2653e00678a9797f8ad8c6'],
+    ['011bea99-1feb-45b1-ba25-08a3ff34acc2','nomuonji/kaisha-compass','Central site CI: No generated HTML for target /sitemap.xml','https://kaisha-compass.antonbase.com/sitemap.xml','7dc86df79518c9d75994f38dad578138c764da2a'],
+    ['seo-kaerimichi-share-search-20261212','nomuonji/kaerimichi-blog','Central site CI: No approved site build profile for this repository','https://kaerimichi.antonbase.com/situations/','123599fbd057d0e5064f136de4a7ca554d26aeb4']
+  ];
+  return affected.some(([id,repo,error,target,head]) => task.id===id && task.repo===repo
+    && (task.deliveryHandoff?.lastError===error
+      // The API trims appendHistory.detail, but not deliveryHandoff.lastError.
+      // Only the exact observed chmod error may have this one trailing LF.
+      || (id==='a2a889c8-fbad-4f3c-8d10-fda6bdb5da2a' && task.deliveryHandoff?.lastError===error.slice(0,-1)))
+    && task.deliveryHandoff?.headSha===head && task.targetUrls.includes(target))
+    && !task.history?.some(e => e.event === 'central_ci_target_verifier_retry');
+}
