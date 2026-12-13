@@ -604,3 +604,6 @@ for(const directRecovery of [p1.next.directRecovery,p3.next.directRecovery,unkno
  assert.throws(()=>assertNoOrdinaryRecoveryMutation({directRecovery}),/ordinary mutation is blocked/);
 }
 console.log('Ordinary recovery guard rejects reserved, consumed, uncertain and malformed records.');
+
+for(const invalid of [null,undefined,42,'bad',[]])assert.throws(()=>assertNoOrdinaryRecoveryMutation(invalid),/ordinary mutation is blocked/);
+assert.doesNotThrow(()=>assertNoOrdinaryRecoveryMutation({id:'ordinary-task'}));
