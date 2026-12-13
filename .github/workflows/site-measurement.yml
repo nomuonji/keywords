@@ -85,6 +85,9 @@ jobs:
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/google-sa.json" >> "$GITHUB_ENV"
 
       - name: Prepare public editorial review queue across active sites
+        # A code push/dispatch refreshes measurements, not shared AI consumption.
+        # Re-runs of the scheduled job also require the durable daily admission.
+        if: github.event_name == 'schedule'
         env:
           # Reuse My Portal's owner-confirmed free AI configuration via scoped OIDC.
           EDITORIAL_CF_FREE_ONLY: 'confirmed-free'

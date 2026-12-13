@@ -13,7 +13,21 @@ const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
 const MAX_REQUESTS=64, MAX_INPUT_BYTES=500_000;
-type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>};
+// Clef Flash has a 24k input context; at 3455 neurons/M tokens its
+// maximum successful request costs <83 neurons. Reserve 100 before each call,
+// release only on a valid metered reply; uncertainty/failure keeps the reserve.
+export const EDITORIAL_DAILY_NEURONS=1000;
+const EDITORIAL_REQUEST_RESERVE=100;
+type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>;budgetDay?:string};
+export function editorialBudgetDay(now:Date){return now.toISOString().slice(0,10);}
+export function canSpendEditorialBudget(spent:number,day:string,now:Date){
+  return Number.isFinite(spent)&&spent>=0&&spent+EDITORIAL_REQUEST_RESERVE<=EDITORIAL_DAILY_NEURONS&&day===editorialBudgetDay(now)&&now.getUTCHours()*60+now.getUTCMinutes()<1439;
+}
+// A single CAS-protected mutable record in the existing Sites project, shared
+// across workflow retries/dispatches. A denied or ambiguous write spends zero AI.
+export async function claimEditorialBudgetDay(day:string,read:()=>Promise<{day?:string;version?:string}|null>,write:(day:string,version?:string)=>Promise<void>){
+  try{const old=await read();if(old?.day&&old.day>=day)return false;await write(day,old?.version);return true;}catch{return false;}
+}
 export function createWorkflowTokenProvider(fetcher:typeof fetch=fetch,env=process.env,clock=()=>Date.now()) {
   let cached='',until=0;
   return async()=>{
@@ -130,7 +144,7 @@ async function readBounded(res:Response) {
   return Buffer.concat(chunks).toString('utf8');
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
-  let requests=0,bytes=0,halted=false,transientFailures=0;
+  let requests=0,bytes=0,halted=false,transientFailures=0,spentNeurons=0;
   return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
@@ -190,7 +204,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       if(samples.length){
         const body=JSON.stringify({nonSensitive:true,excerpts:samples.map(s=>s.excerpt)}),size=Buffer.byteLength(body);
         if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';break;}
-        requests++;bytes+=size;
+        if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){halted=true;reason='editorial_daily_budget';break;}
+        requests++;bytes+=size;spentNeurons+=EDITORIAL_REQUEST_RESERVE;
         try{
           const token=await config.tokenProvider();
           const res=await fetcher(PORTAL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body});
@@ -214,7 +229,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           transientFailures=0;
           base.scored+=samples.length;
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
-          if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0)base.estimatedNeurons!+=json.estimatedNeurons;
+          if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0){
+            base.estimatedNeurons!+=json.estimatedNeurons;
+            // Use the larger of reported neurons and the token-price conversion;
+            // missing metering never refunds the reservation.
+            if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)spentNeurons+=Math.max(json.estimatedNeurons,json.inputTokens*3455/1_000_000)-EDITORIAL_REQUEST_RESERVE;
+          }
         }catch{halted=true;reason='portal_or_oidc_unavailable';break;}
       }
       // Priority revisits must not jump the ordinary rotation cursor.

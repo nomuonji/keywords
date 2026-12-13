@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -146,3 +146,28 @@ const deniedScan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',fr
 assert.equal((await deniedScan(origin,urls,undefined,{limit:4})).reason,'portal_http_503_FREE_CONFIGURATION_REQUIRED');
 assert.equal((await deniedScan(origin,urls,undefined,{limit:4})).reason,'run_budget_or_provider_stop');
 console.log('Explicit transient circuit and fail-closed configuration denial tested');
+
+// Daily allocation is shared across sites and cannot be renewed by retries.
+const capDay='2026-12-14',capNow=new Date(capDay+'T12:00:00Z');
+assert.equal(editorialBudgetDay(capNow),capDay);
+assert.ok(canSpendEditorialBudget(900,capDay,capNow));
+assert.ok(!canSpendEditorialBudget(901,capDay,capNow));
+assert.ok(!canSpendEditorialBudget(0,capDay,new Date('2026-12-15T00:00:00Z')));
+assert.ok(!canSpendEditorialBudget(0,capDay,new Date(capDay+'T23:59:00Z')));
+let slot:{day:string;version:string}|null=null,slotWrites=0;
+const readSlot=async()=>slot;
+const writeSlot=async(day:string,version?:string)=>{if(slot?.version!==version)throw Error('CAS conflict');slot={day,version:String(++slotWrites)};};
+assert.equal(await claimEditorialBudgetDay(capDay,readSlot,writeSlot),true);
+assert.equal(await claimEditorialBudgetDay(capDay,readSlot,writeSlot),false);
+assert.equal(await claimEditorialBudgetDay('2026-12-15',readSlot,writeSlot),true);
+assert.equal(await claimEditorialBudgetDay('2026-12-15',async()=>null,async()=>{throw Error('ambiguous');}),false);
+let budgetCalls=0;
+const capped=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free',budgetDay:capDay},async(input,init)=>{
+ if(String(input).startsWith(origin))return new Response('<article>'+sample+'</article>',{headers:{'content-type':'text/html'}});
+ budgetCalls++;return Response.json({mode:'advisory',advisoryOnly:true,results:JSON.parse(String(init?.body)).excerpts.map(()=>({valueRisk:.3,claimRisk:.1}))});
+},()=>capNow);
+const budgetUrls=Array.from({length:64},(_,i)=>origin+'/blog/budget-'+i);
+const cappedResult=await capped(origin,budgetUrls,undefined,{limit:64});
+assert.equal(budgetCalls,10);assert.equal(cappedResult.scored,40);assert.equal(cappedResult.reason,'editorial_daily_budget');
+assert.equal((await capped(origin,urls)).reason,'run_budget_or_provider_stop');assert.equal(budgetCalls,10);
+console.log('Daily CAS admission, UTC boundary, shared reservation and missing-metering cap tested');
