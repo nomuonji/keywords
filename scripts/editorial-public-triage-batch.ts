@@ -2,10 +2,22 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
-const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY});
+// One automated audit allocation per UTC day, including retries. This nested
+// state document is not a planning digest and is not included in digest lists.
+const budgetDay=editorialBudgetDay(new Date());
+const budgetPath='/seoPlanningDigests/_editorialBudget/state/current';
+const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
+  try{const doc=await firestore(budgetPath);if(!doc.updateTime)throw Error('missing_budget_version');return {day:doc.fields?.day?String(value(doc.fields.day)):undefined,version:doc.updateTime};}
+  catch(e:any){if(Number(e?.status)===404)return null;throw e;}
+},async(day,version)=>{
+  const precondition=version?'currentDocument.updateTime='+encodeURIComponent(version):'currentDocument.exists=false';
+  await firestore(budgetPath+'?'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
+});
+if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
+const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
 const sites:SiteRecord[]=[];
