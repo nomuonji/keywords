@@ -41,14 +41,14 @@ assert.equal(first.scored,4);assert.equal(first.queue.length,4);assert.equal(fir
 assert.doesNotMatch(JSON.stringify(first),/Public reader guidance|fixture-jwt/);
 const second=await scan(origin,urls,first,{limit:4});assert.equal(second.queue.length,6);assert.equal(second.scored,2);assert.equal(second.deferred,4);
 const countFresh=provider;const fresh=await scan(origin,urls,second,{limit:4});assert.equal(fresh.reason,'recently_checked_or_deferred');assert.equal(provider,countFresh);
-time+=8*86400000;
+time+=31*86400000;
 const unchanged=await scan(origin,urls,second,{limit:4});
 assert.equal(unchanged.reused,4);assert.equal(unchanged.scored,0);assert.equal(provider,countFresh);
-changed=true;time+=8*86400000;
+changed=true;time+=31*86400000;
 const changedResult=await scan(origin,urls,unchanged,{limit:4});assert.ok(changedResult.scored>0);assert.equal(changedResult.reused,0);
-mode='fetch-fail';time+=8*86400000;
+mode='fetch-fail';time+=31*86400000;
 const unavailable=await scan(origin,urls,changedResult,{limit:4});assert.equal(unavailable.scored,0);assert.ok(unavailable.queue.length>0);
-mode='ok';changed=false;time-=16*86400000;
+mode='ok';changed=false;time-=62*86400000;
 const blocked=new Set([canonicalKey(urls[0])]);
 const suppressed=await scan(origin,urls,unchanged,{blockedKeys:blocked,limit:4});assert.equal(suppressed.taskSuppressed,1);assert.ok(!suppressed.queue.some(q=>q.url===urls[0]));
 const partial=await scan(origin,[],suppressed,{blockedKeys:blocked,complete:false});assert.ok(partial.queue.length>0);assert.ok(!partial.queue.some(q=>q.url===urls[0]));
@@ -108,10 +108,19 @@ const beforeSensitive=calls;
 assert.equal((await scan('https://en.chon-mage.com',['https://en.chon-mage.com/blog/profile'])).reason,'local_or_sanitized_review_required');
 assert.equal(calls,beforeSensitive);
 
-// Backpressure is determined by queue size, not an unverified review outcome.
-assert.equal(adaptiveScanLimit(400,0),20);
-assert.equal(adaptiveScanLimit(400,15),20);
-assert.equal(adaptiveScanLimit(400,16),8);
-assert.equal(adaptiveScanLimit(400,23),8);
-assert.equal(adaptiveScanLimit(400,24),4);
-assert.equal(adaptiveScanLimit(20,16),4);
+// Queue growth must not suppress discovery.
+assert.equal(adaptiveScanLimit(400,0),64);
+assert.equal(adaptiveScanLimit(400,24),64);
+assert.equal(adaptiveScanLimit(400,400),64);
+assert.equal(adaptiveScanLimit(20,16),16);
+// Retain historical evidence beyond 45 days and 256 visits; restore candidates from ledger.
+const many=Array.from({length:300},(_,i)=>origin+'/blog/old-'+i);
+const oldAt='2026-01-01T00:00:00.000Z';
+const ledger=many.map(u=>({key:canonicalKey(u),at:oldAt,fullSha:'old-full',excerptSha:'old-excerpt',valueRisk:.2,claimRisk:.1,scoredAt:oldAt}));
+const retain=await createEditorialTriage({},fetcher,()=>new Date('2026-12-14'))(origin,many,{...first,queue:[],visits:ledger});
+assert.equal(retain.visits?.length,300);assert.equal(retain.queue.length,300);
+const selection=selectEligible([...many,origin+'/blog/new'],null,ledger,Date.parse('2026-12-14'),1);
+assert.deepEqual(selection.selected,[origin+'/blog/new']);
+const removed=await createEditorialTriage({},fetcher)(origin,many.slice(0,299),retain);
+assert.equal(removed.visits?.length,299);assert.equal(removed.queue.length,299);
+console.log('Unbounded backlog within current inventory, durable score reuse and first coverage tested');

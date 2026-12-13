@@ -3,16 +3,15 @@ import { createHash } from 'node:crypto';
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
 export function adaptiveScanLimit(n:number,backlog:number){
-  const base=scanLimit(n);
-  if(backlog>=24)return 4;
-  if(backlog>=16)return Math.max(4,Math.floor(base/2/4)*4);
-  return base;
+  // Discovery must not slow down merely because editorial work is queued.
+  void backlog;
+  return Math.min(64,scanLimit(n)*4);
 }
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null}};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
-const MAX_PAGES=4, MAX_QUEUE=24, MAX_VISITS=256, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
+const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
 const MAX_REQUESTS=64, MAX_INPUT_BYTES=500_000;
 type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>};
 export function createWorkflowTokenProvider(fetcher:typeof fetch=fetch,env=process.env,clock=()=>Date.now()) {
@@ -64,12 +63,14 @@ export function rotateSites<T extends {id:string}>(sites:T[],day:number):T[]{
 export function selectEligible(urls:string[],cursor:string|null,visits:Visit[],now:number,limit:number,cursors?:{article:string|null;unknown:string|null}){
   const unique=[...new Map(urls.map(u=>[canonicalKey(u),u])).values()].sort();
   const recent=new Map(visits.map(v=>[v.key,v]));
-  const due=(u:string)=>{const v=recent.get(canonicalKey(u));return !v||now-Date.parse(v.at)>=(v.fullSha&&!v.unavailable?7:2)*86400000;};
+  const due=(u:string)=>{const v=recent.get(canonicalKey(u));return !v||now-Date.parse(v.at)>=(v.fullSha&&!v.unavailable?30:7)*86400000;};
   const rotate=(kind:'article'|'unknown')=>{
     const lane=unique.filter(u=>articleRoute(u)===kind);
     const c=cursors?cursors[kind]:cursor;
     const i=c?lane.findIndex(u=>u>c):0,offset=i<0?0:i;
-    return [...lane.slice(offset),...lane.slice(0,offset)].filter(due);
+    const ordered=[...lane.slice(offset),...lane.slice(0,offset)].filter(due);
+    // First coverage before periodic checks of already observed URLs.
+    return [...ordered.filter(u=>!recent.has(canonicalKey(u))),...ordered.filter(u=>recent.has(canonicalKey(u)))];
   };
   const explicit=rotate('article'),unknown=rotate('unknown');
   const nUnknown=unknown.length?Math.max(1,Math.floor(limit/4)):0;
@@ -136,9 +137,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
     const eligible=inventory.filter(u=>articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u)));
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u))&&(options.complete===false||valid.has(canonicalKey(u)));
-    const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))&&at-Date.parse(q.observedAt)<14*86400000).slice(0,MAX_QUEUE);
-    const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&at-Date.parse(v.at)<45*86400000).slice(0,MAX_VISITS);
-    const limit=Math.max(1,Math.min(20,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
+    const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt)) );
+    const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
+    // Restore previously evicted queue entries from the retained per-URL score ledger.
+    const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
+    for(const u of eligible){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk});}
+    queue.splice(0,queue.length,...saved.values());
+    const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
@@ -173,7 +178,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
         if(!s){remember(u,old?{...old,unavailable:true}:{unavailable:true});continue;}
-        if(old?.fullSha===s.fullSha&&old.scoredAt&&at-Date.parse(old.scoredAt)<30*86400000&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
+        if(old?.fullSha===s.fullSha&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
         }
         if(old?.fullSha&&old.fullSha!==s.fullSha)qmap.delete(canonicalKey(u));
@@ -202,8 +207,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;
       }
     }
-    const sorted=[...qmap.values()].sort((a,b)=>Math.max(b.valueRisk,b.claimRisk)-Math.max(a.valueRisk,a.claimRisk)||a.url.localeCompare(b.url)).slice(0,MAX_QUEUE);
-    const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at)).slice(0,MAX_VISITS);
+    const sorted=[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url));
+    const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at));
     const done=base.scored+(base.reused??0);
     return {...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})};
   }
