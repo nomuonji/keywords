@@ -79,6 +79,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       SEO_RECOVERY_PREVIEW_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_preview_only) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Preview interrupted Book merge (read only)')) }}
+      SEO_VINEXT_PROOF_ONLY: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Validate pinned Vinext article (read only)') }}
       SEO_DELIVERY_MAX_TASKS: '2'
       # Normal delivery never rescans and deletes up to 100 historical refs.
       # A manual workflow_dispatch may opt in to at most ten legacy deletions.
@@ -98,7 +99,7 @@ jobs:
         run: |
           if [ -z "$SEO_DELIVERY_GITHUB_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            if [ "$SEO_EXACT_PUBLICATION_REQUEST" = "true" ] || [ "$SEO_RECOVERY_PREVIEW_MODE" = "true" ]; then
+            if [ "$SEO_EXACT_PUBLICATION_REQUEST" = "true" ] || [ "$SEO_RECOVERY_PREVIEW_MODE" = "true" ] || [ "$SEO_VINEXT_PROOF_ONLY" = "true" ]; then
               echo "::error::Selected publication verification cannot run because controller credentials are unavailable."
               exit 1
             fi
@@ -119,8 +120,19 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         run: npm install --ignore-scripts
 
+      - name: Read-only pinned Vinext managed article proof
+        if: steps.config.outputs.enabled == 'true' && env.SEO_VINEXT_PROOF_ONLY == 'true'
+        run: |
+          set -euo pipefail
+          # Reviewed exact draft verifier bytes only, never a moving PR ref.
+          git fetch --no-tags --depth=1 origin 74a186073e2593c989e40e7956d2d82eee732e1a
+          git show 74a186073e2593c989e40e7956d2d82eee732e1a:scripts/seo-site-ci.ts > scripts/.seo-vinext-proof-verifier.ts
+          trap 'rm -f scripts/.seo-vinext-proof-verifier.ts' EXIT
+          test "$(git hash-object scripts/.seo-vinext-proof-verifier.ts)" = c08cdcc625047abc00d734cd3cd6a42295735ac4
+          npx --no-install tsx scripts/seo-vinext-hosted-proof.ts
+
       - name: Read-only interrupted merge preview
-        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE == 'true'
+        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE == 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true'
         env:
           SEO_RECOVERY_EXACT_TASK: ${{ github.event_name == 'workflow_dispatch' && inputs.task_id || '' }}
           SEO_RECOVERY_EVENT: ${{ github.event_name }}
@@ -138,7 +150,7 @@ jobs:
 
       - name: Deliver SEO branches
         id: delivery
-        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && github.event.schedule != '13 4 * * *' && !(github.event_name == 'workflow_dispatch' && inputs.verification_only)
+        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event.schedule != '13 4 * * *' && !(github.event_name == 'workflow_dispatch' && inputs.verification_only)
         env:
           SEO_DELIVERY_TASK_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.task_id || github.event_name == 'workflow_dispatch' && inputs.task_id || '' }}
         run: npx tsx scripts/seo-delivery-controller.ts
@@ -148,14 +160,14 @@ jobs:
         # Worker dispatch wakes delivery exactly once. After its merge, keep
         # this same Actions run alive briefly for Cloudflare Pages publication.
         # No merge -> no polling; timeout -> pending for routine recovery.
-        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.delivery.outputs.completed_task_ids != '' }}
+        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.delivery.outputs.completed_task_ids != '' }}
         env:
           SEO_PUBLICATION_TARGET_TASK_IDS: ${{ steps.delivery.outputs.completed_task_ids }}
           SEO_PUBLICATION_WAIT_MS: '240000'
         run: npx tsx scripts/seo-publication-verifier.ts
 
       - name: Verify selected published SEO Task
-        if: ${{ success() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
+        if: ${{ success() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
         env:
           # The verifier reads and masks the exact ID from GITHUB_EVENT_PATH.
           SEO_PUBLICATION_EXACT_DISPATCH: '1'
@@ -168,5 +180,5 @@ jobs:
         # scheduled sweeps and on edits to this verifier, not on each dispatch.
         # Keep publication independent for non-quota failures only. Avoid
         # querying the same throttled database again within this run.
-        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.immediate_publication.outputs.firestore_quota_blocked != 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_publications || inputs.verification_only) && !(inputs.verification_only && inputs.task_id != ''))) }}
+        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.immediate_publication.outputs.firestore_quota_blocked != 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_publications || inputs.verification_only) && !(inputs.verification_only && inputs.task_id != ''))) }}
         run: npx tsx scripts/seo-publication-verifier.ts
