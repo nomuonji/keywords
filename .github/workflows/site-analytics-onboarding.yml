@@ -1,0 +1,51 @@
+# Explicit one-site onboarding using the existing measurement credentials.
+# No schedule and no full-portfolio measurement. Never run secrets on pull requests.
+name: site-analytics-onboarding
+on:
+  pull_request:
+    paths:
+      - 'scripts/ga4-site-provision*'
+      - 'scripts/site-analytics-onboarding.ts'
+      - 'ops/site-analytics-onboarding.json'
+      - '.github/workflows/site-analytics-onboarding.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'ops/site-analytics-onboarding.json'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: site-analytics-onboarding
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/ga4-site-provision.test.mjs
+  onboard:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install
+      - name: Onboard exact registered site
+        env:
+          FIREBASE_PROJECT_ID: ${{ vars.FIREBASE_PROJECT_ID }}
+          FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
+          SITES_FIREBASE_PROJECT_ID: ${{ vars.SITES_FIREBASE_PROJECT_ID }}
+          SITES_FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.SITES_FIREBASE_SERVICE_ACCOUNT_JSON }}
+          GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
+          BING_WEBMASTER_API_KEY: ${{ secrets.BING_WEBMASTER_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx tsx scripts/site-analytics-onboarding.ts
