@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-13",
-  "generatedAt": "2026-12-13T08:14:33.651Z",
+  "date": "2026-12-14",
+  "generatedAt": "2026-12-14T08:47:33.263Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 216
+    "historicObservations": 223
   },
   "warnings": [
     {
-      "genreId": "210908",
+      "genreId": "210904",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,7 +26,7 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "100001",
+      "genreId": "100002",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,7 +34,7 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "101115",
+      "genreId": "112919",
       "reason": "unsupported_subgenre"
     },
     {
@@ -13841,6 +13841,425 @@
         "previousDate": "2026-12-12",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "100005",
+      "rootName": "花・ガーデン・DIY",
+      "genreId": "100880",
+      "genreName": "エクステリア・ガーデンファニチャー",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 14 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "kinokokinoko:10011410",
+          "rank": 1
+        },
+        {
+          "itemCode": "alamode:10026489",
+          "rank": 2
+        },
+        {
+          "itemCode": "kirara2:10134768",
+          "rank": 3
+        },
+        {
+          "itemCode": "pykespeak:10001625",
+          "rank": 4
+        },
+        {
+          "itemCode": "znewmark:10000973",
+          "rank": 5
+        },
+        {
+          "itemCode": "eco-led:10001129",
+          "rank": 6
+        },
+        {
+          "itemCode": "k-power:10000149",
+          "rank": 7
+        },
+        {
+          "itemCode": "shunkado-shop:10000310",
+          "rank": 8
+        },
+        {
+          "itemCode": "shopworld:10137567",
+          "rank": 9
+        },
+        {
+          "itemCode": "kirara2:10021176",
+          "rank": 10
+        },
+        {
+          "itemCode": "shopworld:10137307",
+          "rank": 11
+        },
+        {
+          "itemCode": "momo-nextinnovation:10001770",
+          "rank": 12
+        },
+        {
+          "itemCode": "bitpott:10000001",
+          "rank": 13
+        },
+        {
+          "itemCode": "akiglass:10002686",
+          "rank": 14
+        },
+        {
+          "itemCode": "alamode:10011891",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "100227",
+      "rootName": "食品",
+      "genreId": "100293",
+      "genreName": "パン・ジャム・シリアル",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 14 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "crasifull:10000000",
+          "rank": 1
+        },
+        {
+          "itemCode": "hands-web:10000136",
+          "rank": 2
+        },
+        {
+          "itemCode": "koubo-panettone:10000186",
+          "rank": 3
+        },
+        {
+          "itemCode": "basefood:10000135",
+          "rank": 4
+        },
+        {
+          "itemCode": "manuka:10000506",
+          "rank": 5
+        },
+        {
+          "itemCode": "honeymother:10000018",
+          "rank": 6
+        },
+        {
+          "itemCode": "kanohachi:10001869",
+          "rank": 7
+        },
+        {
+          "itemCode": "manuka:10000505",
+          "rank": 8
+        },
+        {
+          "itemCode": "manukadr:10000196",
+          "rank": 9
+        },
+        {
+          "itemCode": "maruka-foods:10000233",
+          "rank": 10
+        },
+        {
+          "itemCode": "honey-house:10000190",
+          "rank": 11
+        },
+        {
+          "itemCode": "mariri-nz:10003894",
+          "rank": 12
+        },
+        {
+          "itemCode": "saladcosmo:10001353",
+          "rank": 13
+        },
+        {
+          "itemCode": "kanohachi:10000044",
+          "rank": 14
+        },
+        {
+          "itemCode": "honey-shop:10000065",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "101438",
+      "rootName": "サービス・リフォーム",
+      "genreId": "553288",
+      "genreName": "車・バイク関連サービス",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 14 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "autoway:10282412",
+          "rank": 1
+        },
+        {
+          "itemCode": "tire-worldkan-best:11546017",
+          "rank": 2
+        },
+        {
+          "itemCode": "tireshop-ayano:10003353",
+          "rank": 3
+        },
+        {
+          "itemCode": "tireshop4u:10127042",
+          "rank": 4
+        },
+        {
+          "itemCode": "tireshop4u:10124410",
+          "rank": 5
+        },
+        {
+          "itemCode": "tire-zero:10027919",
+          "rank": 6
+        },
+        {
+          "itemCode": "tire-gekiyasuoh2:10002104",
+          "rank": 7
+        },
+        {
+          "itemCode": "tiredealer:10003811",
+          "rank": 8
+        },
+        {
+          "itemCode": "webtire:10001767",
+          "rank": 9
+        },
+        {
+          "itemCode": "tire-worldkan-best:11546019",
+          "rank": 10
+        },
+        {
+          "itemCode": "tire-zero:10027921",
+          "rank": 11
+        },
+        {
+          "itemCode": "tireshop-ayano:10003354",
+          "rank": 12
+        },
+        {
+          "itemCode": "tireshop4u:10096120",
+          "rank": 13
+        },
+        {
+          "itemCode": "t-world:10025182",
+          "rank": 14
+        },
+        {
+          "itemCode": "wheelland:12824734",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "510915",
+      "rootName": "ビール・洋酒",
+      "genreId": "402930",
+      "genreName": "ジン",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 14 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "sato-saketen:10001012",
+          "rank": 1
+        },
+        {
+          "itemCode": "m-sakaya:10006379",
+          "rank": 2
+        },
+        {
+          "itemCode": "yunyuusyu:10009782",
+          "rank": 3
+        },
+        {
+          "itemCode": "d-craft:10025949",
+          "rank": 4
+        },
+        {
+          "itemCode": "gingin:10001225",
+          "rank": 5
+        },
+        {
+          "itemCode": "liquor-boss:10031980",
+          "rank": 6
+        },
+        {
+          "itemCode": "liquor-boss:10031976",
+          "rank": 7
+        },
+        {
+          "itemCode": "liquorisland:10003420",
+          "rank": 8
+        },
+        {
+          "itemCode": "ricaoh:10005571",
+          "rank": 9
+        },
+        {
+          "itemCode": "soukaidrink:10015544",
+          "rank": 10
+        },
+        {
+          "itemCode": "ledled:10028630",
+          "rank": 11
+        },
+        {
+          "itemCode": "chagatapark:10078830",
+          "rank": 12
+        },
+        {
+          "itemCode": "liquorsbest:10026543",
+          "rank": 13
+        },
+        {
+          "itemCode": "ledled:10004049",
+          "rank": 14
+        },
+        {
+          "itemCode": "gingin:10003020",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "101240",
+      "rootName": "CD・DVD",
+      "genreId": "101327",
+      "genreName": "ビデオ",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 13 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "lssss:10030856",
+          "rank": 1
+        },
+        {
+          "itemCode": "kawayamasyouten:10088424",
+          "rank": 2
+        },
+        {
+          "itemCode": "onlyons:10111079",
+          "rank": 3
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-13",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-14",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 14 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10052400",
+          "rank": 2
+        },
+        {
+          "itemCode": "cocoiine:10002363",
+          "rank": 3
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 4
+        },
+        {
+          "itemCode": "farson:10006797",
+          "rank": 5
+        },
+        {
+          "itemCode": "souplesse:10001478",
+          "rank": 6
+        },
+        {
+          "itemCode": "cocoiine:10001717",
+          "rank": 7
+        },
+        {
+          "itemCode": "shop-amanotori:10039973",
+          "rank": 8
+        },
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 9
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 10
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 11
+        },
+        {
+          "itemCode": "r-kojima:11473283",
+          "rank": 12
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 13
+        },
+        {
+          "itemCode": "yamazenkaden:10005296",
+          "rank": 14
+        },
+        {
+          "itemCode": "farson:10009010",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-13",
+        "sameItemCount": 6,
+        "denominator": 15
       }
     }
   ]
