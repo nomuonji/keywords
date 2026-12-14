@@ -68,11 +68,20 @@ export async function provisionGa4(call,{origin,displayName,referenceProperty,re
   requireThat(streamPattern.test(stream.name)&&stream.name.startsWith(target.p.name+'/dataStreams/')&&stream.type==='WEB_DATA_STREAM'&&originOf(stream.webStreamData?.defaultUri)===origin&&measurementPattern.test(stream.webStreamData?.measurementId),'ga4_stream_unverified');
   // Don't collect site search queries, form interactions, or history changes automatically.
   const settings='v1alpha/'+stream.name+'/enhancedMeasurementSettings';
+  // Proto3 JSON omits default false for a non-presence boolean. A named
+  // resource with an absent field therefore represents disabled measurement.
+  const settingsName=stream.name+'/enhancedMeasurementSettings';
+  const enabled=s=>{
+    requireThat(s&&typeof s==='object'&&!Array.isArray(s)&&
+      (s.name===undefined||s.name===settingsName)&&
+      (typeof s.streamEnabled==='boolean'||(s.name===settingsName&&s.streamEnabled===undefined)),
+      'ga4_enhanced_settings_unverified');
+    return s.streamEnabled===true;
+  };
   const current=await call('GET',settings);
-  requireThat(typeof current.streamEnabled==='boolean','ga4_enhanced_settings_unverified');
-  if(current.streamEnabled){
-    await call('PATCH',settings+'?updateMask=streamEnabled',{streamEnabled:false});
-    const verified=await call('GET',settings);requireThat(verified.streamEnabled===false,'ga4_enhanced_settings_not_disabled');
+  if(enabled(current)){
+    await call('PATCH',settings+'?updateMask=streamEnabled',{name:settingsName,streamEnabled:false});
+    const verified=await call('GET',settings);requireThat(!enabled(verified),'ga4_enhanced_settings_not_disabled');
   }
   return {propertyId:target.p.name.slice(11),measurementId:stream.webStreamData.measurementId,stream:stream.name,enhancedMeasurement:false};
 }
