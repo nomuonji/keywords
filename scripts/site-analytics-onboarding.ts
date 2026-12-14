@@ -25,7 +25,7 @@ try{
 try{
  const end=new Date(Date.now()-86400000).toISOString().slice(0,10);
  const start=new Date(Date.now()-28*86400000).toISOString().slice(0,10);
- const bing=await createBingWebmasterCollector(undefined,fetch,{enrollAntonbase:true,publishDnsProof:createBingDnsProofPublisher()})(site.productionUrl,{current28:{start,end}});
+ const bing=await createBingWebmasterCollector(undefined,fetch,{enrollAntonbase:true,publishDnsProof:createBingDnsProofPublisher()})(site.productionUrl,{current28:{start,end},trailing90:{start:new Date(Date.now()-90*86400000).toISOString().slice(0,10),end}});
  const evidence={event:'bing_onboarding',siteId:site.id,status:bing.status,enrollment:'enrollment' in bing?bing.enrollment:null,dnsProof:'dnsProof' in bing?bing.dnsProof:null,reason:'reason' in bing?bing.reason:null};
  console.log(JSON.stringify(evidence));
  const key=bingWebmasterApiKey();
