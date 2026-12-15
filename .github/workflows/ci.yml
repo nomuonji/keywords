@@ -129,3 +129,12 @@ jobs:
           path: runtime.log
           if-no-files-found: ignore
           retention-days: 3
+
+      - name: Preserve resolved npm lockfile from successful runtime acceptance
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-lockfile-${{ github.run_attempt }}
+          path: package-lock.json
+          if-no-files-found: error
+          retention-days: 3
