@@ -1,3 +1,4 @@
+import { preparedHandoffObservation } from './seo-prepared-handoff-observation.js';
 import { createHash } from 'node:crypto';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { pathToFileURL } from 'node:url';
@@ -549,7 +550,8 @@ async function main() {
   const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
   const previewDirect=process.argv[3]==='--preview-direct-merge';
   const inspectDirect=process.argv[3]==='--inspect-direct-merge'||previewDirect;
-  if(!id||process.argv.length!==((apply||inspectDirect)?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--preview-direct-merge|--inspect-direct-merge|--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
+  const inspectPrepared=process.argv[3]==='--inspect-prepared-handoff';
+  if(!id||process.argv.length!==((apply||inspectDirect||inspectPrepared)?4:3)||!/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw Error('Usage: tsx scripts/seo-interrupted-recovery.ts <exact task id> [--inspect-prepared-handoff|--preview-direct-merge|--inspect-direct-merge|--retire|--retire-description-drift|--retire-invalid-legacy-delivery|--retire-stale-source|--retire-empty-verified-branch|--retire-abandoned-prepared-intent|--retire-invalid-self-base]');
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token) throw Error('Existing authorized GitHub read credential required');
   const read:Read=async(path)=>{
@@ -560,7 +562,9 @@ async function main() {
   };
   const task=await seoTaskGet({id});
   const site=await siteRegistryGet({id:task.siteId});
-  const packet=previewDirect
+  const packet=inspectPrepared
+    ? await preparedHandoffObservation(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),Date.now())
+    : previewDirect
     ? await previewInterruptedDirectMerge(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),verifySeoSiteBuild,Date.now())
     : inspectDirect
     ? await interruptedDirectMergePacket(task,site,read,()=>seoTaskGet({id}),Date.now())
