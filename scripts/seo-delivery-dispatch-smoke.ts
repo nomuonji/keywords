@@ -1,3 +1,4 @@
+import { readWrittenPreparedRef } from './seo-prepared-ref-readback.js';
 import assert from 'node:assert/strict';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError, preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
 import { preparedHandoffErrorAmendment } from '../packages/commands/src/seo-delivery-error.js';
@@ -87,3 +88,19 @@ assert.match(centralHandoffAdmissionError(verified,handoff,'seo_worker',{actor:'
 assert.equal(centralHandoffAdmissionError(verified,handoff,'seo_worker',{actor:'seo_worker',event:'delivery_branch_push_pending'}),null);
 assert.match(centralHandoffAdmissionError(verified,{...handoff,lastError:'unresolved'},'seo_worker',{actor:'seo_worker',event:'delivery_branch_push_pending'})!,/unresolved error/);
 console.log('Early handoff admission and atomic exact-head ref creation regressions passed');
+
+const readbackExpected='b'.repeat(40), readbackMissing=()=>Error('GitHub 404 Not Found: Not Found');
+let readbackReads=0, readbackDelays:number[]=[];
+const readbackSleep=async (ms:number)=>{readbackDelays.push(ms);};
+assert.equal(await readWrittenPreparedRef(async()=>{if(++readbackReads===1)throw readbackMissing();return readbackExpected;},readbackExpected,readbackSleep),readbackExpected);
+assert.equal(readbackReads,2);assert.deepEqual(readbackDelays,[250]);
+readbackReads=0;readbackDelays=[];
+await assert.rejects(readWrittenPreparedRef(async()=>{readbackReads++;throw readbackMissing();},readbackExpected,readbackSleep),/GitHub 404/);
+assert.equal(readbackReads,4);assert.deepEqual(readbackDelays,[250,750,1500]);
+readbackReads=0;readbackDelays=[];
+await assert.rejects(readWrittenPreparedRef(async()=>{readbackReads++;throw Error('GitHub 403 Forbidden: Forbidden');},readbackExpected,readbackSleep),/403/);
+assert.equal(readbackReads,1);assert.deepEqual(readbackDelays,[]);
+readbackReads=0;
+await assert.rejects(readWrittenPreparedRef(async()=>{readbackReads++;return 'c'.repeat(40);},readbackExpected,readbackSleep),/mismatch/);
+assert.equal(readbackReads,1);assert.deepEqual(readbackDelays,[]);
+console.log('Prepared ref post-write readback: bounded 404 recovery, persistent 404, 403 and concurrent SHA fail closed');
