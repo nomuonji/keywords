@@ -65,6 +65,7 @@
   },
   "overrides": {
     "shell-quote": "^1.12.0",
-    "@babel/core": "7.29.19"
+    "@babel/core": "7.29.19",
+    "@babel/helpers": "7.29.19"
   }
 }
