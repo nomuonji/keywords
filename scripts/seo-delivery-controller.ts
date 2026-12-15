@@ -16,6 +16,8 @@ import { preparedHandoffRequired, preparedRefBaseError, preparedRefHandoffPrefli
 
 import { recoverablePreparedSubjectError, recordedPreparedSubjectProbe } from './seo-prepared-ref-handoff-gate.js';
 
+import { readWrittenPreparedRef } from './seo-prepared-ref-readback.js';
+
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
 const ACTIONS_MARKER = 'Action-Ref-Handoff: v1\n';
 const isBranchFallback = (task: SeoTaskRecord) => task.deliveryHandoff?.validationSummary.startsWith(BRANCH_HANDOFF_MARKER) === true;
@@ -450,8 +452,7 @@ async function pushPreparedRef(task: SeoTaskRecord, existingSha: string | null):
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(request.body)
   });
-  const actual = await branchSha(task.repo, h.branch);
-  if (actual !== h.headSha) throw Error(`Prepared ref readback mismatch ${task.id}`);
+  const actual = await readWrittenPreparedRef(() => branchSha(task.repo, h.branch!), h.headSha);
   console.log(`SEO prepared ref delivered: ${task.id} ${h.branch}@${actual}`);
   return actual;
 }
