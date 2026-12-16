@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-15",
-  "generatedAt": "2026-12-15T14:51:07.769Z",
+  "date": "2026-12-16",
+  "generatedAt": "2026-12-16T09:00:30.651Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,19 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 230
+    "historicObservations": 237
   },
   "warnings": [
     {
-      "genreId": "100001",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "100000",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "112919",
+      "genreId": "101115",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,11 +26,19 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "112824",
+      "genreId": "567846",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "111427",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "100003",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -14731,6 +14731,473 @@
         "previousDate": "2026-12-14",
         "sameItemCount": 2,
         "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "558944",
+      "rootName": "キッチン用品・食器・調理器具",
+      "genreId": "566068",
+      "genreName": "配膳用品・キッチンファブリック",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "next-online:10000215",
+          "rank": 1
+        },
+        {
+          "itemCode": "scope:10005932",
+          "rank": 2
+        },
+        {
+          "itemCode": "kurashi-zakka:10002344",
+          "rank": 3
+        },
+        {
+          "itemCode": "makuake-store:10000950",
+          "rank": 4
+        },
+        {
+          "itemCode": "chakasho-dina:10000852",
+          "rank": 5
+        },
+        {
+          "itemCode": "sukizuki:10001439",
+          "rank": 6
+        },
+        {
+          "itemCode": "latuna:10000028",
+          "rank": 7
+        },
+        {
+          "itemCode": "dailymukuri:10000061",
+          "rank": 8
+        },
+        {
+          "itemCode": "sa-ku-ra-ku:10000030",
+          "rank": 9
+        },
+        {
+          "itemCode": "ignis:10000562",
+          "rank": 10
+        },
+        {
+          "itemCode": "gls-goodlifeservice:10004084",
+          "rank": 11
+        },
+        {
+          "itemCode": "auc-risecreation:10005097",
+          "rank": 12
+        },
+        {
+          "itemCode": "scope:10064853",
+          "rank": 13
+        },
+        {
+          "itemCode": "mat-rug:10000784",
+          "rank": 14
+        },
+        {
+          "itemCode": "sgmp:10000021",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "101381",
+      "rootName": "カタログギフト・チケット",
+      "genreId": "566730",
+      "genreName": "楽券",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "rakkenshop:10000083",
+          "rank": 1
+        },
+        {
+          "itemCode": "rakkenshop:10000003",
+          "rank": 2
+        },
+        {
+          "itemCode": "rakkenshop:10000017",
+          "rank": 3
+        },
+        {
+          "itemCode": "rakkenshop:10000002",
+          "rank": 4
+        },
+        {
+          "itemCode": "rakkenshop:10000090",
+          "rank": 5
+        },
+        {
+          "itemCode": "rakkenshop:10000008",
+          "rank": 6
+        },
+        {
+          "itemCode": "rakkenshop:10000018",
+          "rank": 7
+        },
+        {
+          "itemCode": "rakkenshop:10000006",
+          "rank": 8
+        },
+        {
+          "itemCode": "rakkenshop:10000113",
+          "rank": 9
+        },
+        {
+          "itemCode": "rakkenshop:10000089",
+          "rank": 10
+        },
+        {
+          "itemCode": "rakkenshop:10000005",
+          "rank": 11
+        },
+        {
+          "itemCode": "rakkenshop:10000122",
+          "rank": 12
+        },
+        {
+          "itemCode": "rakkenshop:10000045",
+          "rank": 13
+        },
+        {
+          "itemCode": "rakkenshop:10000037",
+          "rank": 14
+        },
+        {
+          "itemCode": "rakkenshop:10000056",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "101164",
+      "rootName": "ホビー",
+      "genreId": "567215",
+      "genreName": "電子工作・実験",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "miraikobo:10000008",
+          "rank": 1
+        },
+        {
+          "itemCode": "hcgooday:10011202",
+          "rank": 2
+        },
+        {
+          "itemCode": "owon:10000010",
+          "rank": 3
+        },
+        {
+          "itemCode": "owon:10000004",
+          "rank": 4
+        },
+        {
+          "itemCode": "bakaure-onlineshop:10000252",
+          "rank": 5
+        },
+        {
+          "itemCode": "jism:14637653",
+          "rank": 6
+        },
+        {
+          "itemCode": "nrfonline:10115040",
+          "rank": 7
+        },
+        {
+          "itemCode": "hcgooday:10011151",
+          "rank": 8
+        },
+        {
+          "itemCode": "gemkana:10000274",
+          "rank": 9
+        },
+        {
+          "itemCode": "kaden-sakura:10171279",
+          "rank": 10
+        },
+        {
+          "itemCode": "auc-garlic:10001478",
+          "rank": 11
+        },
+        {
+          "itemCode": "blue-century:10002685",
+          "rank": 12
+        },
+        {
+          "itemCode": "bakaure-onlineshop:10000253",
+          "rank": 13
+        },
+        {
+          "itemCode": "audiofuntech:10007027",
+          "rank": 14
+        },
+        {
+          "itemCode": "hcgooday:10011150",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "100939",
+      "rootName": "美容・コスメ・香水",
+      "genreId": "210462",
+      "genreName": "シェービング・脱毛・脱色",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "suzuyaebisudo:10000257",
+          "rank": 1
+        },
+        {
+          "itemCode": "braun:10000904",
+          "rank": 2
+        },
+        {
+          "itemCode": "asahiyama:10000687",
+          "rank": 3
+        },
+        {
+          "itemCode": "andbeauty:10000129",
+          "rank": 4
+        },
+        {
+          "itemCode": "angelingg:10000990",
+          "rank": 5
+        },
+        {
+          "itemCode": "sherb:10000003",
+          "rank": 6
+        },
+        {
+          "itemCode": "quattro-botanico:10000096",
+          "rank": 7
+        },
+        {
+          "itemCode": "good-item:10001883",
+          "rank": 8
+        },
+        {
+          "itemCode": "superdeal:10003103",
+          "rank": 9
+        },
+        {
+          "itemCode": "sherb:10000046",
+          "rank": 10
+        },
+        {
+          "itemCode": "excitech:10000052",
+          "rank": 11
+        },
+        {
+          "itemCode": "excitech:10000034",
+          "rank": 12
+        },
+        {
+          "itemCode": "seikatsuzakka-plus1:10138172",
+          "rank": 13
+        },
+        {
+          "itemCode": "rich-artemis:10000180",
+          "rank": 14
+        },
+        {
+          "itemCode": "rakutensokuhaimart:10013246",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "100371",
+      "rootName": "レディースファッション",
+      "genreId": "555083",
+      "genreName": "オールインワン・サロペット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "natuse-shop:10000000",
+          "rank": 1
+        },
+        {
+          "itemCode": "stillfr:10016501",
+          "rank": 2
+        },
+        {
+          "itemCode": "classical:10019578",
+          "rank": 3
+        },
+        {
+          "itemCode": "donoban:10063365",
+          "rank": 4
+        },
+        {
+          "itemCode": "soulberry:10056180",
+          "rank": 5
+        },
+        {
+          "itemCode": "futier:10020817",
+          "rank": 6
+        },
+        {
+          "itemCode": "soulberry:10055986",
+          "rank": 7
+        },
+        {
+          "itemCode": "mountaingoat:10010689",
+          "rank": 8
+        },
+        {
+          "itemCode": "antiqua-a:10033569",
+          "rank": 9
+        },
+        {
+          "itemCode": "stylife:15976870",
+          "rank": 10
+        },
+        {
+          "itemCode": "hhh-style:10030026",
+          "rank": 11
+        },
+        {
+          "itemCode": "cocacoca:10025563",
+          "rank": 12
+        },
+        {
+          "itemCode": "classical:10019554",
+          "rank": 13
+        },
+        {
+          "itemCode": "anyfee:10000365",
+          "rank": 14
+        },
+        {
+          "itemCode": "stylife:15934803",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sat, 05 Sep 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 2
+        },
+        {
+          "itemCode": "goodlifeshopstore:10199375",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-15",
+        "sameItemCount": 2,
+        "denominator": 2
+      }
+    },
+    {
+      "date": "2026-12-16",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Wed, 16 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "farson:10007690",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 2
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 3
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 4
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 5
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 6
+        },
+        {
+          "itemCode": "r-kojima:11618008",
+          "rank": 7
+        },
+        {
+          "itemCode": "tantan:13364417",
+          "rank": 8
+        },
+        {
+          "itemCode": "rcmdse:16200354",
+          "rank": 9
+        },
+        {
+          "itemCode": "r-kojima:11618007",
+          "rank": 10
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 11
+        },
+        {
+          "itemCode": "denitselect:10004586",
+          "rank": 12
+        },
+        {
+          "itemCode": "iinex:10030467",
+          "rank": 13
+        },
+        {
+          "itemCode": "biccamera:14410794",
+          "rank": 14
+        },
+        {
+          "itemCode": "rcmdse:17349359",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-15",
+        "sameItemCount": 2,
+        "denominator": 15
       }
     }
   ]
