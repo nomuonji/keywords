@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
@@ -7,8 +8,8 @@ export function adaptiveScanLimit(n:number,backlog:number){
   void backlog;
   return Math.min(64,scanLimit(n)*4);
 }
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null}};
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -175,32 +176,35 @@ async function readBounded(res:Response) {
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
   let requests=0,bytes=0,halted=false,transientFailures=0,spentNeurons=0;
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
-    const eligible=inventory.filter(u=>articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u)));
-    const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&!blocked.has(canonicalKey(u))&&(options.complete===false||valid.has(canonicalKey(u)));
+    const visible=inventory.filter(u=>articleRoute(u)!=='utility');
+    const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
+    const finish=(result:EditorialTriage)=>options.queueRouting?
+      prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous?.queueRouting):result;
+    const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&(options.queueRouting||!blocked.has(canonicalKey(u)))&&(options.complete===false||valid.has(canonicalKey(u)));
     const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt)) );
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
     // Restore previously evicted queue entries from the retained per-URL score ledger.
     const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
-    for(const u of eligible){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk});}
+    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
-    if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return {...base,reason:'local_or_sanitized_review_required'};
-    if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return {...base,reason:'free_ai_configuration_unavailable'};
-    if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return {...base,reason:'run_budget_or_provider_stop'};
+    if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return finish({...base,reason:'local_or_sanitized_review_required'});
+    if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
+    if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return finish({...base,reason:'run_budget_or_provider_stop'});
     const selection=selectEligible(eligible,base.cursor,visits,at,limit,base.routeCursors);
     const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,options.recentVerifiedAt??new Map(),at,limit);
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
-    if(!selected.length)return {...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'};
+    if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'});
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
-    const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string)=>{
-      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt});
+    const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
+      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:{})});
       qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
     };
     let reason:string|undefined, cursor=base.cursor;
@@ -221,12 +225,18 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       base.attempted+=batch.length;
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
-        if(!s){remember(u,old?{...old,unavailable:true}:{unavailable:true});continue;}
-        if(old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
-          store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
+        if(!s){
+          remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
-        if(old?.fullSha&&(old.fullSha!==s.fullSha||old.excerptSha!==s.excerptSha)){
-          // An invalidated score must not reappear from the retained ledger if scoring fails.
+        const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
+        if(sameText&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&
+          (!options.queueRouting||old.scoreRubricVersion===CLEF_REPAIR_RUBRIC)){
+          store(u,s,old.valueRisk,old.claimRisk,old.scoredAt,old.scoreRubricVersion);base.reused!++;continue;
+        }
+        if(options.queueRouting){
+          // Preserve the old grade; an unsampled current text must not inherit it.
+          remember(u,{...old,unavailable:true,pendingScoreReason:old?.fullSha&&!sameText?'content_changed':'rubric_unconfirmed'});
+        }else if(old?.fullSha&&!sameText){
           qmap.delete(canonicalKey(u));history.delete(canonicalKey(u));
         }
         samples.push(s);
@@ -255,7 +265,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           }
           const json=await res.json(),answers=json?.results;
           if(json?.mode!=='advisory'||json?.advisoryOnly!==true||!Array.isArray(answers)||answers.length!==samples.length||answers.some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))){reason='invalid_portal_response';break;}
-          for(let i=0;i<samples.length;i++){const s=samples[i];store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt);}
+          const rubric=options.queueRouting&&isNativeRepairRubric(json)?CLEF_REPAIR_RUBRIC:undefined;
+          for(let i=0;i<samples.length;i++){
+            const s=samples[i];
+            // Do not let an older/mismatched provider replace a known historic v3 receipt.
+            if(options.queueRouting&&!rubric&&history.get(canonicalKey(s.url))?.scoreRubricVersion===CLEF_REPAIR_RUBRIC)continue;
+            store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt,rubric);
+          }
           transientFailures=0;
           base.scored+=samples.length;
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
@@ -277,6 +293,6 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const sorted=[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url));
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at));
     const done=base.scored+(base.reused??0);
-    return {...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})};
+    return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
   }
 }

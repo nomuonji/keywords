@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import { canonicalKey, createEditorialTriage, publicExcerpt } from '../packages/commands/src/editorial-public-triage.js';
+import { CLEF_REPAIR_RUBRIC, readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+
+const origin='https://example.antonbase.com', start=Date.parse('2026-12-17T01:00:00Z'), DAY=86400000;
+const url=(key:string)=>origin+'/blog/'+key+'/';
+const a=url('passed'), b=url('exactly-threshold'), c=url('templated'), d=url('above-threshold');
+const all=[a,b,c,d], flags={heldLookupComplete:true,releaseLookupComplete:true};
+const render=(body:string)=>'<main><article><p>'+body+'</p></article></main>';
+const filler=render('Compare the official opening hours with the reservation terms. A missed connection changes what the reader can book. '.repeat(5));
+const path=(value:RequestInfo|URL)=>value instanceof Request?value.url:String(value);
+const reply=(scores:number[], fields:Record<string,unknown>={})=>Response.json({
+  mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+  primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:scores.map(valueRisk=>({valueRisk,claimRisk:.95})),...fields
+});
+const get=(view: Awaited<ReturnType<ReturnType<typeof createEditorialTriage>>>, at=start)=>readEditorialRepairRouting(view,canonicalKey,at);
+const expected=(actionable:number,recheck:number,clefPassCurrent:number,held:number)=>({actionable,recheck,clefPassCurrent,held});
+let body=filler, requests=0, failure:0|429|503=0, missingRender=false;
+let fields:Record<string,unknown>={}, scores=[.1001,.10,.0781,.4288];
+const fetcher:typeof fetch=async(input,init)=>{
+  if(init?.method==='POST'){
+    requests++;
+    assert.equal(path(input),'https://my-portal-agent.netlify.app/internal/editorial-triage');
+    return failure?Response.json({reason:failure===429?'FREE_LIMIT_OR_RATE_LIMIT':'PROVIDER_UNAVAILABLE'},{status:failure}):reply(scores,fields);
+  }
+  assert.ok(path(input).startsWith(origin+'/blog/'));
+  return new Response(body,{status:missingRender?503:200,headers:{'content-type':'text/html; charset=utf-8'}});
+};
+const plan=(time=start)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only'},fetcher,()=>new Date(time));
+const initial=await plan()(origin,all,undefined,{complete:true,queueRouting:flags});
+assert.deepEqual(get(initial).counts,expected(2,0,2,0));
+assert.equal(initial.queue.length,4);
+assert.equal(initial.queueRouting?.policyVersion,'clef-repair-v1');
+assert.equal(initial.visits?.every(v=>v.scoreRubricVersion===CLEF_REPAIR_RUBRIC),true);
+assert.deepEqual(get(initial).activeReviewQueue.map(v=>v.url),[c,d]);
+assert.equal(Object.hasOwn(initial.queueRouting!,'counts'),false);
+assert.equal(Object.hasOwn(initial.queueRouting!,'activeReviewQueue'),false);
+assert.equal(Object.hasOwn(initial.queueRouting!,'recheckSample'),false);
+assert.equal(get({...initial,queueRouting:undefined}).counts,null);
+assert.equal(get({...initial,queueRouting:{...initial.queueRouting!,capturedAt:'invalid'}}).counts,null);
+assert.equal(get(initial,start+3*DAY).counts,null);
+assert.equal(get({...initial,queue:[initial.queue[0],...initial.queue]}).counts,null);
+const inconsistent={...initial,visits:initial.visits!.map(v=>v.key===canonicalKey(a)?{...v,excerptSha:'f'.repeat(64)}:v)};
+assert.deepEqual(get(inconsistent).counts,expected(2,1,1,0));
+const now=start+DAY, before=requests;
+const stable=await plan(now)(origin,all,initial,{complete:true,queueRouting:flags});
+assert.equal(requests,before);
+assert.deepEqual(get(stable,now).counts,expected(2,0,2,0));
+const partial=await plan(now)(origin,[a,b],initial,{complete:false,queueRouting:flags});
+assert.deepEqual(get(partial,now).counts,expected(0,2,2,0));
+assert.equal(get(partial,now).coverage,'partial');
+const empty=await plan(now)(origin,[],initial,{complete:false,queueRouting:flags});
+assert.equal(get(empty,now).counts,null);
+const missingProvider=await createEditorialTriage({},fetcher,()=>new Date(now))(origin,all,initial,{complete:true,queueRouting:flags});
+assert.deepEqual(get(missingProvider,now).counts,expected(0,4,0,0));
+const bounded=await plan(now)(origin,all,initial,{complete:true,queueRouting:{...flags,releaseLookupComplete:false}});
+assert.deepEqual(get(bounded,now).counts,expected(0,4,0,0));
+const uncertainHolds=await plan(now)(origin,all,initial,{complete:true,queueRouting:{...flags,heldLookupComplete:false}});
+assert.deepEqual(get(uncertainHolds,now).counts,expected(0,4,0,0));
+const active=await plan(now)(origin,all,initial,{complete:true,blockedKeys:new Set([canonicalKey(a)]),queueRouting:{...flags,manuallyHeldKeys:new Set([canonicalKey(b)])}});
+assert.deepEqual(get(active,now).counts,expected(2,0,0,2));
+const priorManual=await plan(now+1000)(origin,all,active,{complete:true,queueRouting:flags});
+assert.deepEqual(get(priorManual,now+1000).counts,expected(2,0,1,1));
+const unscored=await plan(now)(origin,[a,b,c,d,url('never-scored')],initial,{
+  complete:true,blockedKeys:new Set([canonicalKey(url('never-scored'))]),queueRouting:flags,
+});
+assert.deepEqual(get(unscored,now).counts,expected(2,0,2,1));
+const releaseAfter=await plan(now)(origin,all,initial,{complete:true,limit:1,recentVerifiedAt:new Map([[canonicalKey(a),now-300]]),queueRouting:flags});
+assert.deepEqual(get(releaseAfter,now).counts,expected(2,1,1,0));
+assert.ok(get(releaseAfter,now).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
+
+scores=[.04];
+for(const metadata of [{rubricVersion:'reader-value-v2'},{rubricVersion:undefined},{check:'other'},{primaryRisk:'claimRisk'},{model:'other'}]){
+  fields=metadata;
+  const old=await plan()(origin,[a],undefined,{queueRouting:flags});
+  assert.equal(old.queue.length,1);
+  assert.deepEqual(get(old).counts,expected(0,1,0,0));
+}
+fields={};
+const original=render('A'.repeat(650)+'x'.repeat(1000)+'y'.repeat(1200)+'z'.repeat(1000)+'B'.repeat(700));
+const changed=render('A'.repeat(650)+'x'.repeat(80)+'q'+'x'.repeat(919)+'y'.repeat(1200)+'z'.repeat(1000)+'B'.repeat(700));
+assert.equal(publicExcerpt(original),publicExcerpt(changed));
+body=original;
+const prior=await plan()(origin,[a],undefined,{queueRouting:flags});
+assert.deepEqual(get(prior).counts,expected(0,0,1,0));
+const release=new Map([[canonicalKey(a),now-300]]);
+body=changed;
+for(const http of [429,503] as const){
+  failure=http;
+  const notScored=await plan(now)(origin,[a],prior,{limit:4,recentVerifiedAt:release,queueRouting:flags});
+  assert.equal(notScored.queue[0].valueRisk,.04);
+  assert.equal(notScored.queue[0].observedAt,prior.queue[0].observedAt);
+  assert.equal(notScored.visits?.[0].fullSha,prior.visits?.[0].fullSha);
+  assert.deepEqual(get(notScored,now).counts,expected(0,1,0,0));
+  assert.equal(get(notScored,now).recheckSample[0].reason,'content_changed');
+}
+failure=0;missingRender=true;
+const noRender=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
+assert.deepEqual(get(noRender,now).counts,expected(0,1,0,0));
+assert.equal(get(noRender,now).recheckSample[0].reason,'render_unavailable');
+missingRender=false;fields={rubricVersion:'reader-value-v2'};
+const olderProvider=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
+assert.equal(olderProvider.queue[0].observedAt,prior.queue[0].observedAt);
+assert.deepEqual(get(olderProvider,now).counts,expected(0,1,0,0));
+fields={};scores=[.101];
+const regraded=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
+assert.notEqual(regraded.visits?.[0].fullSha,prior.visits?.[0].fullSha);
+assert.equal(regraded.visits?.[0].excerptSha,prior.visits?.[0].excerptSha);
+assert.deepEqual(get(regraded,now).counts,expected(1,0,0,0));
+
+console.log('Clef repair routing: inclusive threshold, unchanged proof, legacy/provider mismatch, stale/unknown, holds, latest publish, and failed changed public text');
