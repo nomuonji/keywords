@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
@@ -171,3 +172,53 @@ const cappedResult=await capped(origin,budgetUrls,undefined,{limit:64});
 assert.equal(budgetCalls,10);assert.equal(cappedResult.scored,40);assert.equal(cappedResult.reason,'editorial_daily_budget');
 assert.equal((await capped(origin,urls)).reason,'run_budget_or_provider_stop');assert.equal(budgetCalls,10);
 console.log('Daily CAS admission, UTC boundary, shared reservation and missing-metering cap tested');
+
+// The external workflow body is smaller than the provider's expanded envelope.
+// Reserve 6,000 bytes for four pages; reader-value-v3 uses 4,946 before text.
+const article=(body:string)=>'<article>'+body+'</article>';
+const escapedBytes=(s:string)=>Buffer.byteLength(JSON.stringify(s))-2;
+const triageSha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const jp='あ'.repeat(833);
+for(const t of [jp,jp+'x'])assert.equal(publicExcerpt(article(t)),t); // 2499 / 2500
+assert.ok(escapedBytes(publicExcerpt(article(jp+'xx'))!)<=2500); // 2501
+const ascii='ab'.repeat(1500);
+assert.equal(publicExcerpt(article(ascii)),ascii.slice(0,650)+' … '+ascii.slice(1220,1780)+' … '+ascii.slice(-550));
+const longRows=['日','"\\','😀','字🌱"\\'].map(c=>'冒頭'+c.repeat(1301)+'中間'+c.repeat(1301)+'結論');
+const four=urls.slice(0,4);
+let stamp=Date.parse('2026-12-16T01:00:00Z'),wireCalls=0,denyInput=false;
+const fitScan=createEditorialTriage({tokenProvider:async()=> 'fixture-jwt',freeOnly:'confirmed-free'},async(input,init)=>{
+  const i=four.indexOf(String(input));
+  if(i>=0)return new Response(article(longRows[i]),{headers:{'content-type':'text/html'}});
+  wireCalls++;
+  const wire=String(init?.body),sent:string[]=JSON.parse(wire).excerpts;
+  assert.ok(Buffer.byteLength(wire)<=16000);
+  assert.ok(6000+sent.reduce((n,s)=>n+escapedBytes(s),0)<=16000);
+  for(const s of sent){
+    assert.ok(escapedBytes(s)<=2500&&s.length<=1800);
+    assert.doesNotMatch(s,/[\uD800-\uDFFF]/u);
+    assert.match(s,/^冒頭.* … .*中間.* … .*結論$/u);
+  }
+  if(denyInput)return Response.json({reason:'INPUT_LIMIT'},{status:400});
+  return Response.json({mode:'advisory',advisoryOnly:true,results:sent.map(()=>({valueRisk:.4,claimRisk:.3}))});
+},()=>new Date(stamp));
+const fitted=await fitScan(origin,four);
+assert.equal(fitted.scored,4);assert.equal(wireCalls,1);
+for(const [i,url] of four.entries()){
+  const v=fitted.visits!.find(v=>v.key===canonicalKey(url))!;
+  assert.equal(v.fullSha,triageSha(longRows[i]));
+  assert.equal(v.excerptSha,triageSha(publicExcerpt(article(longRows[i]))!));
+}
+stamp+=31*86400000;
+const revisit=await fitScan(origin,four,fitted);
+assert.equal(revisit.reused,4);assert.equal(wireCalls,1);
+// Same article, different sample: neither re-label an old score nor resurrect it on failure.
+stamp+=31*86400000;
+const obsolete=revisit.visits![0];
+obsolete.excerptSha=triageSha('legacy-sample');
+denyInput=true;
+const stale=await fitScan(origin,four,revisit);
+assert.equal(stale.reason,'portal_http_400_INPUT_LIMIT');
+assert.equal(stale.reused,3);assert.equal(wireCalls,2);
+assert.ok(!stale.visits!.some(v=>v.key===obsolete.key));
+assert.ok(!stale.queue.some(v=>canonicalKey(v.url)===obsolete.key));
+console.log('Four-page JSON envelope, Unicode windows, hashes, stale sample and no-retry behavior tested');

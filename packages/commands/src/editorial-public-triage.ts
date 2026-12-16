@@ -113,6 +113,35 @@ export function selectPages(urls:string[],cursor:string|null) {
   return [...sorted.slice(offset),...sorted.slice(0,offset)].slice(0,MAX_PAGES);
 }
 function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??' '));}
+// The Portal adds two questions per page before its 16,000-byte provider gate.
+// Four samples leave 6,000 bytes for that envelope (reader-value-v3 uses 4,946).
+// Bound the JSON string *contents*, not raw UTF-8 or the smaller workflow body.
+const EXCERPT_JSON_BYTES=2500;
+const jsonTextBytes=(s:string)=>Buffer.byteLength(JSON.stringify(s))-2;
+function fitEditorialExcerpt(text:string,original:string){
+  // Preserve the original sample and cache key wherever possible.
+  if(jsonTextBytes(original)<=EXCERPT_JSON_BYTES&&!/[\uD800-\uDFFF]/u.test(original))return original;
+  const separator=' … ',part=Math.floor((EXCERPT_JSON_BYTES-2*jsonTextBytes(separator))/3);
+  const take=(window:string,tail=false,budget=part)=>{
+    // A UTF-16 window can start/end inside a pair. Never send half a code point.
+    const chars=Array.from(window.replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g,''));
+    const kept:string[]=[];
+    for(const c of tail?chars.reverse():chars){
+      budget-=jsonTextBytes(c);
+      if(budget<0)break;
+      kept.push(c);
+    }
+    return (tail?kept.reverse():kept).join('');
+  };
+  let mid=Math.floor(text.length/2);
+  if(/[\uDC00-\uDFFF]/.test(text[mid]))mid--;
+  const third=Math.floor(text.length/3),half=Math.min(280,Math.floor(third/2));
+  return [
+    take(text.slice(0,Math.min(650,third))),
+    take(text.slice(mid-half,mid),true,part/2)+take(text.slice(mid,mid+half),false,part/2),
+    take(text.slice(-Math.min(550,third)),true)
+  ].join(separator);
+}
 function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
@@ -130,10 +159,11 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   if(/(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:api[_ -]?key|password|access[_ -]?token|マイナンバー|電話番号|生年月日|住所|本名|病歴|患者氏名)\s*[:：]|\b(?:\d[ -]?){13,19}\b)/i.test(text))return null;
   // Uniform bounded excerpt, not an entire article. Middle/end reduce lead-only bias.
   const fullSha=createHash('sha256').update(text).digest('hex');
-  if(text.length<=MAX_EXCERPT&&Buffer.byteLength(text)<=3000)return {excerpt:text,fullSha};
   const clip=(s:string,max:number)=>{let n=0,out='';for(const char of s){n+=Buffer.byteLength(char);if(n>max)break;out+=char;}return out;};
   const mid=Math.floor(text.length/2);
-  return {excerpt:clip(text.slice(0,650),980)+' … '+clip(text.slice(mid-280,mid+280),980)+' … '+clip(text.slice(-550),980),fullSha};
+  const original=text.length<=MAX_EXCERPT&&Buffer.byteLength(text)<=3000?text:
+    clip(text.slice(0,650),980)+' … '+clip(text.slice(mid-280,mid+280),980)+' … '+clip(text.slice(-550),980);
+  return {excerpt:fitEditorialExcerpt(text,original),fullSha};
 }
 export function publicExcerpt(html:string){return publicBody(html)?.excerpt??null;}
 async function readBounded(res:Response) {
@@ -192,10 +222,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
         if(!s){remember(u,old?{...old,unavailable:true}:{unavailable:true});continue;}
-        if(old?.fullSha===s.fullSha&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
+        if(old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt);base.reused!++;continue;
         }
-        if(old?.fullSha&&old.fullSha!==s.fullSha){
+        if(old?.fullSha&&(old.fullSha!==s.fullSha||old.excerptSha!==s.excerptSha)){
           // An invalidated score must not reappear from the retained ledger if scoring fails.
           qmap.delete(canonicalKey(u));history.delete(canonicalKey(u));
         }
