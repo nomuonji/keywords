@@ -1,0 +1,133 @@
+import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
+
+export const CLEF_REPAIR_POLICY = 'clef-repair-v1';
+export const CLEF_REPAIR_RUBRIC = 'reader-value-v3';
+export const CLEF_REPAIR_MAX_VALUE_RISK = 0.10;
+const DAY = 86_400_000;
+const deferrals = new Set(['render_unavailable','content_changed','rubric_unconfirmed']);
+const hash = /^[0-9a-f]{64}$/;
+const keyShape = /^[0-9a-f]{32}$/;
+type KeyForUrl = (url: string) => string;
+export type QueueRoutingInputs = { heldLookupComplete: boolean; releaseLookupComplete: boolean; manuallyHeldKeys?: ReadonlySet<string> };
+// Only observation and hold facts are stored. Candidate lists and their totals
+// are derived from the same historic rows and receipt ledger at read time.
+export type QueueRoutingEvidence = {
+  policyVersion: typeof CLEF_REPAIR_POLICY;
+  rubricVersion: typeof CLEF_REPAIR_RUBRIC;
+  capturedAt: string;
+  inventoryComplete: boolean;
+  heldLookupComplete: boolean;
+  releaseLookupComplete: boolean;
+  unscoredInInventory: number;
+  heldInScope: number;
+  heldScoreKeys: string[];
+  manualHoldKeys: string[];
+};
+type Reason = 'not_in_observed_inventory' | 'hold_lookup_incomplete' | 'rubric_unconfirmed' | 'public_text_unverified' | 'render_unavailable' | 'content_changed' | 'release_after_observation' | 'release_lookup_incomplete';
+export type QueueCounts = { actionable: number; recheck: number; clefPassCurrent: number; held: number };
+type Routing = {
+  policyVersion: typeof CLEF_REPAIR_POLICY; rubricVersion: typeof CLEF_REPAIR_RUBRIC; valueRiskMax: number;
+  coverage: 'sampled' | 'partial' | 'unavailable';
+  capturedAt: string | null; counts: QueueCounts | null; activeReviewQueue: ReviewCandidate[];
+  recheckSample: {url:string; reason:Reason}[];
+};
+
+export function isNativeRepairRubric(json: any): boolean {
+  return json?.mode === 'advisory' && json.advisoryOnly === true &&
+    json.model === '@cf/cloudflare/clef-flash' && json.check === 'editorial_quality_check' &&
+    json.primaryRisk === 'valueRisk' && json.rubricVersion === CLEF_REPAIR_RUBRIC;
+}
+
+export function prepareEditorialQueueEvidence(
+  raw: EditorialTriage, visibleKeys: ReadonlySet<string>, blockedKeys: ReadonlySet<string>,
+  recentVerifiedAt: ReadonlyMap<string, number> | undefined, flags: QueueRoutingInputs,
+  inventoryComplete: boolean, keyForUrl: KeyForUrl, previous?: EditorialTriage,
+): EditorialTriage {
+  const at = Date.parse(raw.capturedAt);
+  const scoredKeys = new Set(raw.queue.map(q => keyForUrl(q.url)));
+  const knownKeys = new Set([...visibleKeys, ...scoredKeys]);
+  // A missing entry in a bounded recent feed cannot clear a prior manual hold.
+  // Only the site's observed score/eligible set influences its current held count.
+  const evidence = previous?.queueRouting?.policyVersion===CLEF_REPAIR_POLICY ? previous.queueRouting : undefined;
+  const rememberedHolds = Array.isArray(evidence?.manualHoldKeys) ? evidence.manualHoldKeys : [];
+  const manualHolds = new Set([...rememberedHolds,...(flags.manuallyHeldKeys??[])].filter(k=>keyShape.test(k)));
+  const held = new Set([...knownKeys].filter(k => blockedKeys.has(k) || manualHolds.has(k)));
+  const priorObservations = new Map((evidence ? previous?.visits ?? [] : []).map(v=>[v.key,v.routingObservation]));
+  const visits = raw.visits?.map(v => {
+    const { routingObservation: priorDuringWrite, ...receipt } = v;
+    if (v.scoreRubricVersion !== CLEF_REPAIR_RUBRIC) return receipt;
+    const prior = priorObservations.get(v.key);
+    // A bounded or later complete feed omitting a prior deployment cannot unpublish it.
+    const lastKnownReleaseAt = [prior?.lastKnownReleaseAt,priorDuringWrite?.lastKnownReleaseAt,recentVerifiedAt?.get(v.key)]
+      .reduce<number|undefined>((max,t)=>typeof t==='number'&&Number.isFinite(t)&&t>0&&t<=at?Math.max(max??0,t):max,undefined);
+    const inventorySeenAt = visibleKeys.has(v.key) ? raw.capturedAt : priorDuringWrite?.inventorySeenAt ?? prior?.inventorySeenAt;
+    if(!inventorySeenAt)return receipt;
+    return {...receipt,routingObservation:{inventorySeenAt,...(lastKnownReleaseAt!==undefined?{lastKnownReleaseAt}:{})}};
+  });
+  return {
+    ...raw, ...(visits ? {visits} : {}),
+    queueRouting: {
+      policyVersion: CLEF_REPAIR_POLICY, rubricVersion: CLEF_REPAIR_RUBRIC, capturedAt: raw.capturedAt,
+      inventoryComplete: inventoryComplete && visibleKeys.size > 0,
+      heldLookupComplete: flags.heldLookupComplete,
+      releaseLookupComplete: flags.releaseLookupComplete,
+      unscoredInInventory: [...visibleKeys].filter(k => !scoredKeys.has(k) && !held.has(k)).length,
+      heldInScope: held.size, heldScoreKeys: [...held].filter(k => scoredKeys.has(k)).sort(), manualHoldKeys:[...manualHolds].sort(),
+    },
+  };
+}
+
+const unitRisk = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
+const nonnegativeInt = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+
+export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyForUrl, now = Date.now()): Routing {
+  const head = { policyVersion: CLEF_REPAIR_POLICY, rubricVersion: CLEF_REPAIR_RUBRIC, valueRiskMax: CLEF_REPAIR_MAX_VALUE_RISK } as const;
+  const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[]};
+  const e = raw.queueRouting, captured = Date.parse(raw.capturedAt);
+  if (!e || e.policyVersion !== CLEF_REPAIR_POLICY || e.rubricVersion !== CLEF_REPAIR_RUBRIC ||
+      e.capturedAt !== raw.capturedAt || !Number.isFinite(captured) || now < captured || now - captured > 2*DAY ||
+      typeof e.inventoryComplete !== 'boolean' || typeof e.heldLookupComplete !== 'boolean' ||
+      typeof e.releaseLookupComplete !== 'boolean' || !nonnegativeInt(e.unscoredInInventory) || !nonnegativeInt(e.heldInScope) ||
+      !Array.isArray(e.heldScoreKeys) || e.heldScoreKeys.length > e.heldInScope ||
+      e.heldScoreKeys.some(k => typeof k !== 'string' || !keyShape.test(k)) || new Set(e.heldScoreKeys).size !== e.heldScoreKeys.length ||
+      !Array.isArray(raw.queue) || !Array.isArray(raw.visits) || raw.inventoryCount === 0) return unknown;
+  const held = new Set(e.heldScoreKeys);
+  const visits = new Map(raw.visits.map(v => [v.key, v]));
+  const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
+  let recheck = e.unscoredInInventory, clefPassCurrent = 0;
+  for (const q of raw.queue) {
+    const key = keyForUrl(q.url);
+    if (!key || seen.has(key)) return unknown;
+    seen.add(key);
+    if (held.has(key)) continue;
+    const v = visits.get(key), observation = v?.routingObservation;
+    const visited = Date.parse(v?.at ?? ''), scored = Date.parse(v?.scoredAt ?? '');
+    let reason: Reason | undefined;
+    if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
+    else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;
+    else if (v?.scoreRubricVersion !== CLEF_REPAIR_RUBRIC) reason = 'rubric_unconfirmed';
+    else if (observation?.inventorySeenAt !== e.capturedAt) reason = 'not_in_observed_inventory';
+    else if (Number.isFinite(observation.lastKnownReleaseAt) && observation.lastKnownReleaseAt! > visited) reason = 'release_after_observation';
+    else if (visited !== captured && !e.releaseLookupComplete) reason = 'release_lookup_incomplete';
+    else if (v.unavailable || !Number.isFinite(visited) || !Number.isFinite(scored) || scored > visited ||
+       visited > captured || captured - visited >= 30*DAY || !hash.test(v.fullSha ?? '') || !hash.test(v.excerptSha ?? '') ||
+       q.observedAt !== v.at || q.excerptSha !== v.excerptSha || !unitRisk(q.valueRisk) || !unitRisk(q.claimRisk) ||
+       q.valueRisk !== v.valueRisk || q.claimRisk !== v.claimRisk) reason = 'public_text_unverified';
+    // A failed or unattempted run cannot carry historical public-content proof,
+    // except a normal (fully observed) cooldown. Exact fresh reads can still count.
+    else if (visited !== captured && (raw.status === 'failed' || raw.reason && raw.reason !== 'recently_checked_or_deferred')) reason = 'public_text_unverified';
+    if (reason) {
+      recheck++;
+      if (recheckSample.length < 24) recheckSample.push({url:q.url,reason});
+    } else if (q.valueRisk <= CLEF_REPAIR_MAX_VALUE_RISK) clefPassCurrent++;
+    else activeReviewQueue.push(q);
+  }
+  if ([...held].some(k => !seen.has(k))) return unknown;
+  activeReviewQueue.sort((a,b) => b.valueRisk-a.valueRisk || a.url.localeCompare(b.url));
+  return {
+    ...head, capturedAt: e.capturedAt,
+    coverage: recheck > 0 || e.heldInScope > 0 || !e.inventoryComplete || !e.heldLookupComplete || !e.releaseLookupComplete ? 'partial' : 'sampled',
+    counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
+    activeReviewQueue, recheckSample,
+  };
+}

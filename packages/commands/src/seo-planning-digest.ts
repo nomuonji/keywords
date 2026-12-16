@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import { firestore, value } from '../../db/src/firestore.js';
+import { canonicalKey } from './editorial-public-triage.js';
+import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 
 function decode(doc: any) {
   return {
@@ -19,7 +21,12 @@ export async function seoPlanningDigestGet(input: unknown) {
   const { siteId } = z.object(seoPlanningDigestGetShape).strict().parse(input);
   try {
     const doc = await firestore(`/seoPlanningDigests/${siteId}`);
-    return decode(doc);
+    const digest = decode(doc);
+    if (digest.editorialTriage) {
+      const triage = digest.editorialTriage;
+      digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
+    }
+    return digest;
   } catch (error: any) {
     if (Number(error?.status) === 404) return { siteId, digest: null };
     throw error;
@@ -31,6 +38,8 @@ export async function seoPlanningDigestList(input: unknown) {
   const result = await firestore(`/seoPlanningDigests?pageSize=${args.limit}&orderBy=generatedAt%20desc`);
   const items = (result.documents ?? []).map((doc: any) => {
     const digest = decode(doc);
+    const triage = digest.editorialTriage;
+    const repair = triage ? readEditorialRepairRouting(triage,canonicalKey) : null;
     return {
       siteId: digest.siteId,
       repository: digest.repository,
@@ -42,7 +51,7 @@ export async function seoPlanningDigestList(input: unknown) {
       selectedCount: digest.selectedCount,
       notObservedInComplete90dGscCount: digest.notObservedInComplete90dGscCount,
       statuses: digest.statuses,
-      ...(digest.editorialTriage ? { editorialTriage: {status: digest.editorialTriage.status, capturedAt: digest.editorialTriage.capturedAt, inventoryCount: digest.editorialTriage.inventoryCount, attempted: digest.editorialTriage.attempted, scored: digest.editorialTriage.scored, eligibleCount: digest.editorialTriage.eligibleCount ?? null, excludedCount: digest.editorialTriage.excludedCount ?? null, taskSuppressed: digest.editorialTriage.taskSuppressed ?? null, reused: digest.editorialTriage.reused ?? 0, deferred: digest.editorialTriage.deferred ?? 0, inputTokens: digest.editorialTriage.inputTokens ?? null, estimatedNeurons: digest.editorialTriage.estimatedNeurons ?? null, batchLimit: digest.editorialTriage.batchLimit ?? null, queued: digest.editorialTriage.queue?.length ?? 0, highestRisk: Math.max(0,...(digest.editorialTriage.queue??[]).map((q:any)=>Math.max(q.valueRisk,q.claimRisk))), reason: digest.editorialTriage.reason ?? null} } : {}),
+      ...(digest.editorialTriage ? { editorialTriage: {status: digest.editorialTriage.status, capturedAt: digest.editorialTriage.capturedAt, inventoryCount: digest.editorialTriage.inventoryCount, attempted: digest.editorialTriage.attempted, scored: digest.editorialTriage.scored, eligibleCount: digest.editorialTriage.eligibleCount ?? null, excludedCount: digest.editorialTriage.excludedCount ?? null, taskSuppressed: digest.editorialTriage.taskSuppressed ?? null, reused: digest.editorialTriage.reused ?? 0, deferred: digest.editorialTriage.deferred ?? 0, inputTokens: digest.editorialTriage.inputTokens ?? null, estimatedNeurons: digest.editorialTriage.estimatedNeurons ?? null, batchLimit: digest.editorialTriage.batchLimit ?? null, queued: repair?.counts?.actionable ?? null, historicalScoredRows: triage.queue?.length ?? 0, repairQueue:repair&&{policyVersion:repair.policyVersion,rubricVersion:repair.rubricVersion,valueRiskMax:repair.valueRiskMax,coverage:repair.coverage,capturedAt:repair.capturedAt,counts:repair.counts}, highestRisk: Math.max(0,...(digest.editorialTriage.queue??[]).map((q:any)=>Math.max(q.valueRisk,q.claimRisk))), reason: digest.editorialTriage.reason ?? null} } : {}),
       ...(digest.editorialSourceScan ? { editorialSourceScan: { status: digest.editorialSourceScan.status, capturedAt: digest.editorialSourceScan.capturedAt, candidateFiles: digest.editorialSourceScan.candidateFiles, sampledFiles: digest.editorialSourceScan.sampledFiles, readFiles: digest.editorialSourceScan.readFiles, flaggedFiles: digest.editorialSourceScan.flagged?.length ?? 0, reason: digest.editorialSourceScan.reason ?? null } } : {}),
       ...(digest.bing ? { bing: { status: digest.bing.status, capturedAt: digest.bing.capturedAt, reason: digest.bing.reason ?? null, enrollment: digest.bing.enrollment ?? null, crawl: digest.bing.crawl?.data?.latest ?? null, lastDate: digest.bing.rank?.data?.lastDate ?? null, windows: Object.fromEntries(['current7','previous7','current28','previous28','trailing90'].flatMap(key => { const w = digest.bing.rank?.data?.windows?.[key]; return w ? [[key, { status: w.status, start: w.start, end: w.end, observedDays: w.observedDays, expectedDays: w.expectedDays, metrics: w.metrics ? { clicks: w.metrics.clicks, impressions: w.metrics.impressions, ctr: w.metrics.ctr } : null }]] : []; })) } } : {})
     };
