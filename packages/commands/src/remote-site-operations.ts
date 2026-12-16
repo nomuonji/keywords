@@ -1173,6 +1173,18 @@ export async function seoTaskCreate(input: unknown) {
 }
 
 export async function seoTaskList(input: unknown) {
+  const result = await readSeoTaskList(input);
+  return { items: result.items.slice(0, result.limit) };
+}
+
+// Internal daily classifier only. The existing status query has already read,
+// normalized and validated these rows before applying the public output limit.
+// Do not turn this into a public MCP action or add Task reads.
+export async function seoTaskEditorialHoldsRead(status:'proposed'|'ready'|'issued'|'in_progress') {
+  return (await readSeoTaskList({status,limit:100})).items;
+}
+
+async function readSeoTaskList(input: unknown) {
   const args = z.object(seoTaskListShape).strict().parse(input);
   let items: SeoTaskRecord[];
   const matches: Array<[string, unknown]> = [];
@@ -1199,8 +1211,8 @@ export async function seoTaskList(input: unknown) {
     (!args.taskType || task.taskType === args.taskType) &&
     (!args.status || task.status === args.status) &&
     (!args.deploymentVerificationStatus || task.deploymentVerification.status === args.deploymentVerificationStatus)
-  ).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, args.limit);
-  return { items };
+  ).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return { items, limit:args.limit };
 }
 
 export async function seoTaskClaim(input: unknown) {

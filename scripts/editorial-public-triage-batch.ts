@@ -1,5 +1,5 @@
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
-import { siteRegistryList, siteArticleList, seoTaskList } from '../packages/commands/src/remote-site-operations.js';
+import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
@@ -40,9 +40,8 @@ let taskLookup='complete';
 // Read the existing active queue once for the entire portfolio, not per page/site.
 for(const status of ['proposed','ready','issued','in_progress'] as const){
   try{
-    const r=await seoTaskList({status,limit:100});
-    if(r.items.length===100)taskLookup='partial';
-    for(const t of r.items){holdTaskTargets(blocked,t);if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);}
+    // No other Task query is added: use the full result of the existing capped status query.
+    for(const t of await seoTaskEditorialHoldsRead(status)){holdTaskTargets(blocked,t);if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);}
   }catch{taskLookup='partial';}
 }
 // One bounded recent Task feed read per existing daily run. Do not scan
@@ -102,6 +101,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const mask=Object.keys(patch).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
-      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,queued:result.queue.length,repairQueue:readEditorialRepairRouting(result,canonicalKey).counts,reason:result.reason??null,sourceFallback:source?.status??null}));
+      const repair=readEditorialRepairRouting(result,canonicalKey);
+      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,reason:result.reason??null,sourceFallback:source?.status??null}));
     }catch{console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }

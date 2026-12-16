@@ -41,22 +41,28 @@ export function isNativeRepairRubric(json: any): boolean {
 export function prepareEditorialQueueEvidence(
   raw: EditorialTriage, visibleKeys: ReadonlySet<string>, blockedKeys: ReadonlySet<string>,
   recentVerifiedAt: ReadonlyMap<string, number> | undefined, flags: QueueRoutingInputs,
-  inventoryComplete: boolean, keyForUrl: KeyForUrl, previous?: QueueRoutingEvidence,
+  inventoryComplete: boolean, keyForUrl: KeyForUrl, previous?: EditorialTriage,
 ): EditorialTriage {
   const at = Date.parse(raw.capturedAt);
   const scoredKeys = new Set(raw.queue.map(q => keyForUrl(q.url)));
   const knownKeys = new Set([...visibleKeys, ...scoredKeys]);
   // A missing entry in a bounded recent feed cannot clear a prior manual hold.
   // Only the site's observed score/eligible set influences its current held count.
-  const rememberedHolds = previous?.policyVersion===CLEF_REPAIR_POLICY && Array.isArray(previous.manualHoldKeys) ? previous.manualHoldKeys : [];
+  const evidence = previous?.queueRouting?.policyVersion===CLEF_REPAIR_POLICY ? previous.queueRouting : undefined;
+  const rememberedHolds = Array.isArray(evidence?.manualHoldKeys) ? evidence.manualHoldKeys : [];
   const manualHolds = new Set([...rememberedHolds,...(flags.manuallyHeldKeys??[])].filter(k=>keyShape.test(k)));
   const held = new Set([...knownKeys].filter(k => blockedKeys.has(k) || manualHolds.has(k)));
+  const priorObservations = new Map((evidence ? previous?.visits ?? [] : []).map(v=>[v.key,v.routingObservation]));
   const visits = raw.visits?.map(v => {
-    const { routingObservation: _prior, ...receipt } = v;
-    if (v.scoreRubricVersion !== CLEF_REPAIR_RUBRIC || !visibleKeys.has(v.key)) return receipt;
-    const release = recentVerifiedAt?.get(v.key);
-    const lastKnownReleaseAt = Number.isFinite(release) && release! <= at ? release : undefined;
-    return { ...receipt, routingObservation: { inventorySeenAt: raw.capturedAt, ...(lastKnownReleaseAt !== undefined ? { lastKnownReleaseAt } : {}) } };
+    const { routingObservation: priorDuringWrite, ...receipt } = v;
+    if (v.scoreRubricVersion !== CLEF_REPAIR_RUBRIC) return receipt;
+    const prior = priorObservations.get(v.key);
+    // A bounded or later complete feed omitting a prior deployment cannot unpublish it.
+    const lastKnownReleaseAt = [prior?.lastKnownReleaseAt,priorDuringWrite?.lastKnownReleaseAt,recentVerifiedAt?.get(v.key)]
+      .reduce<number|undefined>((max,t)=>typeof t==='number'&&Number.isFinite(t)&&t>0&&t<=at?Math.max(max??0,t):max,undefined);
+    const inventorySeenAt = visibleKeys.has(v.key) ? raw.capturedAt : priorDuringWrite?.inventorySeenAt ?? prior?.inventorySeenAt;
+    if(!inventorySeenAt)return receipt;
+    return {...receipt,routingObservation:{inventorySeenAt,...(lastKnownReleaseAt!==undefined?{lastKnownReleaseAt}:{})}};
   });
   return {
     ...raw, ...(visits ? {visits} : {}),

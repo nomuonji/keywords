@@ -183,7 +183,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const visible=inventory.filter(u=>articleRoute(u)!=='utility');
     const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
     const finish=(result:EditorialTriage)=>options.queueRouting?
-      prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous?.queueRouting):result;
+      prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&(options.queueRouting||!blocked.has(canonicalKey(u)))&&(options.complete===false||valid.has(canonicalKey(u)));
     const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt)) );
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
@@ -196,7 +196,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return finish({...base,reason:'local_or_sanitized_review_required'});
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
     if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return finish({...base,reason:'run_budget_or_provider_stop'});
-    const selection=selectEligible(eligible,base.cursor,visits,at,limit,base.routeCursors);
+    // Make previously successful unversioned rows available to the same bounded
+    // rotation. Do not bypass the existing 7-day retry for a recorded failure.
+    const rotationVisits=options.queueRouting?visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC?
+      {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v):visits;
+    const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors);
     const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,options.recentVerifiedAt??new Map(),at,limit);
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
@@ -204,7 +208,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
     const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
-      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:{})});
+      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
       qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
     };
     let reason:string|undefined, cursor=base.cursor;

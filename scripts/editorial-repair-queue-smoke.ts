@@ -68,8 +68,28 @@ assert.deepEqual(get(unscored,now).counts,expected(2,0,2,1));
 const releaseAfter=await plan(now)(origin,all,initial,{complete:true,limit:1,recentVerifiedAt:new Map([[canonicalKey(a),now-300]]),queueRouting:flags});
 assert.deepEqual(get(releaseAfter,now).counts,expected(2,1,1,0));
 assert.ok(get(releaseAfter,now).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
+const noInventory=await plan(now+1000)(origin,[b],releaseAfter,{complete:false,queueRouting:{...flags,releaseLookupComplete:false}});
+const feedMovedOn=await plan(now+2000)(origin,all,noInventory,{complete:true,queueRouting:flags});
+assert.equal(feedMovedOn.visits?.find(v=>v.key===canonicalKey(a))?.routingObservation?.lastKnownReleaseAt,now-300);
+assert.deepEqual(get(feedMovedOn,now+2000).counts,expected(2,1,1,0));
+assert.ok(get(feedMovedOn,now+2000).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
 
 scores=[.04];
+fields={rubricVersion:'reader-value-v2'};
+const legacy=await plan()(origin,[a],undefined);
+assert.equal(legacy.visits?.[0].unavailable,undefined);
+fields={};
+const migrate=await plan(now)(origin,[a],legacy,{queueRouting:flags});
+assert.equal(migrate.attempted,1);
+assert.deepEqual(get(migrate,now).counts,expected(0,0,1,0));
+fields={rubricVersion:'reader-value-v2'};
+const rollback=await plan(now)(origin,[a],legacy,{queueRouting:flags});
+assert.equal(rollback.attempted,1);
+assert.equal(rollback.visits?.[0].pendingScoreReason,'rubric_unconfirmed');
+fields={};
+const retryBackoff=await plan(now+DAY)(origin,[a],rollback,{queueRouting:flags});
+assert.equal(retryBackoff.attempted,0);
+assert.deepEqual(get(retryBackoff,now+DAY).counts,expected(0,1,0,0));
 for(const metadata of [{rubricVersion:'reader-value-v2'},{rubricVersion:undefined},{check:'other'},{primaryRisk:'claimRisk'},{model:'other'}]){
   fields=metadata;
   const old=await plan()(origin,[a],undefined,{queueRouting:flags});
