@@ -145,6 +145,19 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
       siteRows.some(item=>isRecord(item)&&item.siteStatus==='active'&&(item.status!=='sampled'||item.coverage!=='sampled'||item.counts===null)))) return false;
   if (raw.totals !== null && (!isRecord(raw.totals) || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
       !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
+  if (raw.status === 'complete') {
+    const summed = siteRows.reduce((sum, item) => {
+      if (!isRecord(item) || item.siteStatus !== 'active' || !isRecord(item.counts)) return sum;
+      return {
+        actionable: sum.actionable + Number(item.counts.actionable),
+        recheck: sum.recheck + Number(item.counts.recheck),
+        clefPassCurrent: sum.clefPassCurrent + Number(item.counts.clefPassCurrent),
+        held: sum.held + Number(item.counts.held),
+      };
+    }, {actionable:0,recheck:0,clefPassCurrent:0,held:0});
+    if (!isRecord(raw.totals) || raw.totals.actionable !== summed.actionable || raw.totals.recheck !== summed.recheck ||
+        raw.totals.clefPassCurrent !== summed.clefPassCurrent || raw.totals.held !== summed.held) return false;
+  }
   if (raw.status === 'partial' && (raw.totals !== null ||
       siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').every(item=>isRecord(item)&&item.status==='sampled'&&item.coverage==='sampled'&&item.counts!==null))) return false;
   return true;
@@ -169,6 +182,12 @@ export async function readEditorialPortfolioReceipt(
 }
 
 
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  if (isRecord(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+}
+
 /** One receipt GET plus one compare-and-set PATCH; verify the PATCH response itself. */
 export async function persistEditorialPortfolioReceipt(
   receipt: EditorialPortfolioReceipt,
@@ -179,6 +198,6 @@ export async function persistEditorialPortfolioReceipt(
   if (!current?.updateTime) throw new Error('missing_budget_update_time');
   const saved = await patchDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH,current.updateTime,receipt);
   if (!saved?.updateTime || saved.updateTime === current.updateTime ||
-      !isRecord(saved.receipt) || saved.receipt.runId !== receipt.runId) throw new Error('portfolio_receipt_write_not_confirmed');
+      !isReceipt(saved.receipt) || stableJson(saved.receipt) !== stableJson(receipt)) throw new Error('portfolio_receipt_write_not_confirmed');
   return {readDocuments:1,writes:1,updateTime:saved.updateTime};
 }
