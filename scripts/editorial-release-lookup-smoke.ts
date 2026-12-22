@@ -66,3 +66,40 @@ assert.throws(()=>validateVerifiedReleaseTasks(Array.from({length:VERIFIED_RELEA
 const fails=createVerifiedReleaseLookup(async()=>{throw new Error('firestore_unavailable');});
 await assert.rejects(()=>fails(now),/firestore_unavailable/);
 console.log('editorial verified-release lookup smoke: ok');
+
+import { field } from '../packages/db/src/firestore.js';
+import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
+import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
+import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+
+{
+ const origin='https://test.antonbase.com',site='test',url=origin+'/articles/one/',key=canonicalKey(url);
+ const seenAt='2026-12-22T10:00:00Z',capture='2026-12-22T11:00:00Z',time='2026-12-22T12:00:00Z',now=Date.parse(time),sha='1'.repeat(64);
+ const row={url,observedAt:seenAt,excerptSha:sha,valueRisk:.18,claimRisk:.32};
+ const raw:any={status:'sampled',inventoryCount:1,capturedAt:capture,queue:[row],visits:[{key,at:seenAt,scoredAt:seenAt,fullSha:sha,excerptSha:sha,valueRisk:.18,claimRisk:.32,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:capture}}],queueRouting:{policyVersion:'clef-repair-v1',rubricVersion:'reader-value-v3',capturedAt:capture,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+ const task={siteId:site,status:'superseded',targetUrls:[url],history:[{event:'ready'}],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}};
+ const doc=(o:any=task,n=1)=>({document:{name:'projects/p/databases/d/documents/seoTasks/'+n,fields:Object.fromEntries(Object.entries(o).map(([k,v])=>[k,field(v)]))},readTime:time});
+ let calls=0;
+ const lookup=(response:any,triage=raw)=>siteEditorialWorklist(site,origin,triage,async q=>{
+   calls++;assert.equal(q.structuredQuery.where.fieldFilter.value.stringValue,site);assert.equal(q.structuredQuery.limit,100);return response;
+ },now);
+ assert.equal(readEditorialRepairRouting(raw,canonicalKey,now).counts?.actionable,0);
+ assert.deepEqual((await lookup([doc()])).activeReviewQueue,[row]);
+ assert.equal(readEditorialRepairRouting(raw,canonicalKey,now).counts?.actionable,0);
+ const fail=(result:any)=>assert.equal(result.activeReviewQueue.length,0);
+ for(const bad of [[],[{readTime:time}],[{bad:1}],[doc({...task,siteId:'elsewhere'})],[doc({...task,history:null})],
+   [doc({...task,deploymentVerification:{status:'unknown'}})],[doc({...task,gitOperationCheckpoint:{phase:'unexpected'}})],
+   [doc({...task,status:'completed'})],[doc({...task,gitOperationCheckpoint:{phase:'handed_off'}})],[doc({...task,status:'in_progress'})],[doc({...task,status:'cancelled',history:[{event:'permission_denied'}]})],
+   [doc({...task,gitOperationCheckpoint:{phase:'review_required'}})],
+   [doc({...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:origin+'/',checkedAt:capture,deployedCommitSha:'1'.repeat(40)}})],
+   [doc(),doc()],[{...doc(),skippedResults:1}],Array.from({length:100},(_,i)=>doc(task,i+1))])fail(await lookup(bad));
+ const malformed=doc();malformed.document.fields.history={arrayValue:{unexpected:[]}};fail(await lookup([malformed]));
+ for(const defect of [{pendingScoreReason:'content_changed'},{unavailable:true},{fullSha:'broken'},{at:capture}]){
+   fail(await lookup([doc()],{...raw,visits:[{...raw.visits[0],...defect}]}));
+ }
+ fail(await lookup([doc()],{...raw,queueRouting:{...raw.queueRouting,heldScoreKeys:[key],manualHoldKeys:[key],heldInScope:1}}));
+ const before=calls;await lookup([],{...raw,queueRouting:{...raw.queueRouting,heldLookupComplete:true,releaseLookupComplete:true}});
+ await lookup([],{...raw,queue:[]});assert.equal(calls,before);
+ fail(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('offline')},now));
+ console.log('site-scoped editorial worklist: ok');
+}
