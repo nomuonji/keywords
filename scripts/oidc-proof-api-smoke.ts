@@ -30,12 +30,12 @@ const app=createOidcProofAppForTest(env,local);
 const mainPolicy={...p,ref:'refs/heads/main',sub:'repo:nomuonji/keywords:ref:refs/heads/main',
   workflow_ref:'nomuonji/keywords/.github/workflows/proof.yml@refs/heads/main'};
 const mainEnv={...env,OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(mainPolicy)};
-const mainProof=await token({ref:mainPolicy.ref,sub:mainPolicy.sub,workflow_ref:mainPolicy.workflow_ref});
-assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mainProof))).status,200);
-assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const request=(jwt:string,init:RequestInit={})=>new Request('https://preview.test/api/oidc-proof',{
   method:'POST',headers:{authorization:'Bearer '+jwt},...init
 });
+const mainProof=await token({ref:mainPolicy.ref,sub:mainPolicy.sub,workflow_ref:mainPolicy.workflow_ref});
+assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mainProof))).status,200);
+assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const good=await token(),res=await app.request(request(good));
 assert.equal(res.status,200);assert.deepEqual(await res.json(),{decision:'pass',runId:p.run_id});
 assert.equal(res.headers.get('cache-control'),'private, no-store');assert.equal(res.headers.get('x-content-type-options'),'nosniff');
