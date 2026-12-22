@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, SignJWT } from 'jose';
-import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../api/oidc-proof.js';
+import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../src/oidc-proof.js';
 
 const now=Math.floor(Date.now()/1000);
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:0x10001});
@@ -75,4 +75,4 @@ for(const opts of [
 const [signedHeader,signedPayload,signedSignature]=good.split('.');
 const tampered=[signedHeader,signedPayload,(signedSignature[0]==='A'?'B':'A')+signedSignature.slice(1)].join('.');
 assert.equal((await app.request(request(tampered))).status,404);
-console.log('preview OIDC proof API smoke passed (offline key injection; no production auth or Sites access)');
+console.log('offline OIDC proof verifier smoke passed (synthetic key injection; no runtime route)');

@@ -1,13 +1,12 @@
 /**
- * Default-off, preview-only OIDC proof endpoint. It returns an opaque proof
- * signal only: no roles, credentials, Sites access, task writes, Firestore,
- * replay state, or production authorization. Config comes only from server env.
+ * Offline-only OIDC proof verifier used by synthetic tests.
+ * This module is deliberately not mounted by any Vercel route; it creates no
+ * production endpoint, auth grant, role, Sites access, task write, or Firestore state.
  */
 import { Hono } from 'hono';
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { jwtVerify, type JWTVerifyGetKey } from 'jose';
 
 export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
-export const GITHUB_OIDC_JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
 const MAX_TOKEN_BYTES = 8192, MAX_CONFIG_BYTES = 4096, MAX_CONFIG_TTL = 86400, MAX_TOKEN_TTL = 600;
 type Env = Readonly<Record<string, string | undefined>>;
 type Policy = Readonly<{
@@ -30,7 +29,7 @@ function readPolicy(env:Env, now:number):Policy|null {
     const parsed:unknown=JSON.parse(raw);
     if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)) return null;
     const v=parsed as Record<string,unknown>;
-    if(Object.keys(v).length!==keys.length||keys.some(k=>!Object.hasOwn(v,k))||
+    if(Object.keys(v).length!==keys.length||keys.some(k=>!Object.prototype.hasOwnProperty.call(v,k))||
        keys.some(k=>typeof v[k]!=='string'||v[k].length<1||v[k].length>256)) return null;
     const p=v as unknown as Policy;
     if(!/^keywords-sites-oidc-proof-test-[A-Za-z0-9_-]{8,64}$/.test(p.audience)||
@@ -85,7 +84,5 @@ function createApp(env:Env,getKey:JWTVerifyGetKey) {
   return app;
 }
 
-/** Fixture-only dependency injection; this factory is not the configured server route. */
+/** Fixture-only app factory with injected synthetic key material. */
 export function createOidcProofAppForTest(env:Env,getKey:JWTVerifyGetKey) { return createApp(env,getKey); }
-const githubKeys=createRemoteJWKSet(new URL(GITHUB_OIDC_JWKS_URL),{timeoutDuration:5000});
-export default createApp(process.env,githubKeys);
