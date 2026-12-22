@@ -66,8 +66,11 @@ export function extractVerifiedReleaseDocuments(result: unknown): Record<string,
   if (result.length === 1) {
     const row = result[0];
     if (row && typeof row === 'object' && !Array.isArray(row) && !('document' in row)) {
-      const keys = Object.keys(row);
-      if (keys.length === 1 && keys[0] === 'readTime' && validIsoTime((row as Record<string, unknown>).readTime)) return [];
+      const value = row as Record<string, unknown>;
+      const keys = Object.keys(value);
+      const allowedEmptyKeys = new Set(['readTime', 'done']);
+      if (keys.includes('readTime') && keys.every(key => allowedEmptyKeys.has(key))
+        && validIsoTime(value.readTime) && (value.done === undefined || value.done === true)) return [];
       throw new Error('verified_release_lookup_invalid_result');
     }
   }
