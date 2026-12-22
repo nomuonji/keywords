@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   buildEditorialPortfolioReceipt,
   readEditorialPortfolioReceipt,
+  persistEditorialPortfolioReceipt,
   EDITORIAL_PORTFOLIO_RECEIPT_PATH,
 } from '../packages/commands/src/editorial-portfolio-receipt.js';
 
@@ -26,12 +27,8 @@ assert.equal(receipt.siteCount,25);
 assert.deepEqual(receipt.totals,{actionable:300,recheck:50,clefPassCurrent:75,held:0});
 assert.equal(receipt.observation,'latest_completed_triage_snapshot_not_live_state');
 assert.equal(receipt.activeSiteIds.length,25);
-const withPaused=buildEditorialPortfolioReceipt({runId:'daily-run-paused',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{id:'site-paused',status:'paused',repository:'owner/site-paused',productionUrl:'https://paused.example.test'}],observations});
-assert.equal(withPaused.status,'complete');
-assert.equal(withPaused.siteCount,26);
-assert.equal(withPaused.activeSiteCount,25);
-assert.equal(withPaused.sites.find(s=>s.siteId==='site-paused')?.status,'excluded');
-assert.equal(withPaused.sites.find(s=>s.siteId==='site-paused')?.counts,null);
+assert.equal(receipt.rosterScope,'active_site_registry_query_only');
+assert.deepEqual(receipt.unobservedStatuses,['planned','building','paused','archived']);
 
 // A full list performs 25 document reads; the routine receipt path performs
 // exactly one read and never fetches or materializes the per-site digests.
@@ -44,6 +41,7 @@ const view=await readEditorialPortfolioReceipt(async path=>{
 },now);
 assert.equal(fullListReads,25);
 assert.equal(receiptReads,1);
+assert.equal(view.receipt.rosterScope,'active_site_registry_query_only');
 assert.equal(view.status,'complete');
 if(view.status!=='complete')throw Error('expected_complete_receipt');
 assert.equal(view.receipt.totals?.clefPassCurrent,75);
@@ -82,4 +80,16 @@ assert.deepEqual(missing,{status:'unavailable',reason:'receipt_not_found',receip
 // event is known; no mutation is synthesized from the stale aggregate.
 assert.equal(view.receipt.observation,'latest_completed_triage_snapshot_not_live_state');
 
-console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListReads,receipt:receiptReads},reductionPercent:96,writeCadence:'one compact receipt after one daily run',partial:'unknown not zero',stale:'explicit',oldRubric:'unavailable'}));
+console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListReads,patrolReceipt:receiptReads,dailyReceiptWriteRead:writeReads,dailyReceiptWrite:writeCalls},reductionPercent:96,writeCadence:'one compact receipt after one daily run',partial:'unknown not zero',stale:'explicit',oldRubric:'unavailable'}));
+
+let writeReads=0,writeCalls=0,usedVersion='';
+const saved=await persistEditorialPortfolioReceipt(receipt,
+  async path=>{writeReads++;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v1'};},
+  async(path,version,next)=>{writeCalls++;usedVersion=version;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v2',receipt:{runId:next.runId}};});
+assert.equal(writeReads,1);
+assert.equal(writeCalls,1);
+assert.equal(usedVersion,'v1');
+assert.deepEqual(saved,{readDocuments:1,writes:1,updateTime:'v2'});
+assert.throws(()=>buildEditorialPortfolioReceipt({runId:'bad-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{...roster[0]}],observations}),/invalid_site_roster/);
+assert.throws(()=>buildEditorialPortfolioReceipt({runId:'out-of-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster,observations:[...observations,{...observations[0],siteId:'unknown-site'}]}),/invalid_or_duplicate_site_observation/);
+assert.throws(()=>buildEditorialPortfolioReceipt({runId:'paused-not-observed',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{id:'site-paused',status:'paused'}],observations}),/invalid_site_roster/);
