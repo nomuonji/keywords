@@ -88,6 +88,19 @@ assert.equal(writeReads,1);
 assert.equal(writeCalls,1);
 assert.equal(usedVersion,'v1');
 assert.deepEqual(saved,{readDocuments:1,writes:1,updateTime:'v2'});
+await assert.rejects(()=>persistEditorialPortfolioReceipt(receipt,
+  async()=>({updateTime:'v1'}),
+  async()=>({updateTime:'v2',receipt:{runId:'wrong-run'}})),/portfolio_receipt_write_not_confirmed/);
+await assert.rejects(()=>persistEditorialPortfolioReceipt(receipt,
+  async()=>({updateTime:'v1'}),
+  async()=>({updateTime:'v1',receipt:{runId:receipt.runId}})),/portfolio_receipt_write_not_confirmed/);
+await assert.rejects(()=>persistEditorialPortfolioReceipt(receipt,
+  async()=>({}),
+  async()=>{throw new Error('CAS precondition failed');}),/missing_budget_update_time/);
+await assert.rejects(()=>persistEditorialPortfolioReceipt(receipt,
+  async()=>({updateTime:'v1'}),
+  async()=>{throw new Error('CAS precondition failed');}),/CAS precondition failed/);
+
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'bad-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{...roster[0]}],observations}),/invalid_site_roster/);
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'out-of-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster,observations:[...observations,{...observations[0],siteId:'unknown-site'}]}),/invalid_or_duplicate_site_observation/);
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'paused-not-observed',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{id:'site-paused',status:'paused'}],observations}),/invalid_site_roster/);
