@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { generateKeyPair } from 'node:crypto';
+import { generateKeyPairSync } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, SignJWT } from 'jose';
 import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../api/oidc-proof.js';
 
 const now=Math.floor(Date.now()/1000);
-const {privateKey,publicKey}=await generateKeyPair('rsa',{modulusLength:2048,publicExponent:0x10001});
+const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:0x10001});
 const jwk=await exportJWK(publicKey), local=createLocalJWKSet({keys:[{...jwk,kid:'fixture-key',use:'sig',alg:'RS256'}]});
 const p={
   audience:'keywords-sites-oidc-proof-test-offline1',repository:'nomuonji/keywords',repository_id:'1082746444',
@@ -27,6 +27,12 @@ const token=async(patch:Record<string,unknown>={},opts:TokenOptions={})=>{
     .setExpirationTime(opts.exp??now+120).setJti('fixture-jti').sign(privateKey);
 };
 const app=createOidcProofAppForTest(env,local);
+const mainPolicy={...p,ref:'refs/heads/main',sub:'repo:nomuonji/keywords:ref:refs/heads/main',
+  workflow_ref:'nomuonji/keywords/.github/workflows/proof.yml@refs/heads/main'};
+const mainEnv={...env,OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(mainPolicy)};
+const mainProof=await token({ref:mainPolicy.ref,sub:mainPolicy.sub,workflow_ref:mainPolicy.workflow_ref});
+assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mainProof))).status,200);
+assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const request=(jwt:string,init:RequestInit={})=>new Request('https://preview.test/api/oidc-proof',{
   method:'POST',headers:{authorization:'Bearer '+jwt},...init
 });
