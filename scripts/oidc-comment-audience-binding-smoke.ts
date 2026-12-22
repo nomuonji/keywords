@@ -9,7 +9,7 @@ const policy: FixedPolicy = {
   repository: 'nomuonji/keywords', repositoryId: '1082746444', owner: 'nomuonji',
   ownerId: '63096515', ownerActorId: '63096515', issueNumber: 999,
   workflowPath: '.github/workflows/keywords-comment-proof.yml', workflowSha: 'a'.repeat(40),
-  branch: 'main', maxLifetimeSeconds: 300,
+  expectedSourceSha: 'c'.repeat(40), expectedCommitment: 'b'.repeat(64), branch: 'main', maxLifetimeSeconds: 300,
 };
 const expires = now + 240;
 const body = ['KEYWORDS-SITES-PROOF/1', 'request=proofreq_20261222_01',
@@ -28,7 +28,7 @@ const audience = (commentId = comment.id, runId = String(run.id), attempt = Stri
   requestId = 'proofreq_20261222_01', commitment = 'b'.repeat(64), expiry = expires) =>
   makeDynamicAudience({ repositoryId: policy.repositoryId, ownerId: policy.ownerId,
     issueNumber: issue.number, commentId, requestId, commitment, action: PROOF_ACTION, expires: expiry,
-    runId, runAttempt: attempt, workflowSha: policy.workflowSha, workflowRef: wfRef });
+    runId, runAttempt: attempt, workflowSha: policy.workflowSha, expectedSourceSha: policy.expectedSourceSha, workflowRef: wfRef });
 const claims: VerifiedClaims = {
   iss: PROOF_ISSUER, aud: audience(), repository: policy.repository, repository_id: policy.repositoryId,
   repository_owner: policy.owner, repository_owner_id: policy.ownerId, actor: policy.owner,
@@ -57,10 +57,14 @@ reject({ event_name: 'workflow_dispatch' });
 reject({ workflow_sha: 'd'.repeat(40) });
 reject({ run_id: '987654322' });
 reject({ run_attempt: '2' });
+const rerun = { ...run, run_attempt: 2 };
+const rerunClaims = { ...claims, run_attempt: '2', aud: audience(comment.id, String(run.id), '2') };
+assert.equal(verifyCommentRunBinding(rerunClaims, policy, { ...evidence, run: rerun }, now).ok, false);
 reject({}, { comment: { ...comment, id: comment.id + 1 } });
 reject({}, { comment: { ...comment, user: { id: 1 } } });
 reject({}, { comment: { ...comment, body: body + '\nextra' } });
-reject({}, { comment: { ...comment, updated_at: date(now) } });
+reject({}, { comment: { ...comment, updated_at: date(now - 5) + '.000Z' } });
+reject({}, { comment: { ...comment, body: body.replace('commitment=' + 'b'.repeat(64), 'commitment=' + 'e'.repeat(64)) } });
 reject({}, { issue: { ...issue, user: { id: 1 } } });
 reject({}, { issue: { ...issue, pull_request: { url: 'https://api.github.com/repos/nomuonji/keywords/pulls/999' } } });
 reject({}, { run: { ...run, event: 'workflow_dispatch' } });
@@ -68,13 +72,16 @@ reject({}, { run: { ...run, actor: { id: 1 } } });
 reject({}, { run: { ...run, path: '.github/workflows/other.yml@refs/heads/main' } });
 reject({}, { run: { ...run, head_branch: 'feature' } });
 reject({}, { run: { ...run, head_sha: 'd'.repeat(40) } });
+reject({}, {}, { expectedSourceSha: 'd'.repeat(40) });
+const laterJwtExpiry = { ...claims, exp: expires + 3600 };
+assert.equal(verifyCommentRunBinding(laterJwtExpiry, policy, evidence, now).ok, true);
 reject({}, { run: { ...run, created_at: date(now + 1) } });
 reject({}, {}, { workflowSha: 'z'.repeat(40) });
 assert.throws(() => makeDynamicAudience({
   repositoryId: policy.repositoryId, ownerId: policy.ownerId, issueNumber: issue.number,
   commentId: comment.id, requestId: 'id\nextra', commitment: 'b'.repeat(64),
   action: PROOF_ACTION, expires, runId: String(run.id), runAttempt: '1',
-  workflowSha: policy.workflowSha, workflowRef: wfRef,
+  workflowSha: policy.workflowSha, expectedSourceSha: policy.expectedSourceSha, workflowRef: wfRef,
 }), TypeError);
 assert.equal(verifyCommentRunBinding(claims, policy, evidence, expires).ok, false);
 console.log('offline comment/OIDC audience binding fixtures passed');
