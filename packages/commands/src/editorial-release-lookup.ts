@@ -62,7 +62,7 @@ function validIsoTime(value: unknown): value is string {
  * non-document row or malformed envelope fails closed instead of being dropped.
  */
 export function extractVerifiedReleaseDocuments(result: unknown): Record<string, unknown>[] {
-  if (!Array.isArray(result)) throw new Error('verified_release_lookup_invalid_result');
+  if (!Array.isArray(result) || result.length === 0) throw new Error('verified_release_lookup_invalid_result');
   if (result.length === 1) {
     const row = result[0];
     if (row && typeof row === 'object' && !Array.isArray(row) && !('document' in row)) {
