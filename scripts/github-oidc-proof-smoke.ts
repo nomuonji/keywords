@@ -33,7 +33,8 @@ assert.deepEqual(Object.keys(pass).sort(), ['decision', 'runId']);
 assert.deepEqual(await verifyTestOnlyGithubOidcProof('not.a.jwt', jwks), { decision: 'deny' });
 
 for (const patch of [
-  { aud: 'https://production.example' }, { repository_id: '1' }, { repository_owner_id: '1' },
+  { aud: 'https://production.example' }, { repository: 'nomuonji/other' }, { repository_id: '1' },
+  { repository_owner: 'other' }, { repository_owner_id: '1' },
   { actor_id: '1' }, { actor: 'other' }, { workflow_ref: 'wrong' }, { workflow_sha: 'f'.repeat(40) }, { sha: 'f'.repeat(40) },
   { ref: 'refs/heads/main' }, { sub: 'repo:other/repo:ref:refs/heads/main' },
   { event_name: 'pull_request' }, { run_id: '9876543210988' }, { run_attempt: '2' },
@@ -53,7 +54,7 @@ for (const header of [
 ]) assert.deepEqual(await verifyTestOnlyGithubOidcProof(await sign(claims, header), jwks), { decision: 'deny' });
 for (const keys of [
   [], [{ ...jwk }, { ...jwk }], [{ ...jwk, use: 'enc' }],
-  [{ ...jwk, key_ops: ['sign'] }], [{ ...jwk, n: 'AQ' }], [{ ...jwk, d: 'private' }]
+  [{ ...jwk, key_ops: ['sign'] }], [{ ...jwk, alg: 'PS256' }], [{ ...jwk, n: 'AQ' }], [{ ...jwk, d: 'private' }]
 ]) assert.deepEqual(await verifyTestOnlyGithubOidcProof(token, { keys }), { decision: 'deny' });
 
 for (const patch of [
