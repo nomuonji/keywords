@@ -107,7 +107,7 @@ function isReceipt(raw: any): raw is EditorialPortfolioReceipt {
       raw.activeSiteIds.length !== raw.activeSiteCount || raw.activeSiteCount > raw.siteCount ||
       raw.activeSiteIds.some((id: unknown) => !validId(id)) || new Set(raw.activeSiteIds).size !== raw.activeSiteIds.length ||
       !Array.isArray(raw.sites) || raw.sites.length !== raw.siteCount) return false;
-  const byId = new Map(raw.sites.map((s: any) => [s?.siteId, s]));
+  const byId = new Map<string, any>(raw.sites.map((s: any) => [String(s?.siteId), s] as [string, any]));
   if (byId.size !== raw.siteCount || raw.activeSiteIds.some((id: string) => !byId.has(id) || byId.get(id).siteStatus !== 'active')) return false;
   if (raw.sites.filter((s:any)=>s.siteStatus==='active').length!==raw.activeSiteCount ||
       raw.sites.some((s:any)=>!validId(s.siteId)||!siteStatuses.has(s.siteStatus))) return false;
