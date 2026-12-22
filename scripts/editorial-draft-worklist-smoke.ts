@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
-import { editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
+import { currentEditingSample, editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
 const origin='https://fixture.antonbase.com',url=origin+'/articles/example/';
 const html='<article>'+('具体的な作業手順を紹介します。'.repeat(115))+'</article>';
 const sample=finalDraftSample(url,origin,html)!;
@@ -35,3 +36,50 @@ assert.equal(finalDraftSample(origin+'/other/',origin,'<main>'+('X '.repeat(300)
 assert.equal(finalDraftSample(origin+'/search/',origin,html),null);
 assert.equal(finalDraftSample('https://other.test/articles/x/',origin,html),null);
 console.log('Editing worklist: threshold, native single-sample receipt, 10 receipt failures, 10 stale states, site separation and extractor parity passed; no model/DB/network.');
+
+const plain='一番目の段落です。\n\n'+('具体的な条件を比較する。'.repeat(120))+'\n結論。';
+const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const sourceProof={version:{...version},publicArticleConfirmed:true,completeInPublicationOrder:true,
+ rawTextSha:sha(plain),fullSha:sha(plain.replace(/\s+/g,' ').trim())};
+const workerActor='authorized-worker',expectedTaskRevision=4;
+const currentTask={id:version.taskId,siteId:version.siteId,targetUrls:[url],status:'in_progress',revision:expectedTaskRevision,
+ history:[],gitOperationCheckpoint:null,deliveryHandoff:{state:'none'},executionClaim:{runId:version.workerRun,actor:workerActor,
+ claimedAt:new Date(Date.now()-60_000).toISOString(),expiresAt:new Date(Date.now()+600_000).toISOString()}};
+const draft={nonSensitive:true,basis:'source_text',version,finalText:plain,sourceProof,currentTask,expectedTaskRevision,workerActor};
+const ss=currentEditingSample(draft)!;
+assert.ok(ss);assert.equal(ss.basis,'source_text');assert.equal(ss.rawTextSha,sourceProof.rawTextSha);
+const rendered=finalDraftSample(url,origin,'<article>'+plain+'</article>')!;
+assert.equal(ss.fullSha,rendered.fullSha);assert.equal(ss.excerptSha,rendered.excerptSha);assert.equal(ss.excerpt,rendered.excerpt);
+const srcInput={...input,sample:ss,request:{nonSensitive:true,excerpts:[ss.excerpt]}};
+const receipt=editingWorkReceipt(srcInput)!;assert.ok(receipt);assert.equal(receipt.basis,'source_text');
+const srcRec={...cap,currentSample:ss,review:receipt};
+assert.equal(apply(srcRec).counts.passedAwaitingRelease,1);
+for(const extra of [{basis:'other'},{basis:undefined},{sourceProof:undefined},{finalHtml:html},{nonSensitive:false},
+ {finalText:'changed '+plain},{sourceProof:{...sourceProof,rawTextSha:'0'.repeat(64)}},{sourceProof:{...sourceProof,fullSha:'0'.repeat(64)}},
+ {sourceProof:{...sourceProof,completeInPublicationOrder:false}},{sourceProof:{...sourceProof,publicArticleConfirmed:false}},
+ {sourceProof:{...sourceProof,version:{...version,revision:'b'.repeat(40)}}},{sourceProof:{...sourceProof,version:{...version,workerRun:'other'}}}
+])assert.equal(currentEditingSample({...draft,...extra}),null);
+for(const delta of [{state:'withdrawn'},{current:{...version,taskId:'wrong'}},{current:{...version,revision:'b'.repeat(40)}},
+ {review:null},{currentSample:null},{review:{...receipt,source:{...source,observedAt:'2026-12-21T00:00:00Z'}}},
+ {review:{...receipt,excerptSha:'0'.repeat(64)}},{review:{...receipt,valueRisk:.101}},
+ {currentSample:rendered},{review:{...receipt,basis:undefined}},{review:{...receipt,rawTextSha:'0'.repeat(64)}}])
+ assert.equal(apply({...srcRec,...delta}).counts.passedAwaitingRelease,0);
+assert.equal(editingWorkReceipt({...srcInput,request}),null);
+for(const bad of ['---\ntitle: test\n---\n'+plain,'<article>'+plain+'</article>',plain+' user@example.com']){
+ assert.equal(currentEditingSample({...draft,finalText:bad,sourceProof:{...sourceProof,rawTextSha:sha(bad),fullSha:sha(bad.replace(/\s+/g,' ').trim())}}),null);
+}
+console.log('Private source-text worklist: deterministic parity, version, scope, provenance, cross-basis and rejection cases passed.');
+
+for(const delta of [{currentTask:undefined},{workerActor:'different'},{expectedTaskRevision:3},
+ ...[{status:'cancelled'},{id:'wrong'},{siteId:'wrong'},{targetUrls:[]},{revision:0},
+ {executionClaim:{...currentTask.executionClaim,expiresAt:'2000-01-01T00:00:00Z'}},
+ {executionClaim:{...currentTask.executionClaim,runId:'different'}},{executionClaim:{...currentTask.executionClaim,actor:'different'}},
+ {history:[{event:'authorization_denied'}]},{gitOperationCheckpoint:undefined},
+ {gitOperationCheckpoint:{phase:'review_required',runId:version.workerRun}},{gitOperationCheckpoint:{phase:'started',runId:'different'}},
+ {deliveryHandoff:{state:'ci_failed'}},{deliveryHandoff:{state:'push_pending'}}].map(patch=>({currentTask:{...currentTask,...patch}}))])
+ assert.equal(currentEditingSample({...draft,...delta}),null);
+const reassigned={...draft,currentTask:{...currentTask,executionClaim:{...currentTask.executionClaim,actor:'new-worker'}},workerActor:'new-worker'};
+assert.equal(apply({...srcRec,currentSample:currentEditingSample(reassigned)}).counts.passedAwaitingRelease,0);
+const refreshed=currentEditingSample({...draft,currentTask:{...currentTask,revision:5},expectedTaskRevision:5});
+assert.equal(apply({...srcRec,currentSample:refreshed}).counts.passedAwaitingRelease,1);
+console.log('Current task/claim input: absent, expired, refused, different owner/run/target/revision and changed handoff fail closed.');
