@@ -19,8 +19,8 @@ const comment = { id: 777000111, issue_url: 'https://api.github.com/repos/nomuon
   body, user: { id: 63096515 }, created_at: date(now - 5), updated_at: date(now - 5) };
 const issue = { number: 999, url: 'https://api.github.com/repos/nomuonji/keywords/issues/999', user: { id: 63096515 } };
 const run = { id: 987654321, run_attempt: 1, event: 'issue_comment', actor: { id: 63096515 },
-  repository: { id: 1082744644, full_name: 'nomuonji/keywords' },
-  head_repository: { id: 1082744644, full_name: 'nomuonji/keywords' },
+  repository: { id: 1082746444, full_name: 'nomuonji/keywords' },
+  head_repository: { id: 1082746444, full_name: 'nomuonji/keywords' },
   path: '.github/workflows/keywords-comment-proof.yml@refs/heads/main', head_branch: 'main',
   head_sha: 'c'.repeat(40), created_at: date(now - 4), run_started_at: date(now - 3) };
 const wfRef = 'nomuonji/keywords/.github/workflows/keywords-comment-proof.yml@refs/heads/main';
