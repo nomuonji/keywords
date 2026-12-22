@@ -4,10 +4,11 @@ export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialB
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
 export const EDITORIAL_PORTFOLIO_POLICY = 'clef-repair-v1' as const;
 export const EDITORIAL_PORTFOLIO_RUBRIC = 'reader-value-v3' as const;
+const siteStatuses = new Set(['planned','building','active','paused','archived']);
 
 export type EditorialPortfolioSiteObservation = {
   siteId: string;
-  status: 'sampled' | 'partial' | 'failed';
+  status: 'sampled' | 'partial' | 'failed' | 'excluded';
   capturedAt: string | null;
   coverage: 'sampled' | 'partial' | 'unavailable';
   counts: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
@@ -25,7 +26,8 @@ export type EditorialPortfolioReceipt = {
   rosterFingerprint: string;
   activeSiteIds: string[];
   siteCount: number;
-  sites: EditorialPortfolioSiteObservation[];
+  activeSiteCount: number;
+  sites: Array<EditorialPortfolioSiteObservation & { siteStatus: string }>;
   totals: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
 };
 export type EditorialPortfolioReceiptView =
@@ -49,8 +51,8 @@ export function buildEditorialPortfolioReceipt(input: {
     id: s.id, status: s.status,
     repository: s.repository ?? null, productionUrl: s.productionUrl ?? null,
   })).sort((a,b) => a.id.localeCompare(b.id));
-  if (!roster.length || roster.some(s => !validId(s.id) || s.status !== 'active') || new Set(roster.map(s => s.id)).size !== roster.length) {
-    throw new Error('invalid_or_empty_active_site_roster');
+  if (!roster.length || roster.some(s => !validId(s.id) || !siteStatuses.has(s.status)) || new Set(roster.map(s => s.id)).size !== roster.length) {
+    throw new Error('invalid_site_roster');
   }
   const observations = new Map<string, EditorialPortfolioSiteObservation>();
   for (const o of input.observations) {
@@ -58,15 +60,18 @@ export function buildEditorialPortfolioReceipt(input: {
     observations.set(o.siteId, o);
   }
   const sites = roster.map(site => {
+    if (site.status !== 'active') return {siteId:site.id,siteStatus:site.status,status:'excluded' as const,capturedAt:null,coverage:'unavailable' as const,counts:null};
     const o = observations.get(site.id);
-    if (!o) return { siteId: site.id, status: 'failed' as const, capturedAt: null, coverage: 'unavailable' as const, counts: null };
+    if (!o) return { siteId: site.id, siteStatus:site.status, status: 'failed' as const, capturedAt: null, coverage: 'unavailable' as const, counts: null };
     const counts = o.counts && Object.values(o.counts).every(validCount) ? o.counts : null;
     const timestamp = validTime(o.capturedAt) ? o.capturedAt : null;
     const status = o.status === 'sampled' && o.coverage === 'sampled' && counts && timestamp ? 'sampled' as const : o.status === 'failed' ? 'failed' as const : 'partial' as const;
-    return { siteId: site.id, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts };
+    return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts };
   });
-  const complete = sites.every(s => s.status === 'sampled' && s.counts !== null);
-  const totals = complete ? sites.reduce((sum,s) => ({
+  const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
+  const activeSites=sites.filter(s=>s.siteStatus==='active');
+  const complete = activeSites.length>0 && activeSites.every(s => s.status === 'sampled' && s.counts !== null);
+  const totals = complete ? activeSites.reduce((sum,s) => ({
     actionable: sum.actionable + s.counts!.actionable,
     recheck: sum.recheck + s.counts!.recheck,
     clefPassCurrent: sum.clefPassCurrent + s.counts!.clefPassCurrent,
@@ -84,8 +89,9 @@ export function buildEditorialPortfolioReceipt(input: {
     status: complete ? 'complete' : 'partial',
     rosterCapturedAt: input.completedAt,
     rosterFingerprint,
-    activeSiteIds: roster.map(s => s.id),
+    activeSiteIds,
     siteCount: roster.length,
+    activeSiteCount: activeSiteIds.length,
     sites,
     totals,
   };
@@ -97,23 +103,29 @@ function isReceipt(raw: any): raw is EditorialPortfolioReceipt {
       typeof raw.runId !== 'string' || !raw.runId || !validTime(raw.startedAt) || !validTime(raw.completedAt) ||
       raw.observation !== 'latest_completed_triage_snapshot_not_live_state' || !['complete','partial'].includes(raw.status) ||
       !validTime(raw.rosterCapturedAt) || !/^[0-9a-f]{64}$/.test(raw.rosterFingerprint ?? '') ||
-      !Array.isArray(raw.activeSiteIds) || raw.activeSiteIds.length !== raw.siteCount ||
+      !Array.isArray(raw.activeSiteIds) || !validCount(raw.activeSiteCount) || !validCount(raw.siteCount) ||
+      raw.activeSiteIds.length !== raw.activeSiteCount || raw.activeSiteCount > raw.siteCount ||
       raw.activeSiteIds.some((id: unknown) => !validId(id)) || new Set(raw.activeSiteIds).size !== raw.activeSiteIds.length ||
       !Array.isArray(raw.sites) || raw.sites.length !== raw.siteCount) return false;
   const byId = new Map(raw.sites.map((s: any) => [s?.siteId, s]));
-  if (byId.size !== raw.siteCount || raw.activeSiteIds.some((id: string) => !byId.has(id))) return false;
+  if (byId.size !== raw.siteCount || raw.activeSiteIds.some((id: string) => !byId.has(id) || byId.get(id).siteStatus !== 'active')) return false;
+  if (raw.sites.filter((s:any)=>s.siteStatus==='active').length!==raw.activeSiteCount ||
+      raw.sites.some((s:any)=>!validId(s.siteId)||!siteStatuses.has(s.siteStatus))) return false;
   for (const site of raw.sites) {
-    if (!validId(site.siteId) || !['sampled','partial','failed'].includes(site.status) ||
+    if (!['sampled','partial','failed','excluded'].includes(site.status) ||
         !['sampled','partial','unavailable'].includes(site.coverage) ||
         (site.capturedAt !== null && !validTime(site.capturedAt))) return false;
     if (site.counts !== null && (!site.counts || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
         !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
-    if ((site.status === 'failed' && site.counts !== null) || (site.status === 'sampled' && site.counts === null)) return false;
+    if ((site.status === 'failed' || site.status === 'excluded') && site.counts !== null) return false;
+    if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
+    if (site.siteStatus === 'active' && site.status === 'excluded') return false;
+    if (site.status === 'sampled' && site.counts === null) return false;
   }
-  if (raw.status === 'complete' && (!raw.totals || raw.sites.some((s:any)=>s.status!=='sampled' || s.coverage!=='sampled' || s.counts===null))) return false;
+  if (raw.status === 'complete' && (!raw.totals || raw.activeSiteCount === 0 || raw.sites.some((s:any)=>s.siteStatus==='active'&&(s.status!=='sampled'||s.coverage!=='sampled'||s.counts===null)))) return false;
   if (raw.totals !== null && (!raw.totals || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
       !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
-  if (raw.status === 'partial' && (raw.totals !== null || raw.sites.every((s:any)=>s.status==='sampled'&&s.coverage==='sampled'&&s.counts!==null))) return false;
+  if (raw.status === 'partial' && (raw.totals !== null || raw.sites.filter((s:any)=>s.siteStatus==='active').every((s:any)=>s.status==='sampled'&&s.coverage==='sampled'&&s.counts!==null))) return false;
   return true;
 }
 
