@@ -18,7 +18,7 @@ const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
   catch(e:any){if(Number(e?.status)===404)return null;throw e;}
 },async(day,version)=>{
   const precondition=version?'currentDocument.updateTime='+encodeURIComponent(version):'currentDocument.exists=false';
-  await firestore(budgetPath+'?'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
+  await firestore(budgetPath+'?updateMask.fieldPaths=day&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
 });
 if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
 const runId=randomUUID(), runStartedAt=new Date().toISOString();
