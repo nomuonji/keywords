@@ -114,6 +114,30 @@ export function selectPages(urls:string[],cursor:string|null) {
   return [...sorted.slice(offset),...sorted.slice(0,offset)].slice(0,MAX_PAGES);
 }
 function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??' '));}
+function topLevelArticleBodies(html:string):{bodies:string[];malformed:boolean} {
+  const bodies:string[]=[];
+  // Article cards may themselves contain <article>. Count nested tags so the
+  // candidate remains the complete outer body, rather than ending at its first card.
+  // Consume complete element tags (including quoted attributes) so tag-like
+  // examples inside attributes cannot be mistaken for document structure.
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  let depth=0,start=-1,malformed=false,match:RegExpExecArray|null;
+  while((match=tags.exec(html))!==null){
+    if(match[1].toLowerCase()!=="article")continue;
+    if(/^<\//.test(match[0])){
+      if(depth===0){malformed=true;continue;}
+      depth--;
+      if(depth===0){bodies.push(html.slice(start,match.index));start=-1;}
+    }else{
+      // article is not a void element; a self-closing form cannot be paired.
+      if(/\/\s*>$/.test(match[0])){malformed=true;continue;}
+      if(depth===0)start=tags.lastIndex;
+      depth++;
+    }
+  }
+  if(depth!==0)malformed=true;
+  return {bodies,malformed};
+}
 // The Portal adds two questions per page before its 16,000-byte provider gate.
 // Four samples leave 6,000 bytes for that envelope (reader-value-v3 uses 4,946).
 // Bound the JSON string *contents*, not raw UTF-8 or the smaller workflow body.
@@ -147,7 +171,9 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const clean=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea|header)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
-  const articles=[...clean.matchAll(/<article\b[^>]*>([\s\S]*?)<\/article\s*>/gi)].map(m=>m[1]);
+  const extracted=topLevelArticleBodies(clean);
+  if(extracted.malformed)return null;
+  const articles=extracted.bodies;
   const structured=/"@type"\s*:\s*(?:"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)"|\[[^\]]*"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)")/i.test(html)||/<meta\b[^>]*property=["']og:type["'][^>]*content=["']article["']/i.test(html);
   // A listing with multiple cards is not an article. Unknown paths require
   // article markup or explicit article metadata; known detail routes can use main.
