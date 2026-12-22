@@ -35,7 +35,7 @@ import {
   siteDirectionGet, siteDirectionGetShape, siteDirectionCreate, siteDirectionCreateShape, siteDirectionList, siteDirectionListShape, siteDirectionUpdate, siteDirectionUpdateShape
 } from '../packages/commands/src/remote-site-operations.js';
 import {
-  seoPlanningDigestGet, seoPlanningDigestGetShape, seoPlanningDigestList, seoPlanningDigestListShape
+  seoPlanningDigestGet, seoPlanningDigestGetShape, seoPlanningDigestList, seoPlanningDigestListShape, seoPlanningPortfolioReceiptGet
 } from '../packages/commands/src/seo-planning-digest.js';
 import {
   siteIndexationInspect, siteIndexationInspectShape,
