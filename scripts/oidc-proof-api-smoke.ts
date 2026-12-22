@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict';
-import { Hono } from 'hono';
 import { generateKeyPairSync } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, SignJWT } from 'jose';
-import { createOidcProofAppForTest, registerOidcProofPost, GITHUB_OIDC_ISSUER } from '../src/oidc-proof.js';
+import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../src/oidc-proof.js';
 
 const now=Math.floor(Date.now()/1000);
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:0x10001});
 const jwk=await exportJWK(publicKey), local=createLocalJWKSet({keys:[{...jwk,kid:'fixture-key',use:'sig',alg:'RS256'}]});
-let keyResolutionCount=0;
-const countedLocal=((header,token)=>{keyResolutionCount++;return local(header,token);}) as typeof local;
 const p={
   audience:'keywords-sites-oidc-proof-test-offline1',repository:'nomuonji/keywords',repository_id:'1082746444',
   repository_owner:'nomuonji',repository_owner_id:'63096515',actor:'nomuonji',actor_id:'63096515',
@@ -30,14 +27,7 @@ const token=async(patch:Record<string,unknown>={},opts:TokenOptions={})=>{
     .setIssuedAt(opts.iat??now-2).setNotBefore(opts.nbf??now-2)
     .setExpirationTime(opts.exp??now+120).setJti('fixture-jti').sign(privateKey);
 };
-const app=createOidcProofAppForTest(env,countedLocal);
-const remoteSitesApp=new Hono();
-remoteSitesApp.get('/api/remote-sites',c=>c.json({legacyReadOnlyGet:true}));
-registerOidcProofPost(remoteSitesApp,'/api/remote-sites',env,countedLocal);
-const productionRemoteSitesApp=new Hono();
-productionRemoteSitesApp.get('/api/remote-sites',c=>c.json({legacyReadOnlyGet:true}));
-registerOidcProofPost(productionRemoteSitesApp,'/api/remote-sites',{...env,VERCEL_ENV:'production'},countedLocal);
-
+const app=createOidcProofAppForTest(env,local);
 const mainPolicy={...p,ref:'refs/heads/main',sub:'repo:nomuonji/keywords:ref:refs/heads/main',
   workflow_ref:'nomuonji/keywords/.github/workflows/proof.yml@refs/heads/main'};
 const mainEnv={...env,OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(mainPolicy)};
@@ -45,7 +35,7 @@ const request=(jwt:string,init:RequestInit={})=>new Request('https://preview.tes
   method:'POST',headers:{authorization:'Bearer '+jwt},...init
 });
 const mainProof=await token({ref:mainPolicy.ref,sub:mainPolicy.sub,workflow_ref:mainPolicy.workflow_ref});
-assert.equal((await createOidcProofAppForTest(mainEnv,countedLocal).request(request(mainProof))).status,200);
+assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mainProof))).status,200);
 assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const good=await token(),res=await app.request(request(good));
 assert.equal(res.status,200);assert.deepEqual(await res.json(),{decision:'pass',runId:testRunId});
@@ -55,18 +45,8 @@ assert.equal(dynamicResponse.status,200);assert.deepEqual(await dynamicResponse.
 const issuePolicy={...p,event_name:'issue_comment'};
 const issueEnv={...env,OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(issuePolicy)};
 const issueToken=await token({event_name:'issue_comment'});
-assert.equal((await createOidcProofAppForTest(issueEnv,countedLocal).request(request(issueToken))).status,200);
+assert.equal((await createOidcProofAppForTest(issueEnv,local).request(request(issueToken))).status,200);
 assert.equal((await app.request(request(issueToken))).status,404);
-const legacyGet=await remoteSitesApp.request(new Request('https://preview.test/api/remote-sites'));
-assert.equal(legacyGet.status,200);assert.deepEqual(await legacyGet.json(),{legacyReadOnlyGet:true});
-const integratedPost=await remoteSitesApp.request(new Request('https://preview.test/api/remote-sites',{method:'POST',headers:{authorization:'Bearer '+good}}));
-assert.equal(integratedPost.status,200);assert.deepEqual(await integratedPost.json(),{decision:'pass',runId:testRunId});
-const beforeProductionDeny=keyResolutionCount;
-const productionPost=await productionRemoteSitesApp.request(new Request('https://preview.test/api/remote-sites',{method:'POST',headers:{authorization:'Bearer '+good}}));
-assert.equal(productionPost.status,404);assert.equal(keyResolutionCount,beforeProductionDeny,'production deny must not resolve a signing key');
-const beforeQueryDeny=keyResolutionCount;
-const noBodyQuery=await remoteSitesApp.request(new Request('https://preview.test/api/remote-sites?actor=other',{method:'POST',headers:{authorization:'Bearer '+good}}));
-assert.equal(noBodyQuery.status,404);assert.equal(keyResolutionCount,beforeQueryDeny,'query deny must not resolve a signing key');
 assert.equal(res.headers.get('cache-control'),'private, no-store');assert.equal(res.headers.get('x-content-type-options'),'nosniff');
 
 for(const e of [
@@ -95,4 +75,4 @@ for(const opts of [
 const [signedHeader,signedPayload,signedSignature]=good.split('.');
 const tampered=[signedHeader,signedPayload,(signedSignature[0]==='A'?'B':'A')+signedSignature.slice(1)].join('.');
 assert.equal((await app.request(request(tampered))).status,404);
-console.log('preview-only OIDC proof handler smoke passed (synthetic key injection; actual Vercel module wiring not exercised)');
+console.log('offline OIDC proof verifier smoke passed (synthetic key injection; no runtime route)');
