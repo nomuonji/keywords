@@ -1,8 +1,12 @@
 import { pathToFileURL } from "node:url";
+import { readFile } from "node:fs/promises";
 
 export const CONFIG = Object.freeze({
   repository: "nomuonji/keywords",
+  repositoryId: "1082746444",
+  ownerId: "63096515",
   ownerActorId: "63096515",
+  controlMarker: "/sites-oidc-proof",
   workflowRef: "nomuonji/keywords/.github/workflows/coordinator-oidc-proof.yml@refs/heads/main",
   // Replace these two constants together only after owner-confirmed test receiver policy exists.
   receiverUrl: "https://receiver.invalid/api/oidc-proof",
@@ -15,15 +19,43 @@ function fail(reason) {
   throw new Error(reason);
 }
 
-function validateTrigger(env, cfg) {
-  if (env.GITHUB_REPOSITORY !== cfg.repository ||
-      env.GITHUB_ACTOR_ID !== cfg.ownerActorId ||
-      env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
-      env.GITHUB_REF !== "refs/heads/main" ||
-      env.GITHUB_WORKFLOW_REF !== cfg.workflowRef ||
-      !/^[0-9a-f]{40}$/.test(env.GITHUB_WORKFLOW_SHA || "") ||
-      !/^[0-9a-f]{40}$/.test(env.GITHUB_SHA || "") ||
-      !/^[0-9]{1,20}$/.test(env.GITHUB_RUN_ID || "")) {
+function validateTrigger(env, cfg, event) {
+  const safeEvent =
+    String(event?.repository?.id ?? "") === cfg.repositoryId &&
+    String(event?.repository?.owner?.id ?? "") === cfg.ownerId;
+  const common =
+    env.GITHUB_REPOSITORY === cfg.repository &&
+    env.GITHUB_REPOSITORY_ID === cfg.repositoryId &&
+    env.GITHUB_REPOSITORY_OWNER_ID === cfg.ownerId &&
+    env.GITHUB_ACTOR_ID === cfg.ownerActorId &&
+    env.COORDINATOR_OIDC_PROOF_ENABLED === "true" &&
+    env.GITHUB_REF === "refs/heads/main" &&
+    env.GITHUB_WORKFLOW_REF === cfg.workflowRef &&
+    /^[0-9a-f]{40}$/.test(env.GITHUB_WORKFLOW_SHA || "") &&
+    /^[0-9a-f]{40}$/.test(env.GITHUB_SHA || "") &&
+    /^[0-9]{1,20}$/.test(env.GITHUB_RUN_ID || "") &&
+    env.GITHUB_RUN_ATTEMPT === "1" &&
+    safeEvent;
+  if (!common) fail("trigger rejected");
+
+  if (env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+    if (event?.ref !== "refs/heads/main") fail("trigger rejected");
+    return;
+  }
+
+  if (env.GITHUB_EVENT_NAME !== "issue_comment" ||
+      event?.action !== "created" ||
+      !/^[1-9][0-9]{0,8}$/.test(env.SITES_OIDC_PROOF_ISSUE_NUMBER || "")) {
+    fail("trigger rejected");
+  }
+  const issue = event.issue;
+  const comment = event.comment;
+  if (!issue || !comment ||
+      issue.pull_request != null ||
+      String(issue.number) !== env.SITES_OIDC_PROOF_ISSUE_NUMBER ||
+      String(issue.user?.id ?? "") !== cfg.ownerId ||
+      String(comment.user?.id ?? "") !== cfg.ownerId ||
+      comment.body !== cfg.controlMarker) {
     fail("trigger rejected");
   }
 }
@@ -66,8 +98,8 @@ async function readJsonBounded(response, maxBytes) {
   }
 }
 
-export async function runProof(env, fetcher = fetch, cfg = CONFIG) {
-  validateTrigger(env, cfg);
+export async function runProof(env, fetcher = fetch, cfg = CONFIG, event = env.__EVENT) {
+  validateTrigger(env, cfg, event);
   const receiver = httpsUrl(cfg.receiverUrl, "receiver not configured");
   if (receiver.hostname.endsWith(".invalid") || cfg.audience.includes(".invalid")) fail("receiver not configured");
   if (receiver.search || receiver.pathname === "/" || !cfg.audience) fail("receiver not configured");
@@ -123,7 +155,13 @@ export async function runProof(env, fetcher = fetch, cfg = CONFIG) {
 
 async function main() {
   try {
-    const result = await runProof(process.env);
+    const eventPath = process.env.GITHUB_EVENT_PATH;
+    if (!eventPath) fail("event unavailable");
+    const rawEvent = await readFile(eventPath);
+    if (rawEvent.byteLength > 65536) fail("event too large");
+    let event;
+    try { event = JSON.parse(rawEvent.toString("utf8")); } catch { fail("event invalid"); }
+    const result = await runProof(process.env, fetch, CONFIG, event);
     console.log("non-production proof " + result.decision + "; run_id=" + result.run_id);
     if (result.decision !== "pass") process.exitCode = 1;
   } catch {
