@@ -36,7 +36,8 @@ export type EditorialPortfolioReceiptView =
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const validTime = (s: unknown): s is string => typeof s === 'string' && Number.isFinite(Date.parse(s));
-const validCount = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9-][A-Za-z0-9_-]{0,99}$/.test(id) && !id.startsWith('_');
 
 export function buildEditorialPortfolioReceipt(input: {
@@ -97,35 +98,47 @@ export function buildEditorialPortfolioReceipt(input: {
   };
 }
 
-function isReceipt(raw: any): raw is EditorialPortfolioReceipt {
-  if (!raw || raw.schemaVersion !== EDITORIAL_PORTFOLIO_RECEIPT_VERSION ||
+function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
+  if (!isRecord(raw) || raw.schemaVersion !== EDITORIAL_PORTFOLIO_RECEIPT_VERSION ||
       raw.policyVersion !== EDITORIAL_PORTFOLIO_POLICY || raw.rubricVersion !== EDITORIAL_PORTFOLIO_RUBRIC ||
       typeof raw.runId !== 'string' || !raw.runId || !validTime(raw.startedAt) || !validTime(raw.completedAt) ||
-      raw.observation !== 'latest_completed_triage_snapshot_not_live_state' || !['complete','partial'].includes(raw.status) ||
-      !validTime(raw.rosterCapturedAt) || !/^[0-9a-f]{64}$/.test(raw.rosterFingerprint ?? '') ||
+      Date.parse(raw.completedAt) < Date.parse(raw.startedAt) ||
+      raw.observation !== 'latest_completed_triage_snapshot_not_live_state' ||
+      (raw.status !== 'complete' && raw.status !== 'partial') ||
+      !validTime(raw.rosterCapturedAt) || typeof raw.rosterFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(raw.rosterFingerprint) ||
       !Array.isArray(raw.activeSiteIds) || !validCount(raw.activeSiteCount) || !validCount(raw.siteCount) ||
       raw.activeSiteIds.length !== raw.activeSiteCount || raw.activeSiteCount > raw.siteCount ||
       raw.activeSiteIds.some((id: unknown) => !validId(id)) || new Set(raw.activeSiteIds).size !== raw.activeSiteIds.length ||
       !Array.isArray(raw.sites) || raw.sites.length !== raw.siteCount) return false;
-  const byId = new Map<string, any>(raw.sites.map((s: any) => [String(s?.siteId), s] as [string, any]));
-  if (byId.size !== raw.siteCount || raw.activeSiteIds.some((id: string) => !byId.has(id) || byId.get(id).siteStatus !== 'active')) return false;
-  if (raw.sites.filter((s:any)=>s.siteStatus==='active').length!==raw.activeSiteCount ||
-      raw.sites.some((s:any)=>!validId(s.siteId)||!siteStatuses.has(s.siteStatus))) return false;
-  for (const site of raw.sites) {
-    if (!['sampled','partial','failed','excluded'].includes(site.status) ||
-        !['sampled','partial','unavailable'].includes(site.coverage) ||
+  const activeSiteIds = raw.activeSiteIds as string[];
+  const siteRows = raw.sites as unknown[];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of siteRows) {
+    if (!isRecord(item) || !validId(item.siteId)) return false;
+    byId.set(item.siteId, item);
+  }
+  if (byId.size !== raw.siteCount || activeSiteIds.some(id => byId.get(id)?.siteStatus !== 'active')) return false;
+  if (siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').length!==raw.activeSiteCount) return false;
+  for (const item of siteRows) {
+    if (!isRecord(item)) return false;
+    const site=item;
+    if (!validId(site.siteId) || typeof site.siteStatus!=='string' || !siteStatuses.has(site.siteStatus) ||
+        (site.status !== 'sampled' && site.status !== 'partial' && site.status !== 'failed' && site.status !== 'excluded') ||
+        (site.coverage !== 'sampled' && site.coverage !== 'partial' && site.coverage !== 'unavailable') ||
         (site.capturedAt !== null && !validTime(site.capturedAt))) return false;
-    if (site.counts !== null && (!site.counts || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
+    if (site.counts !== null && (!isRecord(site.counts) || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
         !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
     if ((site.status === 'failed' || site.status === 'excluded') && site.counts !== null) return false;
     if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
     if (site.siteStatus === 'active' && site.status === 'excluded') return false;
     if (site.status === 'sampled' && site.counts === null) return false;
   }
-  if (raw.status === 'complete' && (!raw.totals || raw.activeSiteCount === 0 || raw.sites.some((s:any)=>s.siteStatus==='active'&&(s.status!=='sampled'||s.coverage!=='sampled'||s.counts===null)))) return false;
-  if (raw.totals !== null && (!raw.totals || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
+  if (raw.status === 'complete' && (!isRecord(raw.totals) || raw.activeSiteCount === 0 ||
+      siteRows.some(item=>isRecord(item)&&item.siteStatus==='active'&&(item.status!=='sampled'||item.coverage!=='sampled'||item.counts===null)))) return false;
+  if (raw.totals !== null && (!isRecord(raw.totals) || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
       !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
-  if (raw.status === 'partial' && (raw.totals !== null || raw.sites.filter((s:any)=>s.siteStatus==='active').every((s:any)=>s.status==='sampled'&&s.coverage==='sampled'&&s.counts!==null))) return false;
+  if (raw.status === 'partial' && (raw.totals !== null ||
+      siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').every(item=>isRecord(item)&&item.status==='sampled'&&item.coverage==='sampled'&&item.counts!==null))) return false;
   return true;
 }
 
