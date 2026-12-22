@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import { createRemoteJWKSet } from 'jose';
+import { registerOidcProofPost } from '../src/oidc-proof.js';
 import { siteRegistryList, siteArticleList } from '../packages/commands/src/remote-site-operations.js';
 import { seoPlanningDigestList } from '../packages/commands/src/seo-planning-digest.js';
 import { siteIndexationHistory } from '../packages/commands/src/site-indexation.js';
@@ -73,4 +75,9 @@ app.get('/api/remote-sites', async c => {
     sites
   }, 200, indexationUnavailable ? { 'cache-control': 'no-store' } : publicReadCacheHeaders);
 });
+// Preview-only bodyless OIDC proof on this existing function. Disabled by default;
+// the verifier denies unless preview and a short-lived server-side allowlist are present.
+const githubOidcKeys=createRemoteJWKSet(new URL('https://token.actions.githubusercontent.com/.well-known/jwks'),{timeoutDuration:5000});
+registerOidcProofPost(app,'/api/remote-sites',process.env,githubOidcKeys);
+
 export default app;
