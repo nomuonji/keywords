@@ -26,6 +26,12 @@ assert.equal(receipt.siteCount,25);
 assert.deepEqual(receipt.totals,{actionable:300,recheck:50,clefPassCurrent:75,held:0});
 assert.equal(receipt.observation,'latest_completed_triage_snapshot_not_live_state');
 assert.equal(receipt.activeSiteIds.length,25);
+const withPaused=buildEditorialPortfolioReceipt({runId:'daily-run-paused',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{id:'site-paused',status:'paused',repository:'owner/site-paused',productionUrl:'https://paused.example.test'}],observations});
+assert.equal(withPaused.status,'complete');
+assert.equal(withPaused.siteCount,26);
+assert.equal(withPaused.activeSiteCount,25);
+assert.equal(withPaused.sites.find(s=>s.siteId==='site-paused')?.status,'excluded');
+assert.equal(withPaused.sites.find(s=>s.siteId==='site-paused')?.counts,null);
 
 // A full list performs 25 document reads; the routine receipt path performs
 // exactly one read and never fetches or materializes the per-site digests.
