@@ -108,12 +108,12 @@ function isReceipt(raw: any): raw is EditorialPortfolioReceipt {
         (site.capturedAt !== null && !validTime(site.capturedAt))) return false;
     if (site.counts !== null && (!site.counts || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
         !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
-    if ((site.status === 'failed') !== (site.counts === null)) return false;
+    if ((site.status === 'failed' && site.counts !== null) || (site.status === 'sampled' && site.counts === null)) return false;
   }
   if (raw.status === 'complete' && (!raw.totals || raw.sites.some((s:any)=>s.status!=='sampled' || s.coverage!=='sampled' || s.counts===null))) return false;
   if (raw.totals !== null && (!raw.totals || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
       !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
-  if (raw.status === 'partial' && raw.totals !== null) return false;
+  if (raw.status === 'partial' && (raw.totals !== null || raw.sites.every((s:any)=>s.status==='sampled'&&s.coverage==='sampled'&&s.counts!==null))) return false;
   return true;
 }
 
