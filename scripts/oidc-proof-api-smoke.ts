@@ -62,6 +62,7 @@ for(const opts of [
   {issuer:'https://issuer.invalid'},{audience:'wrong'},{header:{typ:'JWS'}},{header:{jku:'https://invalid.test/jwks'}},
   {iat:now-700,exp:now+1},{nbf:now+60},{exp:now-1},{exp:now+900}
 ]) assert.equal((await app.request(request(await token({},opts)))).status,404);
-const tampered=good.slice(0,-1)+(good.endsWith('A')?'B':'A');
+const [signedHeader,signedPayload,signedSignature]=good.split('.');
+const tampered=[signedHeader,signedPayload,(signedSignature[0]==='A'?'B':'A')+signedSignature.slice(1)].join('.');
 assert.equal((await app.request(request(tampered))).status,404);
 console.log('preview OIDC proof API smoke passed (offline key injection; no production auth or Sites access)');
