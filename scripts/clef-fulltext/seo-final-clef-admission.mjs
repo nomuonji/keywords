@@ -87,3 +87,26 @@ export async function projectDraftRepairQueue(publicRouting,revisionsByUrl,deps)
  return {state:'available',activeReviewQueue:active,passedAwaitingRelease};
 }
 const hashable=v=>typeof v==='string'&&H64.test(v);
+
+// Adapter for the staged publisher: the protected authoring controller provides the
+// CURRENT rewrite (with version, lifecycle, public-source observation and receipt pin)
+// and render. The only scoring-service call here is its authoritative receipt read.
+// Never bind these ports to worker comments, request fields, PR-controlled workflows,
+// or public CMS approvals. Missing registration leaves every article in the worklist.
+export function createDraftQueueReader({artifacts,issuer,receiptClient}={}){
+ return (publicRouting,hints)=>projectDraftRepairQueue(publicRouting,hints,{
+  readCurrentRewrite:(taskId,url)=>artifacts.readCurrentRewrite(taskId,url),
+  readFinalCandidate:(snapshot,url)=>artifacts.readApprovedExactArticle(snapshot,url),
+  readBuiltHtml:(snapshot,url)=>artifacts.readExactHtml(snapshot,url),
+  readAuthoritativePolicy:q=>issuer.readCurrentPolicy(q),
+  verifyProviderCoverage:(receipt,identity)=>issuer.verifyWholeInput(receipt,identity),
+  readAuthoritativeDecision:async (coords,policy)=>{
+   const row=await artifacts.readCurrentRewrite(coords.taskId,coords.canonicalUrl);
+   const pin=row?.receiptPins?.find(x=>x?.expected?.canonicalUrl===coords.canonicalUrl);
+   const e=pin?.expected;
+   if(!e||row.deliveryState!=='ready_to_publish'||!match(e,coords,Object.keys(coords))||
+      !match(e,policy,['policyVersion','policyDigest']))return null;
+   return receiptClient.readQualifiedDraftDecision(pin);
+  }
+ });
+}
