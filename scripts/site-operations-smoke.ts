@@ -1163,6 +1163,12 @@ try {
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_query_opportunities'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_planning_digest_get'));
    assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_portfolio_receipt_get'));
+  // The new receipt endpoint must be callable and perform exactly one Firestore read.
+  firestorePointReads.length = 0;
+  const portfolioReceipt = await call('tools/call', { name: 'seo_editorial_portfolio_receipt_get', arguments: {} }, signedAccess);
+  assert.equal(firestorePointReads.length, 1, 'portfolio receipt endpoint must read only its single compact document');
+  assert.equal(portfolioReceipt.structuredContent.status, 'unavailable');
+  assert.equal(portfolioReceipt.structuredContent.reason, 'receipt_not_found');
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_save'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_list'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_task_create'));
@@ -1297,7 +1303,7 @@ try {
   const body = Buffer.from(JSON.stringify({ kind: 'access', exp: Math.floor(Date.now() / 1000) + 300, clientId: 'smoke' })).toString('base64url');
   const signedAccess = `${body}.${createHmac('sha256', 'test-only-token').update(body).digest('base64url')}`;
   const oauthStatus = await call('tools/call', { name: 'remote_sites_status', arguments: {} }, signedAccess);
-  assert.equal(oauthStatus.structuredContent.serverVersion, '0.25.0');
+  assert.equal(oauthStatus.structuredContent.serverVersion, '0.26.0');
   assert.equal(oauthStatus.structuredContent.evaluationRegistry.version, '1.3.0');
 
   // Neither common credential identifies a Manager. Keep the writer absent
