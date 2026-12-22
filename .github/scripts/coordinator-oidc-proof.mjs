@@ -8,8 +8,8 @@ export const CONFIG = Object.freeze({
   ownerActorId: "63096515",
   controlMarker: "/sites-oidc-proof",
   workflowRef: "nomuonji/keywords/.github/workflows/coordinator-oidc-proof.yml@refs/heads/main",
-  // Replace these two constants together only after owner-confirmed test receiver policy exists.
-  receiverUrl: "https://receiver.invalid/api/oidc-proof",
+  // Pin the exact immutable preview deployment; do not use a moving branch alias.
+  receiverUrl: "https://keywords-41ka4elzw-nomuonjis-projects.vercel.app/api/remote-sites",
   // Must be an exact, dedicated test audience enabled by the receiver; never production.
   audience: "keywords-sites-oidc-proof-test-sender01",
 });

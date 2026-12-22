@@ -49,9 +49,15 @@ test("rejects a non-owner before any network call", async () => {
   assert.equal(calls, 0);
 });
 
-test("rejects the reserved placeholder receiver before any network call", async () => {
+test("pins the immutable preview endpoint and dedicated test audience", () => {
+  assert.equal(CONFIG.receiverUrl, "https://keywords-41ka4elzw-nomuonjis-projects.vercel.app/api/remote-sites");
+  assert.equal(CONFIG.audience, "keywords-sites-oidc-proof-test-sender01");
+});
+
+test("rejects an invalid placeholder receiver before any network call", async () => {
   let calls = 0;
-  await assert.rejects(runProof(env(), async () => { calls++; }));
+  const disabledReceiver = { ...cfg, receiverUrl: "https://receiver.invalid/api/remote-sites" };
+  await assert.rejects(runProof(env(), async () => { calls++; }, disabledReceiver));
   assert.equal(calls, 0);
 });
 
