@@ -14,6 +14,20 @@ export function createStagedClefClient({approvedServiceOrigin,mintOidcForTrusted
   return response.json();
  };
  return {
+  // Receipt-only qualification for rewrite routing. Do not call scoreExactDraft,
+  // resend article text or reserve any further inference when building a work list.
+  async readQualifiedDraftDecision(pin){
+   if(allowQualifiedPass!==true || !pin || typeof pin.id!=='string'||!pin.id || !pin.expected ||
+      readKeys.some(k=>!Object.hasOwn(pin.expected,k)))return null;
+   const expected=Object.fromEntries(readKeys.map(k=>[k,pin.expected[k]]));
+   try{
+    const r=(await post(root+'/receipt',{receiptId:pin.id,expected}))?.receipt;
+    if(!r||r.id!==pin.id||r.decision!=='pass'||r.model!=='@cf/cloudflare/clef-flash'||
+       r.coverageProof!=='exact_request_sent_provider_state_unattested'||
+       r.rubricVersion!=='clef-complete-rendered-article-v1'||readKeys.some(k=>r[k]!==expected[k]))return null;
+    return {mode:'full_draft_scored',check:'editorial_fulltext_preflight',releaseDecision:'pass',receipt:r};
+   }catch{return null;}
+  },
   async scoreExactDraft(request,policy){
    try{
     const result=await post(root,Object.fromEntries(fields.map(k=>[k,request[k]])));
