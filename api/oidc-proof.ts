@@ -13,10 +13,10 @@ type Env = Readonly<Record<string, string | undefined>>;
 type Policy = Readonly<{
   audience:string; repository:string; repository_id:string; repository_owner:string; repository_owner_id:string;
   actor:string; actor_id:string; workflow_ref:string; workflow_sha:string; sha:string; ref:string; sub:string;
-  event_name:'workflow_dispatch'; run_id:string; run_attempt:string;
+  event_name:'workflow_dispatch';
 }>;
 const keys = ['audience','repository','repository_id','repository_owner','repository_owner_id','actor','actor_id',
-  'workflow_ref','workflow_sha','sha','ref','sub','event_name','run_id','run_attempt'] as const;
+  'workflow_ref','workflow_sha','sha','ref','sub','event_name'] as const;
 const denied = Object.freeze({decision:'deny' as const});
 const headers = {'cache-control':'private, no-store','x-content-type-options':'nosniff'};
 
@@ -39,7 +39,7 @@ function readPolicy(env:Env, now:number):Policy|null {
       !/^\d{1,20}$/.test(p.repository_owner_id)||!/^[A-Za-z0-9-]{1,39}$/.test(p.actor)||
       !/^\d{1,20}$/.test(p.actor_id)||!/^[0-9a-f]{40}$/.test(p.workflow_sha)||!/^[0-9a-f]{40}$/.test(p.sha)||
       !/^(?:refs\/heads\/main|refs\/heads\/proof\/[A-Za-z0-9._/-]{1,100})$/.test(p.ref)||p.sub!=='repo:'+p.repository+':ref:'+p.ref||
-      p.event_name!=='workflow_dispatch'||!/^\d{1,20}$/.test(p.run_id)||!/^[1-9]\d{0,3}$/.test(p.run_attempt)||
+      p.event_name!=='workflow_dispatch'||
       !p.workflow_ref.startsWith(p.repository+'/.github/workflows/')||!p.workflow_ref.endsWith('@'+p.ref)) return null;
     return Object.freeze({...p});
   } catch { return null; }
@@ -54,7 +54,8 @@ function matches(c:Record<string,unknown>,p:Policy,now:number):boolean {
   return c.repository===p.repository&&c.repository_id===p.repository_id&&c.repository_owner===p.repository_owner&&
     c.repository_owner_id===p.repository_owner_id&&c.actor===p.actor&&c.actor_id===p.actor_id&&
     c.workflow_ref===p.workflow_ref&&c.workflow_sha===p.workflow_sha&&c.sha===p.sha&&c.ref===p.ref&&c.sub===p.sub&&
-    c.event_name===p.event_name&&c.run_id===p.run_id&&c.run_attempt===p.run_attempt&&
+    c.event_name===p.event_name&&typeof c.run_id==='string'&&/^[1-9]\d{0,19}$/.test(c.run_id)&&
+    typeof c.run_attempt==='string'&&/^[1-9]\d{0,3}$/.test(c.run_attempt)&&
     Number.isSafeInteger(c.iat)&&Number.isSafeInteger(c.nbf)&&Number.isSafeInteger(c.exp)&&
     (c.iat as number)<=now+20&&(c.nbf as number)<=now+20&&(c.exp as number)>now&&
     (c.exp as number)-(c.iat as number)<=MAX_TOKEN_TTL&&(c.exp as number)<=now+MAX_TOKEN_TTL&&
@@ -77,7 +78,7 @@ function createApp(env:Env,getKey:JWTVerifyGetKey) {
       const h=verified.protectedHeader;
       if(h.typ!=='JWT'||Object.keys(h).some(k=>!['alg','kid','typ'].includes(k))||
          !matches(verified.payload as Record<string,unknown>,p,now)) return c.json(denied,404,headers);
-      return c.json({decision:'pass',runId:p.run_id},200,headers);
+      return c.json({decision:'pass',runId:verified.payload.run_id},200,headers);
     } catch { return c.json(denied,404,headers); }
   });
   app.all('*',c=>c.json(denied,404,headers));
