@@ -49,8 +49,8 @@ test("rejects a non-owner before any network call", async () => {
   assert.equal(calls, 0);
 });
 
-test("pins the immutable preview endpoint and dedicated test audience", () => {
-  assert.equal(CONFIG.receiverUrl, "https://keywords-41ka4elzw-nomuonjis-projects.vercel.app/api/remote-sites");
+test("pins the branch-scoped preview endpoint and dedicated test audience", () => {
+  assert.equal(CONFIG.receiverUrl, "https://keywords-git-feat-sites-preview-oidc-08073a-nomuonjis-projects.vercel.app/api/remote-sites");
   assert.equal(CONFIG.audience, "keywords-sites-oidc-proof-test-sender01");
 });
 
