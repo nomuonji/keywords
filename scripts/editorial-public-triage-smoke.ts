@@ -11,6 +11,27 @@ assert.equal(publicArticleUrl('https://other.antonbase.com/blog/a',origin),null)
 assert.equal(publicExcerpt('<main>'+sample+' email a@example.com</main>'),null);
 assert.equal(publicExcerpt('<meta name="robots" content="noindex"><article>'+sample+'</article>'),null);
 assert.ok(!publicExcerpt('<article>'+sample+'<script>private</script></article>')?.includes('private'));
+// A complete outer article may contain nested article cards. Keep the rest of the outer reader body.
+const profileCard=(name:string)=>'<article data-host="'+name+'"><h2>'+name+'</h2>'+sample+'</article>';
+const nestedRui='<header>profile header noise</header><nav>profile navigation noise</nav><article class="wrap room"><h1>Rui room</h1>'+sample+profileCard('Rui activity')+profileCard('Rui collection')+'<section>本棚の記録と、後から加わったお隣さんとの立ち話。</section><script>script-only secret</script></article><footer>footer noise</footer>';
+const ruiExcerpt=publicExcerpt(nestedRui);
+assert.ok(ruiExcerpt);
+assert.match(ruiExcerpt,/本棚の記録/);
+assert.match(ruiExcerpt,/お隣さんとの立ち話/);
+assert.doesNotMatch(ruiExcerpt,/profile header noise|navigation noise|footer noise|script-only secret/);
+// A separately named nested profile proves this is a shared template case, not a Rui-only exception.
+const nestedFumi='<article class="wrap room"><h1>Fumi room</h1>'+profileCard('Fumi activity')+'<section>別の棚には、次に試す観察記録と近所の人への短い声かけが残る。</section></article>';
+const fumiExcerpt=publicExcerpt(nestedFumi);
+assert.ok(fumiExcerpt);
+assert.match(fumiExcerpt,/次に試す観察記録/);
+assert.match(fumiExcerpt,/近所の人への短い声かけ/);
+// Preserve top-level sibling rejection, empty/malformed fail-closed behavior and the 180-character floor.
+assert.equal(publicExcerpt('<article>'+sample+'</article><article>'+sample+'</article>'),null);
+assert.equal(publicExcerpt('<article></article>'),null);
+assert.equal(publicExcerpt('<main><article>'+sample+'</main>'),null);
+assert.equal(publicExcerpt('</article><article>'+sample+'</article>'),null);
+assert.equal(publicExcerpt('<article>'+('short text '.repeat(10))+'</article>'),null);
+assert.ok(publicExcerpt('<main>'+sample+'</main>'));
 assert.deepEqual(selectPages(urls,urls[3]),[urls[4],urls[5],urls[0],urls[1]]);
 let calls=0,provider=0,mode='ok',changed=false,time=Date.parse('2026-12-09T00:00:00Z');
 const fetcher:typeof fetch=async(input,init)=>{
