@@ -50,6 +50,7 @@ assert.ok(olderAt<scoreAt,'older release must not be mistaken for a later releas
 
 const emptySentinel=extractVerifiedReleaseDocuments([{readTime:'2026-12-22T12:00:00Z'}]);
 assert.deepEqual(emptySentinel,[],'Firestore readTime-only empty result is complete');
+assert.throws(()=>extractVerifiedReleaseDocuments([]),/verified_release_lookup_invalid_result/,'undocumented empty transport payload must fail closed');
 assert.deepEqual(extractVerifiedReleaseDocuments([{readTime:'2026-12-22T12:00:00Z',done:true}]),[]);
 assert.throws(()=>extractVerifiedReleaseDocuments([{readTime:'2026-12-22T12:00:00Z',skippedResults:1}]),/verified_release_lookup_invalid_result/);
 assert.throws(()=>extractVerifiedReleaseDocuments([{readTime:'2026-12-22T12:00:00Z',unexpected:true}]),/verified_release_lookup_invalid_result/);
