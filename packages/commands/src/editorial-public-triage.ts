@@ -292,7 +292,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt,rubric);
           }
           transientFailures=0;
-          base.scored+=samples.length;
+          // A syntactically valid advisory reply may come from an older or
+          // different rubric. Keep its accounting/history as before, but in repair
+          // mode don't report it as a newly scored current check (or a sampled run).
+          if(!options.queueRouting||rubric)base.scored+=samples.length;
+          else reason='rubric_unconfirmed';
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
           if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0){
             base.estimatedNeurons!+=json.estimatedNeurons;
