@@ -72,6 +72,10 @@ assert.equal(stale.receipt.totals?.actionable,300);
 const oldRubric={...receipt,rubricVersion:'reader-value-v2'};
 const old=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:oldRubric}}),now);
 assert.deepEqual(old,{status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null});
+const inconsistentTotals={...receipt,totals:{...receipt.totals,actionable:receipt.totals!.actionable+1}};
+const inconsistent=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:inconsistentTotals}}),now);
+assert.deepEqual(inconsistent,{status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null});
+
 const missing=await readEditorialPortfolioReceipt(async()=>{const e:any=new Error('404');e.status=404;throw e;},now);
 assert.deepEqual(missing,{status:'unavailable',reason:'receipt_not_found',receipt:null});
 
