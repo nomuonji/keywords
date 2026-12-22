@@ -118,9 +118,12 @@ function topLevelArticleBodies(html:string):{bodies:string[];malformed:boolean} 
   const bodies:string[]=[];
   // Article cards may themselves contain <article>. Count nested tags so the
   // candidate remains the complete outer body, rather than ending at its first card.
-  const tags=/<\/?article\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  // Consume complete element tags (including quoted attributes) so tag-like
+  // examples inside attributes cannot be mistaken for document structure.
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
   let depth=0,start=-1,malformed=false,match:RegExpExecArray|null;
   while((match=tags.exec(html))!==null){
+    if(match[1].toLowerCase()!=="article")continue;
     if(/^<\//.test(match[0])){
       if(depth===0){malformed=true;continue;}
       depth--;

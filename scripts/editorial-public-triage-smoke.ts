@@ -32,6 +32,18 @@ assert.equal(publicExcerpt('<main><article>'+sample+'</main>'),null);
 assert.equal(publicExcerpt('</article><article>'+sample+'</article>'),null);
 assert.equal(publicExcerpt('<article>'+('short text '.repeat(10))+'</article>'),null);
 assert.ok(publicExcerpt('<main>'+sample+'</main>'));
+// Custom elements whose names start with "article" are not HTML <article> elements.
+const customArticleCardPage='<main><p>'+sample+'</p><article-card>関連記事一覧</article-card><article-card>関連資料</article-card></main>';
+const customArticleCardExcerpt=publicExcerpt(customArticleCardPage);
+assert.ok(customArticleCardExcerpt);
+assert.match(customArticleCardExcerpt,/関連記事一覧/);
+assert.match(customArticleCardExcerpt,/関連資料/);
+// A tag-looking example inside a quoted attribute is not page structure.
+const tagTeachingPage='<main><span title="HTMLの <article> 要素を説明">タグ教材</span><p>'+sample+'</p></main>';
+const tagTeachingExcerpt=publicExcerpt(tagTeachingPage);
+assert.ok(tagTeachingExcerpt);
+assert.match(tagTeachingExcerpt,/タグ教材/);
+assert.match(tagTeachingExcerpt,/Public reader guidance/);
 assert.deepEqual(selectPages(urls,urls[3]),[urls[4],urls[5],urls[0],urls[1]]);
 let calls=0,provider=0,mode='ok',changed=false,time=Date.parse('2026-12-09T00:00:00Z');
 const fetcher:typeof fetch=async(input,init)=>{
