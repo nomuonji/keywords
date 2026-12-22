@@ -12,15 +12,16 @@ const p={
   workflow_ref:'nomuonji/keywords/.github/workflows/proof.yml@refs/heads/proof/offline-fixture',
   workflow_sha:'ea267c0f5016450adcc777f1dba538ab304985fd',sha:'2833f3cc8da2ce30b36ed26d680d594ce49c0f88',
   ref:'refs/heads/proof/offline-fixture',sub:'repo:nomuonji/keywords:ref:refs/heads/proof/offline-fixture',
-  event_name:'workflow_dispatch',run_id:'1234567890',run_attempt:'1'
+  event_name:'workflow_dispatch'
 };
+const testRunId='1234567890',testRunAttempt='1';
 const env={VERCEL_ENV:'preview',OIDC_PROOF_ENABLED:'true',OIDC_PROOF_EXPIRES_AT:String(now+3600),OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(p)};
 type TokenOptions={issuer?:string;audience?:string;header?:Record<string,unknown>;iat?:number;nbf?:number;exp?:number};
 const token=async(patch:Record<string,unknown>={},opts:TokenOptions={})=>{
   const payload={repository:p.repository,repository_id:p.repository_id,repository_owner:p.repository_owner,
     repository_owner_id:p.repository_owner_id,actor:p.actor,actor_id:p.actor_id,workflow_ref:p.workflow_ref,
     workflow_sha:p.workflow_sha,sha:p.sha,ref:p.ref,sub:p.sub,event_name:p.event_name,
-    run_id:p.run_id,run_attempt:p.run_attempt,...patch};
+    run_id:testRunId,run_attempt:testRunAttempt,...patch};
   return new SignJWT(payload).setProtectedHeader({alg:'RS256',kid:'fixture-key',typ:'JWT',...opts.header})
     .setIssuer(opts.issuer??GITHUB_OIDC_ISSUER).setAudience(opts.audience??p.audience)
     .setIssuedAt(opts.iat??now-2).setNotBefore(opts.nbf??now-2)
@@ -37,7 +38,15 @@ const mainProof=await token({ref:mainPolicy.ref,sub:mainPolicy.sub,workflow_ref:
 assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mainProof))).status,200);
 assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const good=await token(),res=await app.request(request(good));
-assert.equal(res.status,200);assert.deepEqual(await res.json(),{decision:'pass',runId:p.run_id});
+assert.equal(res.status,200);assert.deepEqual(await res.json(),{decision:'pass',runId:testRunId});
+const dynamicRun=await token({run_id:'1234567891',run_attempt:'2'});
+const dynamicResponse=await app.request(request(dynamicRun));
+assert.equal(dynamicResponse.status,200);assert.deepEqual(await dynamicResponse.json(),{decision:'pass',runId:'1234567891'});
+const issuePolicy={...p,event_name:'issue_comment'};
+const issueEnv={...env,OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(issuePolicy)};
+const issueToken=await token({event_name:'issue_comment'});
+assert.equal((await createOidcProofAppForTest(issueEnv,local).request(request(issueToken))).status,200);
+assert.equal((await app.request(request(issueToken))).status,404);
 assert.equal(res.headers.get('cache-control'),'private, no-store');assert.equal(res.headers.get('x-content-type-options'),'nosniff');
 
 for(const e of [
@@ -56,7 +65,8 @@ for(const patch of [
   {repository:'other/repo'},{repository_id:'1'},{repository_owner:'other'},{repository_owner_id:'1'},
   {actor:'other'},{actor_id:'1'},{workflow_ref:'wrong'},{workflow_sha:'f'.repeat(40)},{sha:'f'.repeat(40)},
   {ref:'refs/heads/main'},{sub:'repo:other/repo:ref:refs/heads/main'},
-  {event_name:'pull_request'},{run_id:'0'},{run_attempt:'2'}
+  {event_name:'schedule'},{run_id:'0'},{run_id:'not-numeric'},{run_id:undefined},
+  {run_attempt:'0'},{run_attempt:'not-numeric'},{run_attempt:undefined}
 ]) assert.equal((await app.request(request(await token(patch)))).status,404);
 for(const opts of [
   {issuer:'https://issuer.invalid'},{audience:'wrong'},{header:{typ:'JWS'}},{header:{jku:'https://invalid.test/jwks'}},
