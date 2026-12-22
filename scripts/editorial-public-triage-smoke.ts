@@ -11,6 +11,67 @@ assert.equal(publicArticleUrl('https://other.antonbase.com/blog/a',origin),null)
 assert.equal(publicExcerpt('<main>'+sample+' email a@example.com</main>'),null);
 assert.equal(publicExcerpt('<meta name="robots" content="noindex"><article>'+sample+'</article>'),null);
 assert.ok(!publicExcerpt('<article>'+sample+'<script>private</script></article>')?.includes('private'));
+const kaerimichiHeaderFixture =
+  '<header class="site"><a>帰り道 masthead noise</a></header>' +
+  '<main><nav class="scene-breadcrumb">site navigation noise</nav>' +
+  '<article class="scene-detail">' +
+  '<header class="scene-detail-head"><span>こんなとき、どうする？ / 段取り</span>' +
+  '<h1>初デートで焼肉はあり？</h1>' +
+  '<p>相手の好物が焼肉だと聞いた。喜ばせたい気持ちと、匂い・煙・会計の心配が同時に来る。</p></header>' +
+  '<figure class="scene-visual"><figcaption>SCENE / 段取り</figcaption></figure>' +
+  '<section class="answer-first"><h2>とりあえず、こう動く。</h2><p>'+sample+'</p></section>' +
+  '<section class="say-this"><h2>そのまま使える、ひと言</h2><blockquote>'+sample+'</blockquote></section>' +
+  '<section class="scene-steps"><h2>やることは、この順番</h2><p>'+sample+'</p></section>' +
+  '</article></main><footer>site footer noise</footer>';
+const kaerimichiExcerpt=publicExcerpt(kaerimichiHeaderFixture);
+assert.ok(kaerimichiExcerpt);
+assert.match(kaerimichiExcerpt,/初デートで焼肉はあり？/);
+assert.match(kaerimichiExcerpt,/匂い・煙・会計の心配/);
+assert.doesNotMatch(kaerimichiExcerpt,/masthead noise|navigation noise|footer noise/);
+
+// Public Flights detail shape: main has a body h1/sections and two unrelated recommendation cards.
+const flightsFixture =
+  '<script type="application/ld+json">{"@type":"Book","name":"飛行体"}</script>' +
+  '<header class="site">site masthead noise</header>' +
+  '<main><div class="reading-book-detail-text"><h1>飛行体</h1>' +
+  '<section><h2>選書理由</h2><p>'+sample+'</p></section>' +
+  '<section><h2>この本について</h2><p>'+sample+'</p></section>' +
+  '<section><h2>なぜ読むべきか</h2><p>'+sample+'</p></section></div>' +
+  '<section class="recommendations"><article><h2>Outline card</h2><p>'+sample+'</p></article>' +
+  '<article><h2>Die Ausgewanderten card</h2><p>'+sample+'</p></article></section></main>';
+const flightsExcerpt=publicExcerpt(flightsFixture);
+assert.ok(flightsExcerpt);
+assert.match(flightsExcerpt,/飛行体/);
+assert.match(flightsExcerpt,/選書理由/);
+assert.doesNotMatch(flightsExcerpt,/Outline card|Die Ausgewanderten card/);
+
+// A short Book detail shell with an outside H1 and one related-book card is ambiguous: fail closed, not the card.
+const bookShellWithOneRecommendation =
+  '<script type="application/ld+json">{"@type":"Book","name":"飛行体"}</script>' +
+  '<main><h1>飛行体</h1><p>本文の読みどころはまだありません。</p>' +
+  '<section class="recommendations"><article><h2>Outline recommendation</h2><p>'+sample+'</p></article></section></main>';
+assert.equal(publicExcerpt(bookShellWithOneRecommendation),null);
+
+// Ordinary single article without its own H1 remains eligible when its body is substantial.
+const ordinarySingleArticle = '<main><article><h2>本文</h2><p>'+sample+'</p></article></main>';
+assert.ok(publicExcerpt(ordinarySingleArticle));
+
+// A real Article with its own H1 is a stronger primary candidate than a short outer shell heading.
+const articleWithOwnHeadline =
+  '<script type="application/ld+json">{"@type":"Article","headline":"本当の見出し"}</script>' +
+  '<main><h1>ニュース</h1><article><h1>本当の見出し</h1><p>'+sample+'</p></article></main>';
+assert.match(publicExcerpt(articleWithOwnHeadline)??'',/本当の見出し/);
+
+// A recommendation H1 under Book metadata must not be mistaken for the short outer Book shell.
+const bookShellWithRecommendationHeadline =
+  '<script type="application/ld+json">{"@type":"Book","name":"飛行体"}</script>' +
+  '<main><h1>飛行体</h1><p>本文の読みどころはまだありません。</p>' +
+  '<section class="recommendations"><article><h1>Outline recommendation</h1><p>'+sample+'</p></article></section></main>';
+assert.equal(publicExcerpt(bookShellWithRecommendationHeadline),null);
+
+// JSON-LD @type arrays must receive the same Book-detail protection.
+const bookArrayShellWithOneRecommendation = bookShellWithOneRecommendation.replace('"@type":"Book"','"@type":["Book","CreativeWork"]');
+assert.equal(publicExcerpt(bookArrayShellWithOneRecommendation),null);
 // A complete outer article may contain nested article cards. Keep the rest of the outer reader body.
 const profileCard=(name:string)=>'<article data-host="'+name+'"><h2>'+name+'</h2>'+sample+'</article>';
 const nestedRui='<header>profile header noise</header><nav>profile navigation noise</nav><article class="wrap room"><h1>Rui room</h1>'+sample+profileCard('Rui activity')+profileCard('Rui collection')+'<section>本棚の記録と、後から加わったお隣さんとの立ち話。</section><script>script-only secret</script></article><footer>footer noise</footer>';
