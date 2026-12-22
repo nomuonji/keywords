@@ -1,9 +1,15 @@
 import { preparedHandoffObservation } from './seo-prepared-handoff-observation.js';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
-import { previewInterruptedDirectMerge, interruptedDirectMergePacket, interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
+import { recoveryExitCode, previewInterruptedDirectMerge, interruptedDirectMergePacket, interruptedRetirementPacket, retireInterruptedStart, onlyYohakuDescriptionDrift, distinctSingleJobRecord, invalidLegacyDeliveryPacket, retireInvalidLegacyDelivery, selfBaseLegacyPacket, retireSelfBaseLegacy } from './seo-interrupted-recovery.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 const clock=Date.parse('2026-12-12T00:00:00Z'),base='a'.repeat(40),main='b'.repeat(40),blob='c'.repeat(40);
+const expectedOutcomes=['retirement_candidate','retired','prepared_handoff_observation','direct_merge_recovery_observation','direct_merge_recovery_preview'] as const;
+for(const expected of expectedOutcomes) {
+  for(const actual of [...expectedOutcomes,'blocked','unknown']) {
+    assert.equal(recoveryExitCode(actual,expected),actual===expected?0:1,`${expected}: ${actual}`);
+  }
+}
 const task={id:'fixture',revision:5,repo:'nomuonji/site',siteId:'site',status:'in_progress',history:[{event:'ready'},{event:'worker_claimed',detail:'Claimed execution with ephemeral run old-worker; lease expires yesterday.'},{event:'git_checkpoint_started'},{event:'worker_reclaimed_checkpoint_review_required'},{event:'recovery_readonly_diagnosis'}],executionClaim:{expiresAt:'2026-10-26T00:00:00Z',runId:'old-worker',actor:'chatgpt_seo_worker'},gitOperationCheckpoint:{phase:'started',transport:'prepared',headSha:null,baseSha:base,branch:'seo/fixture',paths:['src/page.tsx'],updatedAt:'2026-10-22T00:00:00Z',runId:'old-worker'},deliveryHandoff:{state:'none',validationSummary:'',lastError:''}} as unknown as SeoTaskRecord;
 const site={id:'site',status:'active',repository:'nomuonji/site'};
 function reader(mode='clean') {
