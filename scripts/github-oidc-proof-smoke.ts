@@ -15,6 +15,7 @@ const claims = {
   actor: 'nomuonji', actor_id: '63096515',
   workflow_ref: 'nomuonji/keywords/.github/workflows/github-oidc-proof.yml@refs/heads/proof/github-oidc-fixture-v1',
   workflow_sha: 'ea267c0f5016450adcc777f1dba538ab304985fd',
+  sha: '2975af86d1c53a9531bc5c8ebd8c4ac877565c78',
   ref: 'refs/heads/proof/github-oidc-fixture-v1',
   sub: 'repo:nomuonji/keywords:ref:refs/heads/proof/github-oidc-fixture-v1',
   event_name: 'workflow_dispatch', run_id: '9876543210987', run_attempt: '1',
@@ -33,11 +34,13 @@ assert.deepEqual(await verifyTestOnlyGithubOidcProof('not.a.jwt', jwks), { decis
 
 for (const patch of [
   { aud: 'https://production.example' }, { repository_id: '1' }, { repository_owner_id: '1' },
-  { actor_id: '1' }, { actor: 'other' }, { workflow_ref: 'wrong' }, { workflow_sha: 'f'.repeat(40) },
+  { actor_id: '1' }, { actor: 'other' }, { workflow_ref: 'wrong' }, { workflow_sha: 'f'.repeat(40) }, { sha: 'f'.repeat(40) },
   { ref: 'refs/heads/main' }, { sub: 'repo:other/repo:ref:refs/heads/main' },
   { event_name: 'pull_request' }, { run_id: '9876543210988' }, { run_attempt: '2' },
   { iss: 'https://issuer.invalid' }, { jti: '' }
 ]) assert.deepEqual(await verifyTestOnlyGithubOidcProof(await sign({ ...claims, ...patch }), jwks), { decision: 'deny' });
+const missingSha: Record<string, unknown> = { ...claims }; delete missingSha.sha;
+assert.deepEqual(await verifyTestOnlyGithubOidcProof(await sign(missingSha), jwks), { decision: 'deny' });
 
 const token = await sign(claims), [h, p, sig] = token.split('.');
 const changed = (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1);
