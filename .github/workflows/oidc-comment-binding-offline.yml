@@ -1,0 +1,23 @@
+name: OIDC comment binding offline fixture
+on:
+  pull_request:
+    paths:
+      - 'packages/commands/src/oidc-comment-audience-binding.ts'
+      - 'scripts/oidc-comment-audience-binding-smoke.ts'
+      - '.github/workflows/oidc-comment-binding-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm install --ignore-scripts
+      - name: Typecheck isolated module and fixture
+        run: npx tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck packages/commands/src/oidc-comment-audience-binding.ts scripts/oidc-comment-audience-binding-smoke.ts
+      - name: Run offline fixture only
+        run: npx tsx scripts/oidc-comment-audience-binding-smoke.ts
