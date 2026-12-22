@@ -1,0 +1,136 @@
+import { createHash } from 'node:crypto';
+
+export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
+export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
+export const EDITORIAL_PORTFOLIO_POLICY = 'clef-repair-v1' as const;
+export const EDITORIAL_PORTFOLIO_RUBRIC = 'reader-value-v3' as const;
+
+export type EditorialPortfolioSiteObservation = {
+  siteId: string;
+  status: 'sampled' | 'partial' | 'failed';
+  capturedAt: string | null;
+  coverage: 'sampled' | 'partial' | 'unavailable';
+  counts: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+};
+export type EditorialPortfolioReceipt = {
+  schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
+  policyVersion: typeof EDITORIAL_PORTFOLIO_POLICY;
+  rubricVersion: typeof EDITORIAL_PORTFOLIO_RUBRIC;
+  runId: string;
+  startedAt: string;
+  completedAt: string;
+  observation: 'latest_completed_triage_snapshot_not_live_state';
+  status: 'complete' | 'partial';
+  rosterCapturedAt: string;
+  rosterFingerprint: string;
+  activeSiteIds: string[];
+  siteCount: number;
+  sites: EditorialPortfolioSiteObservation[];
+  totals: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+};
+export type EditorialPortfolioReceiptView =
+  | { status: 'unavailable'; reason: string; receipt: null }
+  | { status: 'stale' | 'partial' | 'complete'; asOf: string; ageMs: number; receipt: EditorialPortfolioReceipt };
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const validTime = (s: unknown): s is string => typeof s === 'string' && Number.isFinite(Date.parse(s));
+const validCount = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9-][A-Za-z0-9_-]{0,99}$/.test(id) && !id.startsWith('_');
+
+export function buildEditorialPortfolioReceipt(input: {
+  runId: string; startedAt: string; completedAt: string;
+  roster: Array<{ id: string; status: string; repository?: string | null; productionUrl?: string | null }>;
+  observations: EditorialPortfolioSiteObservation[];
+}): EditorialPortfolioReceipt {
+  if (!input.runId.trim() || !validTime(input.startedAt) || !validTime(input.completedAt) || Date.parse(input.completedAt) < Date.parse(input.startedAt)) {
+    throw new Error('invalid_portfolio_run_metadata');
+  }
+  const roster = input.roster.map(s => ({
+    id: s.id, status: s.status,
+    repository: s.repository ?? null, productionUrl: s.productionUrl ?? null,
+  })).sort((a,b) => a.id.localeCompare(b.id));
+  if (!roster.length || roster.some(s => !validId(s.id) || s.status !== 'active') || new Set(roster.map(s => s.id)).size !== roster.length) {
+    throw new Error('invalid_or_empty_active_site_roster');
+  }
+  const observations = new Map<string, EditorialPortfolioSiteObservation>();
+  for (const o of input.observations) {
+    if (!validId(o.siteId) || observations.has(o.siteId)) throw new Error('invalid_or_duplicate_site_observation');
+    observations.set(o.siteId, o);
+  }
+  const sites = roster.map(site => {
+    const o = observations.get(site.id);
+    if (!o) return { siteId: site.id, status: 'failed' as const, capturedAt: null, coverage: 'unavailable' as const, counts: null };
+    const counts = o.counts && Object.values(o.counts).every(validCount) ? o.counts : null;
+    const timestamp = validTime(o.capturedAt) ? o.capturedAt : null;
+    const status = o.status === 'sampled' && o.coverage === 'sampled' && counts && timestamp ? 'sampled' as const : o.status === 'failed' ? 'failed' as const : 'partial' as const;
+    return { siteId: site.id, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts };
+  });
+  const complete = sites.every(s => s.status === 'sampled' && s.counts !== null);
+  const totals = complete ? sites.reduce((sum,s) => ({
+    actionable: sum.actionable + s.counts!.actionable,
+    recheck: sum.recheck + s.counts!.recheck,
+    clefPassCurrent: sum.clefPassCurrent + s.counts!.clefPassCurrent,
+    held: sum.held + s.counts!.held,
+  }), {actionable:0,recheck:0,clefPassCurrent:0,held:0}) : null;
+  const rosterFingerprint = hash(JSON.stringify(roster));
+  return {
+    schemaVersion: EDITORIAL_PORTFOLIO_RECEIPT_VERSION,
+    policyVersion: EDITORIAL_PORTFOLIO_POLICY,
+    rubricVersion: EDITORIAL_PORTFOLIO_RUBRIC,
+    runId: input.runId,
+    startedAt: input.startedAt,
+    completedAt: input.completedAt,
+    observation: 'latest_completed_triage_snapshot_not_live_state',
+    status: complete ? 'complete' : 'partial',
+    rosterCapturedAt: input.completedAt,
+    rosterFingerprint,
+    activeSiteIds: roster.map(s => s.id),
+    siteCount: roster.length,
+    sites,
+    totals,
+  };
+}
+
+function isReceipt(raw: any): raw is EditorialPortfolioReceipt {
+  if (!raw || raw.schemaVersion !== EDITORIAL_PORTFOLIO_RECEIPT_VERSION ||
+      raw.policyVersion !== EDITORIAL_PORTFOLIO_POLICY || raw.rubricVersion !== EDITORIAL_PORTFOLIO_RUBRIC ||
+      typeof raw.runId !== 'string' || !raw.runId || !validTime(raw.startedAt) || !validTime(raw.completedAt) ||
+      raw.observation !== 'latest_completed_triage_snapshot_not_live_state' || !['complete','partial'].includes(raw.status) ||
+      !validTime(raw.rosterCapturedAt) || !/^[0-9a-f]{64}$/.test(raw.rosterFingerprint ?? '') ||
+      !Array.isArray(raw.activeSiteIds) || raw.activeSiteIds.length !== raw.siteCount ||
+      raw.activeSiteIds.some((id: unknown) => !validId(id)) || new Set(raw.activeSiteIds).size !== raw.activeSiteIds.length ||
+      !Array.isArray(raw.sites) || raw.sites.length !== raw.siteCount) return false;
+  const byId = new Map(raw.sites.map((s: any) => [s?.siteId, s]));
+  if (byId.size !== raw.siteCount || raw.activeSiteIds.some((id: string) => !byId.has(id))) return false;
+  for (const site of raw.sites) {
+    if (!validId(site.siteId) || !['sampled','partial','failed'].includes(site.status) ||
+        !['sampled','partial','unavailable'].includes(site.coverage) ||
+        (site.capturedAt !== null && !validTime(site.capturedAt))) return false;
+    if (site.counts !== null && (!site.counts || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
+        !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
+    if ((site.status === 'failed') !== (site.counts === null)) return false;
+  }
+  if (raw.status === 'complete' && (!raw.totals || raw.sites.some((s:any)=>s.status!=='sampled' || s.coverage!=='sampled' || s.counts===null))) return false;
+  if (raw.totals !== null && (!raw.totals || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
+      !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
+  if (raw.status === 'partial' && raw.totals !== null) return false;
+  return true;
+}
+
+export async function readEditorialPortfolioReceipt(
+  readDocument: (path: string) => Promise<any>,
+  now = Date.now(),
+): Promise<EditorialPortfolioReceiptView> {
+  let doc: any;
+  try { doc = await readDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH); }
+  catch (error: any) {
+    if (Number(error?.status) === 404) return {status:'unavailable',reason:'receipt_not_found',receipt:null};
+    throw error;
+  }
+  const raw = doc?.fields?.portfolioReceipt;
+  if (!raw || !isReceipt(raw)) return {status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null};
+  const ageMs = now - Date.parse(raw.completedAt);
+  if (!Number.isFinite(ageMs) || ageMs < 0) return {status:'unavailable',reason:'invalid_receipt_time',receipt:null};
+  if (ageMs > 2*86_400_000) return {status:'stale',asOf:raw.completedAt,ageMs,receipt:raw};
+  return {status:raw.status,asOf:raw.completedAt,ageMs,receipt:raw};
+}
