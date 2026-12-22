@@ -24,6 +24,7 @@
     "test:site-optimization-workflow": "tsx scripts/site-optimization-workflow-smoke.ts",
     "test:site-optimization-delivery-proof": "tsx scripts/site-optimization-delivery-proof-smoke.ts",
     "test:github-oidc-proof": "tsx scripts/github-oidc-proof-smoke.ts",
+    "test:oidc-proof-api": "tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck api/oidc-proof.ts scripts/oidc-proof-api-smoke.ts && tsx scripts/oidc-proof-api-smoke.ts",
     "test:site-operations-readiness": "tsx scripts/site-operations-readiness-smoke.ts",
     "test:site-query-feedback": "tsx scripts/site-query-feedback-smoke.ts",
     "test:site-indexation": "tsx scripts/site-indexation-smoke.ts",
