@@ -222,3 +222,30 @@ assert.equal(stale.reused,3);assert.equal(wireCalls,2);
 assert.ok(!stale.visits!.some(v=>v.key===obsolete.key));
 assert.ok(!stale.queue.some(v=>canonicalKey(v.url)===obsolete.key));
 console.log('Four-page JSON envelope, Unicode windows, hashes, stale sample and no-retry behavior tested');
+
+/* Mixed rendering: only two of every four selected public pages can be read.
+ * Legacy: 4 x 2-page requests/site; packed: 2 x 4. At the same 64 requests,
+ * 16 legacy sites = 128 pages, vs 32 sites = 256, without changing limits. */
+let packCalls=0,packRendered=0;const origins=new Set<string>();
+const sparse=createEditorialTriage({tokenProvider:async()=> 'fixture',freeOnly:'confirmed-free',budgetDay:capDay},async(input,init)=>{
+  const u=new URL(String(input));
+  if(u.origin!==new URL('https://my-portal-agent.netlify.app').origin){
+    packRendered++;
+    const n=Number(u.pathname.split('/').at(-1));
+    return n%4<2?new Response('<article>'+u.hostname+' '+n+' '+sample+'</article>',{headers:{'content-type':'text/html'}}):new Response('',{status:404});
+  }
+  const a:string[]=JSON.parse(String(init?.body)).excerpts;
+  assert.equal(a.length,4);const owner=a[0].split(' ')[0];assert.ok(a.every(x=>x.startsWith(owner+' ')));
+  assert.deepEqual(a.map(x=>Number(x.split(' ')[1])),packCalls%2===0?[0,1,4,5]:[8,9,12,13]);
+  origins.add(owner);packCalls++;const inputTokens=300+550*a.length;
+  return Response.json({mode:'advisory',advisoryOnly:true,inputTokens,estimatedNeurons:inputTokens*3455/1_000_000,results:a.map(()=>({valueRisk:.18,claimRisk:.23}))});
+},()=>capNow);
+for(let n=0;n<32;n++){
+  const site='https://test'+n+'.antonbase.com',rows=Array.from({length:16},(_,i)=>site+'/blog/'+String(i).padStart(2,'0'));
+  const hit=await sparse(site,rows,undefined,{limit:16});assert.equal(hit.scored,8);assert.equal(hit.attempted,n===31?14:16);assert.equal(hit.queue.length,8);
+}
+assert.equal(origins.size,32);assert.equal(packCalls,64);
+const afterCap=await sparse(origin,urls);assert.equal(afterCap.stopCause,'request_cap');assert.equal(packCalls,64);assert.equal(packRendered,510);
+assert.equal((await deniedScan(origin,urls)).stopCause,'portal_http_503_FREE_CONFIGURATION_REQUIRED');
+assert.equal((await capped(origin,urls)).stopCause,'editorial_daily_budget');
+console.log('Sparse public renders fill same-site vacancies; request cap, quota denials and daily budget stay distinct and fail closed');

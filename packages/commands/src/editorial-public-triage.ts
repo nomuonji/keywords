@@ -9,7 +9,7 @@ export function adaptiveScanLimit(n:number,backlog:number){
   return Math.min(64,scanLimit(n)*4);
 }
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -183,7 +183,9 @@ async function readBounded(res:Response) {
   return Buffer.concat(chunks).toString('utf8');
 }
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date()) {
-  let requests=0,bytes=0,halted=false,transientFailures=0,spentNeurons=0;
+  let requests=0,bytes=0,haltCause:string|undefined,transientFailures=0,spentNeurons=0;
+  // Only bounded codes, never an upstream body or URL.
+  const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
   return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
@@ -203,7 +205,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return finish({...base,reason:'local_or_sanitized_review_required'});
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
-    if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES)return finish({...base,reason:'run_budget_or_provider_stop'});
+    if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
     // Make previously successful unversioned rows available to the same bounded
     // rotation. Do not bypass the existing 7-day retry for a recorded failure.
     const rotationVisits=options.queueRouting?visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC?
@@ -234,11 +236,15 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
       qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
     };
-    let reason:string|undefined, cursor=base.cursor;
+    let reason:string|undefined,localStopCause:string|undefined, cursor=base.cursor;
     const routeCursors={...base.routeCursors!};
-    for(let offset=0;offset<selected.length;offset+=MAX_PAGES){
-      if(halted||requests>=MAX_REQUESTS||bytes>=MAX_INPUT_BYTES){reason='run_budget_or_provider_stop';break;}
-      const batch=selected.slice(offset,offset+MAX_PAGES),samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[];
+    // A render miss or a reused page needs no inference. Fill vacant slots only
+    // from this site's already selected URLs, never across origins or runs.
+    const samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[],sinceReceipt:string[]=[];
+    for(let offset=0;offset<selected.length;){
+      if(stopCause()){reason='run_budget_or_provider_stop';break;}
+      const batch=selected.slice(offset,offset+MAX_PAGES-samples.length);
+      offset+=batch.length;sinceReceipt.push(...batch);
       // bounded parallel public fetches, no auth headers, no redirects
       const fetched=await Promise.all(batch.map(async url=>{
         try{
@@ -268,10 +274,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         }
         samples.push(s);
       }
+      // Flush a short tail, and retain the old small-batch opportunity near
+      // the byte cap rather than holding it for a request that might not fit.
+      if(samples.length>0&&samples.length<MAX_PAGES&&offset<selected.length&&bytes+16000<=MAX_INPUT_BYTES)continue;
       if(samples.length){
         const body=JSON.stringify({nonSensitive:true,excerpts:samples.map(s=>s.excerpt)}),size=Buffer.byteLength(body);
-        if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';break;}
-        if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){halted=true;reason='editorial_daily_budget';break;}
+        if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';localStopCause=size>16000?'request_body_size':'remaining_input_bytes';break;}
+        if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=reason='editorial_daily_budget';break;}
         requests++;bytes+=size;spentNeurons+=EDITORIAL_REQUEST_RESERVE;
         try{
           const token=await config.tokenProvider();
@@ -286,8 +295,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // failure may be retried once by the next ordinary site, within the same caps.
             if(res.status===503&&['PROVIDER_UNAVAILABLE','BUSY','INVALID_PROVIDER_RESPONSE'].includes(code)){
               transientFailures++;
-              if(transientFailures>=2)halted=true;
-            }else if([401,402,403,429,503].includes(res.status))halted=true;
+              if(transientFailures>=2)haltCause=reason;
+            }else if([401,402,403,429,503].includes(res.status))haltCause=reason;
             break;
           }
           const json=await res.json(),answers=json?.results;
@@ -312,18 +321,19 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // missing metering never refunds the reservation.
             if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)spentNeurons+=Math.max(json.estimatedNeurons,json.inputTokens*3455/1_000_000)-EDITORIAL_REQUEST_RESERVE;
           }
-        }catch{halted=true;reason='portal_or_oidc_unavailable';break;}
+        }catch{haltCause=reason='portal_or_oidc_unavailable';break;}
       }
       // Priority revisits must not jump the ordinary rotation cursor.
-      for(const u of batch){
+      for(const u of sinceReceipt){
         if(priorityKeys.has(canonicalKey(u)))continue;
         cursor=u;
         const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;
       }
+      samples.length=0;sinceReceipt.length=0;
     }
     const sorted=[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url));
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at));
     const done=base.scored+(base.reused??0);
-    return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
+    return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...((localStopCause??stopCause())?{stopCause:localStopCause??stopCause()}:{}),...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
   }
 }
