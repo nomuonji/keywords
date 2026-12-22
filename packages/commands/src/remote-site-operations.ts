@@ -9,6 +9,7 @@ import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, Seo
 import { themeCandidateForTask } from './theme-research.js';
 import { assertSeoTaskEvaluation, seoTaskEvaluationShape } from './seo-evaluation-registry.js';
 import { seoPlanningDigestGet } from './seo-planning-digest.js';
+import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
 import type { SeoPortfolioPolicyRecord } from './seo-portfolio-policy.js';
 
@@ -1176,6 +1177,23 @@ export async function seoTaskList(input: unknown) {
   const result = await readSeoTaskList(input);
   return { items: result.items.slice(0, result.limit) };
 }
+
+/**
+ * Complete bounded feed of verified production releases for editorial freshness.
+ * The equality-only query is independent of unrelated tasks in the human feed;
+ * hitting the hard cap or encountering an invalid legacy receipt fails closed.
+ */
+export const seoTaskVerifiedReleaseList = createVerifiedReleaseLookup(async query => {
+  // Do not reuse queryByEqualities here: its general-purpose normalization
+  // intentionally drops non-document RunQuery rows. Release completeness must
+  // fail closed if the response shape is not exactly the expected document feed.
+  const result = await firestore(':runQuery', {
+    method: 'POST',
+    body: JSON.stringify(query),
+  });
+  const docs = extractVerifiedReleaseDocuments(result);
+  return docs.map((doc: any) => normalizeSeoTask(decoded(doc) as SeoTaskRecord));
+});
 
 // Internal daily classifier only. The existing status query has already read,
 // normalized and validated these rows before applying the public output limit.

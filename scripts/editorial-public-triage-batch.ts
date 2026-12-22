@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
-import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
+import { siteRegistryList, siteArticleList, seoTaskVerifiedReleaseList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
-import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
+import { addRecordedSeoTaskHolds, manualHoldCoverageComplete } from '../packages/commands/src/editorial-task-holds.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -46,27 +46,39 @@ let taskLookup='complete';
 for(const status of ['proposed','ready','issued','in_progress'] as const){
   try{
     // No other Task query is added: use the full result of the existing capped status query.
-    for(const t of await seoTaskEditorialHoldsRead(status)){holdTaskTargets(blocked,t);if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);}
+    const tasks=await seoTaskEditorialHoldsRead(status);for(const t of tasks)holdTaskTargets(blocked,t);addRecordedSeoTaskHolds(manualHolds,tasks,canonicalKey);
   }catch{taskLookup='partial';}
 }
-// One bounded recent Task feed read per existing daily run. Do not scan
-// the full completed history: the unfiltered feed limits server-side reads.
-const recentVerified=new Map<string,Map<string,number>>();
-let releaseLookup='complete';
+// Keep the prior bounded mixed-status feed only for stable refusal/review holds;
+// a completed+verified release query cannot represent cancelled/failed holds.
+// A full 100-row feed is ambiguous and must not claim complete hold coverage.
+let holdFeedCount=0;
 try{
-  const now=Date.now(),feed=await seoTaskList({limit:100});
-  if(feed.items.length===100)releaseLookup='bounded_recent_feed';
+  const holdFeed=await seoTaskList({limit:100});
+  holdFeedCount=holdFeed.items.length;
+  addRecordedSeoTaskHolds(manualHolds,holdFeed.items,canonicalKey);
+}catch{holdFeedCount=100;}
+// One bounded, separately filtered Task query identifies only authoritative
+// verified production releases. It does not determine refusal-hold completeness.
+const recentVerified=new Map<string,Map<string,number>>();
+let releaseLookup:'complete'|'capped'|'unavailable'='complete',releaseLookupReason:string|null=null;
+try{
+  const now=Date.now(),feed=await seoTaskVerifiedReleaseList();
   for(const t of feed.items){
-    if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);
-    if(t.status!=='completed'||t.deploymentVerification.status!=='verified')continue;
-    const at=Date.parse(t.deploymentVerification.checkedAt??'');
-    if(!Number.isFinite(at)||at>now||now-at>=14*86400000)continue;
+    const at=Date.parse(t.deploymentVerification.checkedAt!);
+    // Keep exact release evidence for the full current-score window. The
+    // separate priority function still limits preferential revisits to 14 days.
+    if(now-at>30*86400000)continue;
     const map=recentVerified.get(t.siteId)??new Map<string,number>();
     for(const u of t.targetUrls){const key=canonicalKey(u);if(key)map.set(key,Math.max(map.get(key)??0,at));}
     recentVerified.set(t.siteId,map);
   }
-}catch{releaseLookup='unavailable';}
-console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,releaseLookup,recentVerifiedSites:recentVerified.size}));
+}catch(error){
+  const reason=error instanceof Error?error.message:'';
+  releaseLookup=reason==='verified_release_lookup_cap'?'capped':'unavailable';
+  releaseLookupReason=reason.startsWith('verified_release_')?reason:'verified_release_lookup_error';
+}
+console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),releaseLookup,releaseLookupReason,recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
     try{
       const origin=new URL(site.productionUrl).origin;
@@ -93,7 +105,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       }
       let result:EditorialTriage;
       result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:{
-        heldLookupComplete:taskLookup==='complete'&&releaseLookup!=='unavailable',
+        heldLookupComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),
         releaseLookupComplete:releaseLookup==='complete',manuallyHeldKeys:manualHolds.get(site.id),
       }});
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}
@@ -108,7 +120,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
       receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts});
-      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,reason:result.reason??null,stopCause:result.stopCause??null,sourceFallback:source?.status??null}));
+      console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }
 try {
