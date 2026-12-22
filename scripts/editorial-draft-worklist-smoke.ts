@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
+import { editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
+const origin='https://fixture.antonbase.com',url=origin+'/articles/example/';
+const html='<article>'+('具体的な作業手順を紹介します。'.repeat(115))+'</article>';
+const sample=finalDraftSample(url,origin,html)!;
+const version={siteId:'site1',taskId:'t1',canonicalUrl:url,origin,revision:'a'.repeat(40),workerRun:'actual-worker'};
+const source={observedAt:'2026-12-18T00:00:00Z',excerptSha:'9'.repeat(64)};
+const request={nonSensitive:true,excerpts:[sample.excerpt]};
+const response={mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.1,claimRisk:.9}]};
+const input={version,source,sample,request,response};
+const proof=editingWorkReceipt(input)!;assert.ok(proof);
+for(const change of [
+ {request:{...request,excerpts:['a hand-picked sentence']}},{request:{...request,nonSensitive:false}},
+ {request:{...request,excerpts:[sample.excerpt,sample.excerpt]}},{response:{...response,rubricVersion:'old'}},
+ {response:{...response,model:'other'}},{response:{...response,results:[{valueRisk:.101,claimRisk:.1}]}},
+ {response:{...response,results:[]}},{response:{...response,results:[{valueRisk:.06,claimRisk:NaN}]}},
+ {source:{...source,excerptSha:'unknown'}},{version:{...version,revision:'mutable-main'}}
+])assert.equal(editingWorkReceipt({...input,...change}),null);
+const row={url,...source,valueRisk:.3,claimRisk:.4},raw=[row,{...row,url:origin+'/articles/other/'}];
+const before=JSON.stringify(raw);
+const cap={state:'awaiting_release' as const,current:version,currentSample:sample,review:proof};
+const apply=(rec:any,site='site1')=>splitEditorialWorklist(raw,site,new Map([[url,rec]]));
+assert.deepEqual(apply(cap).counts,{needsRewrite:1,passedAwaitingRelease:1});
+for(const stale of [
+ {state:'changed'},{state:'withdrawn'},{state:'failed'},{current:{...version,revision:'b'.repeat(40)}},
+ {current:{...version,workerRun:'other'}},{current:{...version,taskId:'other'}},
+ {currentSample:{...sample,fullSha:'0'.repeat(64)}},{currentSample:{...sample,excerptSha:'2'.repeat(64)}},
+ {review:{...proof,source:{...source,observedAt:'2026-12-21T00:00:00Z'}}},{review:null}
+])assert.deepEqual(apply({...cap,...stale}).counts,{needsRewrite:2,passedAwaitingRelease:0});
+assert.equal(apply(cap,'different-site').counts.passedAwaitingRelease,0);
+assert.equal(JSON.stringify(raw),before);
+assert.equal(finalDraftSample(url,origin,'<meta name="robots" content="noindex">'+html),null);
+assert.equal(finalDraftSample(origin+'/other/',origin,'<main>'+('X '.repeat(300))+'</main>'),null);
+assert.equal(finalDraftSample(origin+'/search/',origin,html),null);
+assert.equal(finalDraftSample('https://other.test/articles/x/',origin,html),null);
+console.log('Editing worklist: threshold, native single-sample receipt, 10 receipt failures, 10 stale states, site separation and extractor parity passed; no model/DB/network.');
