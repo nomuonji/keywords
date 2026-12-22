@@ -1,0 +1,203 @@
+import { createHash } from 'node:crypto';
+
+export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
+export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
+export const EDITORIAL_PORTFOLIO_POLICY = 'clef-repair-v1' as const;
+export const EDITORIAL_PORTFOLIO_RUBRIC = 'reader-value-v3' as const;
+export const EDITORIAL_PORTFOLIO_ROSTER_SCOPE = 'active_site_registry_query_only' as const;
+export const EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES = ['planned','building','paused','archived'] as const;
+const siteStatuses = new Set(['planned','building','active','paused','archived']);
+
+export type EditorialPortfolioSiteObservation = {
+  siteId: string;
+  status: 'sampled' | 'partial' | 'failed' | 'excluded';
+  capturedAt: string | null;
+  coverage: 'sampled' | 'partial' | 'unavailable';
+  counts: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+};
+export type EditorialPortfolioReceipt = {
+  schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
+  policyVersion: typeof EDITORIAL_PORTFOLIO_POLICY;
+  rubricVersion: typeof EDITORIAL_PORTFOLIO_RUBRIC;
+  runId: string;
+  startedAt: string;
+  completedAt: string;
+  observation: 'latest_completed_triage_snapshot_not_live_state';
+  status: 'complete' | 'partial';
+  rosterScope: typeof EDITORIAL_PORTFOLIO_ROSTER_SCOPE;
+  unobservedStatuses: typeof EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES;
+  rosterCapturedAt: string;
+  rosterFingerprint: string;
+  activeSiteIds: string[];
+  siteCount: number;
+  activeSiteCount: number;
+  sites: Array<EditorialPortfolioSiteObservation & { siteStatus: string }>;
+  totals: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+};
+export type EditorialPortfolioReceiptView =
+  | { status: 'unavailable'; reason: string; receipt: null }
+  | { status: 'stale' | 'partial' | 'complete'; asOf: string; ageMs: number; receipt: EditorialPortfolioReceipt };
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const validTime = (s: unknown): s is string => typeof s === 'string' && Number.isFinite(Date.parse(s));
+const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9-][A-Za-z0-9_-]{0,99}$/.test(id) && !id.startsWith('_');
+
+export function buildEditorialPortfolioReceipt(input: {
+  runId: string; startedAt: string; completedAt: string;
+  roster: Array<{ id: string; status: string; repository?: string | null; productionUrl?: string | null }>;
+  observations: EditorialPortfolioSiteObservation[];
+}): EditorialPortfolioReceipt {
+  if (!input.runId.trim() || !validTime(input.startedAt) || !validTime(input.completedAt) || Date.parse(input.completedAt) < Date.parse(input.startedAt)) {
+    throw new Error('invalid_portfolio_run_metadata');
+  }
+  const roster = input.roster.map(s => ({
+    id: s.id, status: s.status,
+    repository: s.repository ?? null, productionUrl: s.productionUrl ?? null,
+  })).sort((a,b) => a.id.localeCompare(b.id));
+  if (!roster.length || roster.some(s => !validId(s.id) || s.status !== 'active') || new Set(roster.map(s => s.id)).size !== roster.length) {
+    throw new Error('invalid_site_roster');
+  }
+  const rosterIds = new Set(roster.map(s=>s.id));
+  const observations = new Map<string, EditorialPortfolioSiteObservation>();
+  for (const o of input.observations) {
+    if (!validId(o.siteId) || !rosterIds.has(o.siteId) || observations.has(o.siteId)) throw new Error('invalid_or_duplicate_site_observation');
+    observations.set(o.siteId, o);
+  }
+  const sites = roster.map(site => {
+    if (site.status !== 'active') return {siteId:site.id,siteStatus:site.status,status:'excluded' as const,capturedAt:null,coverage:'unavailable' as const,counts:null};
+    const o = observations.get(site.id);
+    if (!o) return { siteId: site.id, siteStatus:site.status, status: 'failed' as const, capturedAt: null, coverage: 'unavailable' as const, counts: null };
+    const counts = o.counts && Object.values(o.counts).every(validCount) ? o.counts : null;
+    const timestamp = validTime(o.capturedAt) ? o.capturedAt : null;
+    const status = o.status === 'sampled' && o.coverage === 'sampled' && counts && timestamp ? 'sampled' as const : o.status === 'failed' ? 'failed' as const : 'partial' as const;
+    return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts };
+  });
+  const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
+  const activeSites=sites.filter(s=>s.siteStatus==='active');
+  const complete = activeSites.length>0 && activeSites.every(s => s.status === 'sampled' && s.counts !== null);
+  const totals = complete ? activeSites.reduce((sum,s) => ({
+    actionable: sum.actionable + s.counts!.actionable,
+    recheck: sum.recheck + s.counts!.recheck,
+    clefPassCurrent: sum.clefPassCurrent + s.counts!.clefPassCurrent,
+    held: sum.held + s.counts!.held,
+  }), {actionable:0,recheck:0,clefPassCurrent:0,held:0}) : null;
+  const rosterFingerprint = hash(JSON.stringify(roster));
+  return {
+    schemaVersion: EDITORIAL_PORTFOLIO_RECEIPT_VERSION,
+    policyVersion: EDITORIAL_PORTFOLIO_POLICY,
+    rubricVersion: EDITORIAL_PORTFOLIO_RUBRIC,
+    runId: input.runId,
+    startedAt: input.startedAt,
+    completedAt: input.completedAt,
+    observation: 'latest_completed_triage_snapshot_not_live_state',
+    status: complete ? 'complete' : 'partial',
+    rosterScope: EDITORIAL_PORTFOLIO_ROSTER_SCOPE,
+    unobservedStatuses: EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES,
+    rosterCapturedAt: input.completedAt,
+    rosterFingerprint,
+    activeSiteIds,
+    siteCount: roster.length,
+    activeSiteCount: activeSiteIds.length,
+    sites,
+    totals,
+  };
+}
+
+function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
+  if (!isRecord(raw) || raw.schemaVersion !== EDITORIAL_PORTFOLIO_RECEIPT_VERSION ||
+      raw.policyVersion !== EDITORIAL_PORTFOLIO_POLICY || raw.rubricVersion !== EDITORIAL_PORTFOLIO_RUBRIC ||
+      typeof raw.runId !== 'string' || !raw.runId || !validTime(raw.startedAt) || !validTime(raw.completedAt) ||
+      Date.parse(raw.completedAt) < Date.parse(raw.startedAt) ||
+      raw.observation !== 'latest_completed_triage_snapshot_not_live_state' ||
+      (raw.status !== 'complete' && raw.status !== 'partial') ||
+      raw.rosterScope !== EDITORIAL_PORTFOLIO_ROSTER_SCOPE || JSON.stringify(raw.unobservedStatuses)!==JSON.stringify(EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES) ||
+      !validTime(raw.rosterCapturedAt) || typeof raw.rosterFingerprint !== 'string' || !/^[0-9a-f]{64}$/.test(raw.rosterFingerprint) ||
+      !Array.isArray(raw.activeSiteIds) || !validCount(raw.activeSiteCount) || !validCount(raw.siteCount) ||
+      raw.activeSiteIds.length !== raw.activeSiteCount || raw.activeSiteCount !== raw.siteCount ||
+      raw.activeSiteIds.some((id: unknown) => !validId(id)) || new Set(raw.activeSiteIds).size !== raw.activeSiteIds.length ||
+      !Array.isArray(raw.sites) || raw.sites.length !== raw.siteCount) return false;
+  const activeSiteIds = raw.activeSiteIds as string[];
+  const siteRows = raw.sites as unknown[];
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const item of siteRows) {
+    if (!isRecord(item) || !validId(item.siteId)) return false;
+    byId.set(item.siteId, item);
+  }
+  if (byId.size !== raw.siteCount || activeSiteIds.some(id => byId.get(id)?.siteStatus !== 'active')) return false;
+  if (siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').length!==raw.activeSiteCount || siteRows.some(item=>isRecord(item)&&item.siteStatus!=='active')) return false;
+  for (const item of siteRows) {
+    if (!isRecord(item)) return false;
+    const site=item;
+    if (!validId(site.siteId) || typeof site.siteStatus!=='string' || !siteStatuses.has(site.siteStatus) ||
+        (site.status !== 'sampled' && site.status !== 'partial' && site.status !== 'failed' && site.status !== 'excluded') ||
+        (site.coverage !== 'sampled' && site.coverage !== 'partial' && site.coverage !== 'unavailable') ||
+        (site.capturedAt !== null && !validTime(site.capturedAt))) return false;
+    if (site.counts !== null && (!isRecord(site.counts) || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
+        !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
+    if ((site.status === 'failed' || site.status === 'excluded') && site.counts !== null) return false;
+    if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
+    if (site.siteStatus === 'active' && site.status === 'excluded') return false;
+    if (site.status === 'sampled' && site.counts === null) return false;
+  }
+  if (raw.status === 'complete' && (!isRecord(raw.totals) || raw.activeSiteCount === 0 ||
+      siteRows.some(item=>isRecord(item)&&item.siteStatus==='active'&&(item.status!=='sampled'||item.coverage!=='sampled'||item.counts===null)))) return false;
+  if (raw.totals !== null && (!isRecord(raw.totals) || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
+      !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
+  if (raw.status === 'complete') {
+    const summed = siteRows.reduce<{actionable:number;recheck:number;clefPassCurrent:number;held:number}>((sum, item) => {
+      if (!isRecord(item) || item.siteStatus !== 'active' || !isRecord(item.counts)) return sum;
+      return {
+        actionable: sum.actionable + Number(item.counts.actionable),
+        recheck: sum.recheck + Number(item.counts.recheck),
+        clefPassCurrent: sum.clefPassCurrent + Number(item.counts.clefPassCurrent),
+        held: sum.held + Number(item.counts.held),
+      };
+    }, {actionable:0,recheck:0,clefPassCurrent:0,held:0});
+    if (!isRecord(raw.totals) || raw.totals.actionable !== summed.actionable || raw.totals.recheck !== summed.recheck ||
+        raw.totals.clefPassCurrent !== summed.clefPassCurrent || raw.totals.held !== summed.held) return false;
+  }
+  if (raw.status === 'partial' && (raw.totals !== null ||
+      siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').every(item=>isRecord(item)&&item.status==='sampled'&&item.coverage==='sampled'&&item.counts!==null))) return false;
+  return true;
+}
+
+export async function readEditorialPortfolioReceipt(
+  readDocument: (path: string) => Promise<{ fields?: Record<string, unknown> }>,
+  now = Date.now(),
+): Promise<EditorialPortfolioReceiptView> {
+  let doc: { fields?: Record<string, unknown> };
+  try { doc = await readDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH); }
+  catch (error: unknown) {
+    if (isRecord(error) && Number(error.status) === 404) return {status:'unavailable',reason:'receipt_not_found',receipt:null};
+    throw error;
+  }
+  const raw = doc?.fields?.portfolioReceipt;
+  if (!raw || !isReceipt(raw)) return {status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null};
+  const ageMs = now - Date.parse(raw.completedAt);
+  if (!Number.isFinite(ageMs) || ageMs < 0) return {status:'unavailable',reason:'invalid_receipt_time',receipt:null};
+  if (ageMs > 2*86_400_000) return {status:'stale',asOf:raw.completedAt,ageMs,receipt:raw};
+  return {status:raw.status,asOf:raw.completedAt,ageMs,receipt:raw};
+}
+
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return '[' + value.map(stableJson).join(',') + ']';
+  if (isRecord(value)) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stableJson(value[key])).join(',') + '}';
+  return JSON.stringify(value);
+}
+
+/** One receipt GET plus one compare-and-set PATCH; verify the PATCH response itself. */
+export async function persistEditorialPortfolioReceipt(
+  receipt: EditorialPortfolioReceipt,
+  readDocument: (path: string) => Promise<{ updateTime?: string }>,
+  patchDocument: (path: string, updateTime: string, receipt: EditorialPortfolioReceipt) => Promise<{ updateTime?: string; receipt?: unknown }>,
+) {
+  const current = await readDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH);
+  if (!current?.updateTime) throw new Error('missing_budget_update_time');
+  const saved = await patchDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH,current.updateTime,receipt);
+  if (!saved?.updateTime || saved.updateTime === current.updateTime ||
+      !isReceipt(saved.receipt) || stableJson(saved.receipt) !== stableJson(receipt)) throw new Error('portfolio_receipt_write_not_confirmed');
+  return {readDocuments:1,writes:1,updateTime:saved.updateTime};
+}

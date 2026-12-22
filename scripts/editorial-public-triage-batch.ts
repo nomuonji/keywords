@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
@@ -16,20 +18,23 @@ const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
   catch(e:any){if(Number(e?.status)===404)return null;throw e;}
 },async(day,version)=>{
   const precondition=version?'currentDocument.updateTime='+encodeURIComponent(version):'currentDocument.exists=false';
-  await firestore(budgetPath+'?'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
+  await firestore(budgetPath+'?updateMask.fieldPaths=day&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
 });
 if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
+const runId=randomUUID(), runStartedAt=new Date().toISOString();
+const receiptObservations: Array<{siteId:string;status:'sampled'|'partial'|'failed';capturedAt:string|null;coverage:'sampled'|'partial'|'unavailable';counts:{actionable:number;recheck:number;clefPassCurrent:number;held:number}|null}> = [];
 const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
-const sites:SiteRecord[]=[];
+const registrySites:SiteRecord[]=[];
 do{
   const page=await siteRegistryList({status:'active',limit:100,...(pageToken?{pageToken}:{})});
-  sites.push(...page.items);pageToken=page.nextPageToken??undefined;
+  registrySites.push(...page.items);pageToken=page.nextPageToken??undefined;
   if(pageToken&&seen.has(pageToken))throw Error('repeated_site_registry_page');
   if(pageToken)seen.add(pageToken);
 }while(pageToken&&seen.size<100);
 if(pageToken)throw Error('site_registry_page_limit');
+const sites=registrySites;
 const blocked=new Map<string,Set<string>>(), manualHolds=new Map<string,Set<string>>();
 const holdTaskTargets=(map:Map<string,Set<string>>,t:{siteId:string;targetUrls:string[]})=>{
   const set=map.get(t.siteId)??new Set<string>();
@@ -102,6 +107,28 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
+      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,reason:result.reason??null,stopCause:result.stopCause??null,sourceFallback:source?.status??null}));
-    }catch{console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
+    }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
+}
+try {
+  const completedAt=new Date().toISOString();
+  const receipt=buildEditorialPortfolioReceipt({
+    runId,startedAt:runStartedAt,completedAt,
+    roster:registrySites.map(site=>({id:String(site.id),status:String(site.status),repository:site.repository??null,productionUrl:site.productionUrl??null})),
+    observations:receiptObservations,
+  });
+  // One compact end-of-run summary write; it is not a per-site mirror and does
+  // not enter the top-level digest list. If this CAS fails, retain the previous
+  // observation rather than claiming that this run was recorded.
+  const saved=await persistEditorialPortfolioReceipt(receipt,
+    async path=>{const doc=await firestore(path);return {updateTime:doc.updateTime};},
+    async(path,updateTime,next)=>{
+      const precondition='currentDocument.updateTime='+encodeURIComponent(updateTime);
+      const doc=await firestore(path+'?updateMask.fieldPaths=portfolioReceipt&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{portfolioReceipt:field(next)}})});
+      return {updateTime:doc.updateTime,receipt:doc.fields?.portfolioReceipt?value(doc.fields.portfolioReceipt):null};
+    });
+  console.log(JSON.stringify({event:'editorial_portfolio_receipt',runId,status:receipt.status,siteCount:receipt.siteCount,activeSiteCount:receipt.activeSiteCount,rosterScope:receipt.rosterScope,rosterFingerprint:receipt.rosterFingerprint,completedAt:receipt.completedAt,writeReadback:'confirmed',storageReads:saved.readDocuments,storageWrites:saved.writes}));
+}catch(error){
+  console.log(JSON.stringify({event:'editorial_portfolio_receipt',runId,status:'not_written',reason:error instanceof Error?error.message:'unknown'}));
 }
