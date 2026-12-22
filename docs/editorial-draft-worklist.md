@@ -16,3 +16,30 @@ This does not depend on the dormant formal whole-draft release authority. No pub
 For an already claimed, authorized task, use `seo_task_get` to check its actual current owner, revision, target and holds. After a witnessed pending-release decision, the active worker may use the ordinary `seo_task_update` with the current `expectedRevision` and its own valid `claimRunId`, appending a concise history note (for example `draft_editorial_pass_pending_release`, ≤2,000 characters): exact URL, immutable draft revision, source observation, whole normalized body/excerpt hashes, rubric, scores, and protected evidence reference. Do not change status to completed or say deployment is verified. Re-read the existing task to confirm the note; a note by itself is NOT proof. Respect expiration, refusal, manual holds and release ownership. If a competing revision has landed, reconcile instead of copying the note to a new version. A retry after a lost write needs a readback first.
 
 The existing normal editorial scan already blocks target URLs of proposed, ready, issued and in-progress tasks from new assignment (see `scripts/editorial-public-triage-batch.ts`). Keep that suppression: it is not a pass. For deciding *which pages inside a claimed batch still need rewriting*, the worker/planner uses the witnessed version-matched decision and `dispatch` above. The daily public digest stays an independently measured snapshot. During a Firestore interruption save the minimum evidence privately and reconcile once access and assignment return. Neither the API nor history ingestion was broadened to trust arbitrary text.
+
+## No final HTML: an editing-only reading-text source
+
+An authorized worker can use the same `sample → record → dispatch` locally with
+`basis:"source_text"` **only** if the entire final publication-intended plain reading text,
+including its order, is independently established at a fixed version. Do not pass raw
+Markdown/MDX, source templates, a summary, invented HTML, or selected paragraphs.
+If layout/order depends on an unresolved render, the URL is not an eligible public
+article, the claim has expired, or facts/holds are unresolved, omit the entry.
+
+Instead of `finalHtml`, supply `finalText` plus `sourceProof:{version,
+completeInPublicationOrder:true,publicArticleConfirmed:true,rawTextSha,fullSha}`.
+The verified version (including URL, site/task, revision and worker run) must come
+from the **current private source/assignment**, independent of the scored receipt.
+Hash the exact UTF-8 reading text for rawTextSha and its whitespace-normalized
+version for fullSha; keep the immutable file/build revision independently. These
+are caller attestations within an authenticated editing session, **not** a way to
+authenticate a caller or to turn an arbitrary hash, note, or score into a pass.
+Use the returned exact single request and real native response as above. For
+dispatch, resolve the same current source again, using the same fields and basis;
+a rendered record is never substituted, even if the text hashes happen to match.
+
+At each distribution, run dispatch against already obtained actionable rows and
+trusted current entries. Assign only needsRewrite; report passedAwaitingRelease
+separately (no subtraction from an already-suppressed row). Source and rendered
+decisions are both editorial only. This adds no database writes, grant, public
+quality score, release step, server-side digest ingestion or automatic scheduling.
