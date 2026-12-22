@@ -180,7 +180,12 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   if(articles.length>1&&!structured)return null;
   const body=articles.sort((a,b)=>b.length-a.length)[0]??((allowMain||structured)?clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i)?.[1]:undefined);
   if(!body)return null;
-  const text=decode(body.replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
+  return samplePlainBody(decode(body.replace(/<[^>]*>/g,' ')));
+}
+// Shared only after the caller has obtained the complete visible reading text.
+// No markup parsing or entity decoding here: plain source text is not HTML.
+export function samplePlainBody(plain:string):{excerpt:string;fullSha:string}|null {
+  const text=plain.replace(/\s+/g,' ').trim();
   if(text.length<180)return null;
   // Conservative skip for visible contact/identity/secret markers; not a PII detector.
   if(/(?:[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:api[_ -]?key|password|access[_ -]?token|マイナンバー|電話番号|生年月日|住所|本名|病歴|患者氏名)\s*[:：]|\b(?:\d[ -]?){13,19}\b)/i.test(text))return null;
