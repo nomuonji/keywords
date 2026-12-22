@@ -39,6 +39,7 @@ const view=await readEditorialPortfolioReceipt(async path=>{
 assert.equal(fullListReads,25);
 assert.equal(receiptReads,1);
 assert.equal(view.status,'complete');
+if(view.status!=='complete')throw Error('expected_complete_receipt');
 assert.equal(view.receipt.totals?.clefPassCurrent,75);
 
 // One failed/unavailable site must make the whole portfolio partial; it cannot
@@ -53,11 +54,13 @@ assert.equal(partial.totals,null);
 assert.equal(partial.sites.find(x=>x.siteId==='site-25')?.status,'failed');
 const partialView=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:partial}}),now);
 assert.equal(partialView.status,'partial');
+if(partialView.status!=='partial')throw Error('expected_partial_receipt');
 assert.equal(partialView.receipt.totals,null);
 
 // A missed daily run is explicitly stale, not current.
 const stale=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:receipt}}),Date.parse('2026-12-25T20:00:00Z'));
 assert.equal(stale.status,'stale');
+if(stale.status!=='stale')throw Error('expected_stale_receipt');
 assert.equal(stale.receipt.totals?.actionable,300);
 
 // Invalid/old rubric or malformed receipt returns unavailable rather than
