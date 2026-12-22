@@ -51,7 +51,7 @@ function readBearer(request:Request):string|null {
   return match&&Buffer.byteLength(match[1],'utf8')<=MAX_TOKEN_BYTES?match[1]:null;
 }
 function matches(c:Record<string,unknown>,p:Policy,now:number):boolean {
-  return c.repository===p.repository&&c.repository_id===p.repository_id&&c.repository_owner===p.repository_owner&&
+  return c.aud===p.audience&&c.repository===p.repository&&c.repository_id===p.repository_id&&c.repository_owner===p.repository_owner&&
     c.repository_owner_id===p.repository_owner_id&&c.actor===p.actor&&c.actor_id===p.actor_id&&
     c.workflow_ref===p.workflow_ref&&c.workflow_sha===p.workflow_sha&&c.sha===p.sha&&c.ref===p.ref&&c.sub===p.sub&&
     c.event_name===p.event_name&&typeof c.run_id==='string'&&/^[1-9]\d{0,19}$/.test(c.run_id)&&
@@ -76,7 +76,7 @@ function createApp(env:Env,getKey:JWTVerifyGetKey) {
         requiredClaims:['iat','nbf','exp'],maxTokenAge:'10m',clockTolerance:20
       });
       const h=verified.protectedHeader;
-      if(h.typ!=='JWT'||Object.keys(h).some(k=>!['alg','kid','typ'].includes(k))||
+      if(h.typ!=='JWT'||typeof h.kid!=='string'||h.kid.length===0||Object.keys(h).some(k=>!['alg','kid','typ'].includes(k))||
          !matches(verified.payload as Record<string,unknown>,p,now)) return c.json(denied,404,headers);
       return c.json({decision:'pass',runId:verified.payload.run_id},200,headers);
     } catch { return c.json(denied,404,headers); }
