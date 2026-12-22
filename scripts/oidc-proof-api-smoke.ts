@@ -39,7 +39,7 @@ assert.equal((await createOidcProofAppForTest(mainEnv,local).request(request(mai
 assert.equal((await createOidcProofAppForTest(env,local).request(request(mainProof))).status,404);
 const good=await token(),res=await app.request(request(good));
 assert.equal(res.status,200);assert.deepEqual(await res.json(),{decision:'pass',runId:testRunId});
-const dynamicRun=await token({run_id:'1234567891',run_attempt:'2'});
+const dynamicRun=await token({run_id:'1234567891',run_attempt:'1'});
 const dynamicResponse=await app.request(request(dynamicRun));
 assert.equal(dynamicResponse.status,200);assert.deepEqual(await dynamicResponse.json(),{decision:'pass',runId:'1234567891'});
 const issuePolicy={...p,event_name:'issue_comment'};
@@ -66,7 +66,7 @@ for(const patch of [
   {actor:'other'},{actor_id:'1'},{workflow_ref:'wrong'},{workflow_sha:'f'.repeat(40)},{sha:'f'.repeat(40)},
   {ref:'refs/heads/main'},{sub:'repo:other/repo:ref:refs/heads/main'},
   {event_name:'schedule'},{run_id:'0'},{run_id:'not-numeric'},{run_id:undefined},
-  {run_attempt:'0'},{run_attempt:'not-numeric'},{run_attempt:undefined}
+  {run_attempt:'0'},{run_attempt:'2'},{run_attempt:'not-numeric'},{run_attempt:undefined}
 ]) assert.equal((await app.request(request(await token(patch)))).status,404);
 for(const opts of [
   {issuer:'https://issuer.invalid'},{audience:'wrong'},{header:{typ:'JWS'}},{header:{jku:'https://invalid.test/jwks'}},
