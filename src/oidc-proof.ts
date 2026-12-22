@@ -1,7 +1,8 @@
 /**
- * Offline-only OIDC proof verifier used by synthetic tests.
- * This module is deliberately not mounted by any Vercel route; it creates no
- * production endpoint, auth grant, role, Sites access, task write, or Firestore state.
+ * Preview-only, default-off GitHub OIDC proof verifier.
+ * It returns only an opaque pass/runId signal and never grants roles, issues
+ * credentials, accesses Sites, writes tasks, or touches Firestore. Production
+ * routing must remain disabled by the server-side VERCEL_ENV/policy checks.
  */
 import { Hono } from 'hono';
 import { jwtVerify, type JWTVerifyGetKey } from 'jose';
@@ -60,15 +61,16 @@ function matches(c:Record<string,unknown>,p:Policy,now:number):boolean {
     (c.exp as number)-(c.iat as number)<=MAX_TOKEN_TTL&&(c.exp as number)<=now+MAX_TOKEN_TTL&&
     typeof c.jti==='string'&&c.jti.length>0&&c.jti.length<=128;
 }
-function createApp(env:Env,getKey:JWTVerifyGetKey) {
-  const app=new Hono();
-  app.all('/api/oidc-proof',async c=>{
+export function createOidcProofHandler(env:Env,getKey:JWTVerifyGetKey) {
+  return async (request:Request):Promise<Response> => {
     const now=Math.floor(Date.now()/1000),p=readPolicy(env,now);
-    if(!p) return c.json(denied,404,headers);
-    const url=new URL(c.req.url);
-    if(c.req.method!=='POST'||url.search||c.req.raw.body!==null) return c.json(denied,404,headers);
-    const token=readBearer(c.req.raw);
-    if(!token) return c.json(denied,404,headers);
+    const json=(body:typeof denied|{decision:'pass';runId:unknown})=>
+      new Response(JSON.stringify(body),{status:body.decision==='pass'?200:404,headers:{...headers,'content-type':'application/json; charset=UTF-8'}});
+    if(!p) return json(denied);
+    const url=new URL(request.url);
+    if(request.method!=='POST'||url.search||request.body!==null) return json(denied);
+    const token=readBearer(request);
+    if(!token) return json(denied);
     try {
       const verified=await jwtVerify(token,getKey,{
         issuer:GITHUB_OIDC_ISSUER,audience:p.audience,algorithms:['RS256'],
@@ -76,13 +78,22 @@ function createApp(env:Env,getKey:JWTVerifyGetKey) {
       });
       const h=verified.protectedHeader;
       if(h.typ!=='JWT'||typeof h.kid!=='string'||h.kid.length===0||Object.keys(h).some(k=>!['alg','kid','typ'].includes(k))||
-         !matches(verified.payload as Record<string,unknown>,p,now)) return c.json(denied,404,headers);
-      return c.json({decision:'pass',runId:verified.payload.run_id},200,headers);
-    } catch { return c.json(denied,404,headers); }
-  });
-  app.all('*',c=>c.json(denied,404,headers));
+         !matches(verified.payload as Record<string,unknown>,p,now)) return json(denied);
+      return json({decision:'pass',runId:verified.payload.run_id});
+    } catch { return json(denied); }
+  };
+}
+
+export function registerOidcProofPost(app:Hono,path:string,env:Env,getKey:JWTVerifyGetKey) {
+  const handler=createOidcProofHandler(env,getKey);
+  app.post(path,c=>handler(c.req.raw));
   return app;
 }
 
-/** Fixture-only app factory with injected synthetic key material. */
-export function createOidcProofAppForTest(env:Env,getKey:JWTVerifyGetKey) { return createApp(env,getKey); }
+/** Fixture app with injected synthetic key material; never used as the live app. */
+export function createOidcProofAppForTest(env:Env,getKey:JWTVerifyGetKey,path='/api/oidc-proof') {
+  const app=new Hono();
+  registerOidcProofPost(app,path,env,getKey);
+  app.all('*',c=>c.json(denied,404,headers));
+  return app;
+}
