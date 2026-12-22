@@ -16,7 +16,7 @@ const p={
 };
 const testRunId='1234567890',testRunAttempt='1';
 const env={VERCEL_ENV:'preview',OIDC_PROOF_ENABLED:'true',OIDC_PROOF_EXPIRES_AT:String(now+3600),OIDC_PROOF_ALLOWLIST_JSON:JSON.stringify(p)};
-type TokenOptions={issuer?:string;audience?:string;header?:Record<string,unknown>;iat?:number;nbf?:number;exp?:number};
+type TokenOptions={issuer?:string;audience?:string|string[];header?:Record<string,unknown>;iat?:number;nbf?:number;exp?:number};
 const token=async(patch:Record<string,unknown>={},opts:TokenOptions={})=>{
   const payload={repository:p.repository,repository_id:p.repository_id,repository_owner:p.repository_owner,
     repository_owner_id:p.repository_owner_id,actor:p.actor,actor_id:p.actor_id,workflow_ref:p.workflow_ref,
@@ -69,7 +69,7 @@ for(const patch of [
   {run_attempt:'0'},{run_attempt:'2'},{run_attempt:'not-numeric'},{run_attempt:undefined}
 ]) assert.equal((await app.request(request(await token(patch)))).status,404);
 for(const opts of [
-  {issuer:'https://issuer.invalid'},{audience:'wrong'},{header:{typ:'JWS'}},{header:{jku:'https://invalid.test/jwks'}},
+  {issuer:'https://issuer.invalid'},{audience:'wrong'},{audience:[p.audience,'extra']},{header:{kid:''}},{header:{kid:undefined}},{header:{typ:'JWS'}},{header:{jku:'https://invalid.test/jwks'}},
   {iat:now-700,exp:now+1},{nbf:now+60},{exp:now-1},{exp:now+900}
 ]) assert.equal((await app.request(request(await token({},opts)))).status,404);
 const [signedHeader,signedPayload,signedSignature]=good.split('.');
