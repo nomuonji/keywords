@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { firestore, value } from '../../db/src/firestore.js';
 import { canonicalKey } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
+import { EDITORIAL_PORTFOLIO_RECEIPT_PATH, readEditorialPortfolioReceipt } from './editorial-portfolio-receipt.js';
 
 function decode(doc: any) {
   return {
@@ -57,4 +58,15 @@ export async function seoPlanningDigestList(input: unknown) {
     };
   });
   return { items };
+}
+
+
+/** One-document, read-only snapshot of the latest completed daily editorial triage.
+ * This is explicitly historical/as-of data, not a live queue query.
+ */
+export async function seoPlanningPortfolioReceiptGet() {
+  return readEditorialPortfolioReceipt(async path => {
+    const doc = await firestore(path);
+    return { fields: { portfolioReceipt: doc.fields?.portfolioReceipt ? value(doc.fields.portfolioReceipt) : null } };
+  });
 }
