@@ -270,6 +270,13 @@ export const seoTaskUpdateShape = {
 };
 const seoTaskUpdateSchema = z.object(seoTaskUpdateShape).strict();
 
+function seoTaskCheckpointClaimRunId(claimRunId: string | undefined, checkpointRunId: string): string {
+  if (claimRunId !== undefined && claimRunId !== checkpointRunId) {
+    throw new Error('claimRunId must match gitOperationCheckpoint.runId');
+  }
+  return checkpointRunId;
+}
+
 export const optimizationEventCreateShape = {
   id: entityId.optional(), siteId: entityId, articleId: entityId,
   observation: note.refine(value => value.trim().length > 0), diagnosis: note.refine(value => value.trim().length > 0),
@@ -1365,6 +1372,9 @@ export async function seoTaskUpdate(input: unknown) {
     allocationPolicyRevision = macroPolicy.revision;
   }
   const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, ...patch } = args;
+  const effectiveClaimRunId = checkpointPatch
+    ? seoTaskCheckpointClaimRunId(claimRunId, checkpointPatch.runId)
+    : claimRunId;
   if (hasRecordedSeoTaskRefusal(current) &&
       patch.status && !['cancelled', 'superseded'].includes(patch.status)) {
     throw new Error('Safety-rejected SEO task cannot be restarted by changing its status; independent review is required');
@@ -1384,8 +1394,8 @@ export async function seoTaskUpdate(input: unknown) {
   // Independent retirement without rewriting the Git receipt remains valid.
   if (current.status === 'in_progress' && current.executionClaim
       && !claimIsActive(current.executionClaim)
-      && claimRunId === current.executionClaim.runId
-      && previousCheckpoint?.runId === claimRunId
+      && effectiveClaimRunId === current.executionClaim.runId
+      && previousCheckpoint?.runId === effectiveClaimRunId
       && ['started', 'handoff_intent', 'refused', 'review_required'].includes(previousCheckpoint.phase)
       && !((patch.status === 'cancelled' || patch.status === 'superseded') && !checkpointPatch && !deliveryPatch)) {
     throw new Error('Unresolved Git checkpoint: expired interrupted run cannot be renewed by update');
@@ -1397,8 +1407,8 @@ export async function seoTaskUpdate(input: unknown) {
   const directMerged = directIntent && checkpointPatch?.phase === 'handed_off'
     && checkpointPatch.detail.startsWith(directMarker)
     && previousCheckpoint?.phase === 'handoff_intent'
-    && previousCheckpoint.runId === claimRunId
-    && current.executionClaim?.runId === claimRunId
+    && previousCheckpoint.runId === effectiveClaimRunId
+    && current.executionClaim?.runId === effectiveClaimRunId
     && !!current.executionClaim && claimIsActive(current.executionClaim)
     && current.status === 'in_progress' && current.deliveryHandoff.state === 'none'
     && patch.status === 'completed' && deliveryPatch?.state === 'merged'
@@ -1418,7 +1428,7 @@ export async function seoTaskUpdate(input: unknown) {
   }
   if (checkpointPatch) {
     if (current.status !== 'in_progress' || !current.executionClaim
-        || claimRunId !== current.executionClaim.runId || checkpointPatch.runId !== claimRunId) {
+        || effectiveClaimRunId !== current.executionClaim.runId || checkpointPatch.runId !== effectiveClaimRunId) {
       throw new Error('Git checkpoint requires the active Worker claim');
     }
     if (checkpointPatch.branch !== `seo/${current.id}`) {
@@ -1468,7 +1478,7 @@ export async function seoTaskUpdate(input: unknown) {
     }
   }
   const errorAmendment = preparedHandoffErrorAmendment(
-    current, deliveryPatch, claimRunId, appendHistory,
+    current, deliveryPatch, effectiveClaimRunId, appendHistory,
     checkpointPatch !== undefined || deploymentPatch !== undefined
       || Object.values(patch).some(value => value !== undefined)
   );
@@ -1492,7 +1502,7 @@ export async function seoTaskUpdate(input: unknown) {
   const terminalTransition = Boolean(patch.status && ['completed', 'cancelled', 'superseded'].includes(patch.status));
   const deliveryLaneUpdate = current.status === 'in_progress' && !current.executionClaim && deliveryPatch !== undefined && current.deliveryHandoff.state !== 'none';
   if (current.status === 'in_progress' && current.executionClaim) {
-    const matchesClaim = claimRunId === current.executionClaim.runId;
+    const matchesClaim = effectiveClaimRunId === current.executionClaim.runId;
     if (claimIsActive(current.executionClaim) && !matchesClaim) {
       throw new Error(`SEO task has an active execution claim until ${current.executionClaim.expiresAt}; use its claimRunId`);
     }
@@ -1522,7 +1532,7 @@ export async function seoTaskUpdate(input: unknown) {
     if (!deliveryPatch.branch || !deliveryPatch.headSha || !deliveryPatch.baseSha) {
       throw new Error('push_pending delivery handoff requires branch, expected headSha and baseSha before remote push');
     }
-    if (!claimRunId || claimRunId !== current.executionClaim?.runId) {
+    if (!effectiveClaimRunId || effectiveClaimRunId !== current.executionClaim?.runId) {
       throw new Error('push_pending delivery handoff must be written by the active Worker claim');
     }
   }
@@ -1531,7 +1541,7 @@ export async function seoTaskUpdate(input: unknown) {
     if (!deliveryPatch.branch || !deliveryPatch.headSha || !deliveryPatch.baseSha || !deliveryPatch.handedOffAt) {
       throw new Error('branch_ready delivery handoff requires branch, headSha, baseSha and handedOffAt');
     }
-    if (!claimRunId || claimRunId !== current.executionClaim?.runId) {
+    if (!effectiveClaimRunId || effectiveClaimRunId !== current.executionClaim?.runId) {
       throw new Error('branch_ready delivery handoff must be written by the active Worker claim');
     }
   }
@@ -1545,7 +1555,7 @@ export async function seoTaskUpdate(input: unknown) {
   let nextExecutionClaim = current.executionClaim;
   if (status !== 'in_progress' || releasingToDelivery) {
     nextExecutionClaim = null;
-  } else if (!errorAmendment && current.executionClaim && claimRunId === current.executionClaim.runId) {
+  } else if (!errorAmendment && current.executionClaim && effectiveClaimRunId === current.executionClaim.runId) {
     // push_pending is a short write-ahead critical section: the next action should only be the remote push/readback.
     // Keep the lease bounded so a crashed Worker cannot strand the task for the normal full execution lease.
     const leaseMinutes = deliveryPatch?.state === 'push_pending'
