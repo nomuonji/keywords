@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-21",
-  "generatedAt": "2026-12-20T22:54:53.305Z",
+  "date": "2026-12-22",
+  "generatedAt": "2026-12-22T01:55:12.276Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,19 +14,19 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 272
+    "historicObservations": 279
   },
   "warnings": [
     {
-      "genreId": "100002",
+      "genreId": "112824",
       "reason": "unsupported_subgenre"
     },
     {
-      "genreId": "100000",
+      "genreId": "111427",
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "112919",
+      "genreId": "304564",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,11 +34,11 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "210908",
+      "genreId": "100002",
       "reason": "unsupported_subgenre"
     },
     {
-      "genreId": "111427",
+      "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -17509,6 +17509,489 @@
         "previousDate": "2026-12-20",
         "sameItemCount": 4,
         "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "100533",
+      "rootName": "キッズ・ベビー・マタニティ",
+      "genreId": "111102",
+      "genreName": "ベビーファッション",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "babycresco:10000706",
+          "rank": 1
+        },
+        {
+          "itemCode": "ponopono:10001822",
+          "rank": 2
+        },
+        {
+          "itemCode": "dialdrive:10000271",
+          "rank": 3
+        },
+        {
+          "itemCode": "yamabikoya:10000344",
+          "rank": 4
+        },
+        {
+          "itemCode": "babycresco:10000705",
+          "rank": 5
+        },
+        {
+          "itemCode": "calmisence:10000038",
+          "rank": 6
+        },
+        {
+          "itemCode": "youplus-r:10004160",
+          "rank": 7
+        },
+        {
+          "itemCode": "auc-risecreation:10005312",
+          "rank": 8
+        },
+        {
+          "itemCode": "youplus-r:10004145",
+          "rank": 9
+        },
+        {
+          "itemCode": "brilbe:10000087",
+          "rank": 10
+        },
+        {
+          "itemCode": "marine-blue:10000915",
+          "rank": 11
+        },
+        {
+          "itemCode": "narumiya:10232167",
+          "rank": 12
+        },
+        {
+          "itemCode": "wagaku0204:10000086",
+          "rank": 13
+        },
+        {
+          "itemCode": "marine-blue:10000625",
+          "rank": 14
+        },
+        {
+          "itemCode": "dearcologne:10000906",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "558885",
+      "rootName": "靴",
+      "genreId": "216172",
+      "genreName": "靴ケア用品・アクセサリー",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "sekiguchi-shokai:10000001",
+          "rank": 1
+        },
+        {
+          "itemCode": "hot-safe:10000726",
+          "rank": 2
+        },
+        {
+          "itemCode": "hisamitsu:10000031",
+          "rank": 3
+        },
+        {
+          "itemCode": "washington:10062663",
+          "rank": 4
+        },
+        {
+          "itemCode": "hisamitsu:10000030",
+          "rank": 5
+        },
+        {
+          "itemCode": "primeavenue:10000140",
+          "rank": 6
+        },
+        {
+          "itemCode": "aubstore:10000037",
+          "rank": 7
+        },
+        {
+          "itemCode": "beinfinity:10000014",
+          "rank": 8
+        },
+        {
+          "itemCode": "adelphos:10000651",
+          "rank": 9
+        },
+        {
+          "itemCode": "oobikiyaking:10059336",
+          "rank": 10
+        },
+        {
+          "itemCode": "primeavenue:10000014",
+          "rank": 11
+        },
+        {
+          "itemCode": "brownie00:10000173",
+          "rank": 12
+        },
+        {
+          "itemCode": "bstashop:10000015",
+          "rank": 13
+        },
+        {
+          "itemCode": "withbambi:10000089",
+          "rank": 14
+        },
+        {
+          "itemCode": "nis-shop:10000332",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-15",
+        "sameItemCount": 6,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "100227",
+      "rootName": "食品",
+      "genreId": "100268",
+      "genreName": "惣菜",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "kanidokoro:10001780",
+          "rank": 1
+        },
+        {
+          "itemCode": "hisamatsu:10000687",
+          "rank": 2
+        },
+        {
+          "itemCode": "matsuya:10000095",
+          "rank": 3
+        },
+        {
+          "itemCode": "hisamatsu:10000014",
+          "rank": 5
+        },
+        {
+          "itemCode": "kanidokoro:10001911",
+          "rank": 6
+        },
+        {
+          "itemCode": "kouragumi:10001537",
+          "rank": 7
+        },
+        {
+          "itemCode": "hisamatsu:10000106",
+          "rank": 8
+        },
+        {
+          "itemCode": "sunshine-osaka:10000071",
+          "rank": 9
+        },
+        {
+          "itemCode": "e-mon-p:10000575",
+          "rank": 10
+        },
+        {
+          "itemCode": "ajinomoto:10000623",
+          "rank": 11
+        },
+        {
+          "itemCode": "date-hyakumangoku:10000119",
+          "rank": 12
+        },
+        {
+          "itemCode": "kanidokoro:10001852",
+          "rank": 13
+        },
+        {
+          "itemCode": "takashimaya-tsuhan:10000002",
+          "rank": 14
+        },
+        {
+          "itemCode": "gabai:10000026",
+          "rank": 15
+        },
+        {
+          "itemCode": "monmarche:10000795",
+          "rank": 16
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "100433",
+      "rootName": "インナー・下着・ナイトウェア",
+      "genreId": "566224",
+      "genreName": "ユニセックス",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tential:10000338",
+          "rank": 1
+        },
+        {
+          "itemCode": "suimingiken:10000001",
+          "rank": 2
+        },
+        {
+          "itemCode": "tential:10000542",
+          "rank": 3
+        },
+        {
+          "itemCode": "morishima:10000070",
+          "rank": 4
+        },
+        {
+          "itemCode": "takarajimachannel:10000042",
+          "rank": 5
+        },
+        {
+          "itemCode": "red-jpn:10000038",
+          "rank": 6
+        },
+        {
+          "itemCode": "tential:10000331",
+          "rank": 7
+        },
+        {
+          "itemCode": "suimingiken:10000004",
+          "rank": 8
+        },
+        {
+          "itemCode": "hotelcalm:10000000",
+          "rank": 9
+        },
+        {
+          "itemCode": "red-jpn:10000031",
+          "rank": 10
+        },
+        {
+          "itemCode": "red-jpn:10000028",
+          "rank": 11
+        },
+        {
+          "itemCode": "red-jpn:10000026",
+          "rank": 12
+        },
+        {
+          "itemCode": "red-jpn:10000071",
+          "rank": 13
+        },
+        {
+          "itemCode": "takarajimachannel:10000020",
+          "rank": 14
+        },
+        {
+          "itemCode": "red-jpn:10000015",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-15",
+        "sameItemCount": 4,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "101438",
+      "rootName": "サービス・リフォーム",
+      "genreId": "565546",
+      "genreName": "代行サービス",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "earthclean:10000000",
+          "rank": 1
+        },
+        {
+          "itemCode": "kaketsuketasukaru:10000056",
+          "rank": 2
+        },
+        {
+          "itemCode": "osouji-kis:10000788",
+          "rank": 3
+        },
+        {
+          "itemCode": "osouji-kis:10000285",
+          "rank": 4
+        },
+        {
+          "itemCode": "r-kojima:11650233",
+          "rank": 5
+        },
+        {
+          "itemCode": "kk-bless:10002285",
+          "rank": 6
+        },
+        {
+          "itemCode": "kk-bless:10002251",
+          "rank": 7
+        },
+        {
+          "itemCode": "osouji-kis:10000670",
+          "rank": 8
+        },
+        {
+          "itemCode": "r-kojima:11417998",
+          "rank": 9
+        },
+        {
+          "itemCode": "onlyons:10082158",
+          "rank": 10
+        },
+        {
+          "itemCode": "osouji-kis:10000786",
+          "rank": 11
+        },
+        {
+          "itemCode": "osouji-kis:10000338",
+          "rank": 12
+        },
+        {
+          "itemCode": "maruraku:10003784",
+          "rank": 13
+        },
+        {
+          "itemCode": "sugawara:10022625",
+          "rank": 14
+        },
+        {
+          "itemCode": "flohmarkt:10003855",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 17 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-shopsmart:10058967",
+          "rank": 1
+        },
+        {
+          "itemCode": "k-uniform-original:10004350",
+          "rank": 2
+        },
+        {
+          "itemCode": "irodori-gift:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 4
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-21",
+        "sameItemCount": 4,
+        "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-22",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Mon, 21 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "farson:10007690",
+          "rank": 1
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 2
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 3
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 4
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 6
+        },
+        {
+          "itemCode": "yamazenkaden:10005296",
+          "rank": 7
+        },
+        {
+          "itemCode": "e-kurashi:10052401",
+          "rank": 8
+        },
+        {
+          "itemCode": "cocoiine:10002363",
+          "rank": 9
+        },
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 10
+        },
+        {
+          "itemCode": "cocoiine:10001717",
+          "rank": 11
+        },
+        {
+          "itemCode": "pcbox78:10049154",
+          "rank": 12
+        },
+        {
+          "itemCode": "cocoiine:10001788",
+          "rank": 13
+        },
+        {
+          "itemCode": "r-kojima:11473283",
+          "rank": 14
+        },
+        {
+          "itemCode": "chohou:10000092",
+          "rank": 15
+        },
+        {
+          "itemCode": "rcmdse:17012232",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-21",
+        "sameItemCount": 7,
+        "denominator": 15
       }
     }
   ]
