@@ -6,7 +6,7 @@ import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
-import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
+import { addRecordedSeoTaskHolds, manualHoldCoverageComplete } from '../packages/commands/src/editorial-task-holds.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -46,20 +46,18 @@ let taskLookup='complete';
 for(const status of ['proposed','ready','issued','in_progress'] as const){
   try{
     // No other Task query is added: use the full result of the existing capped status query.
-    for(const t of await seoTaskEditorialHoldsRead(status)){holdTaskTargets(blocked,t);if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);}
+    const tasks=await seoTaskEditorialHoldsRead(status);for(const t of tasks)holdTaskTargets(blocked,t);addRecordedSeoTaskHolds(manualHolds,tasks,canonicalKey);
   }catch{taskLookup='partial';}
 }
 // Keep the prior bounded mixed-status feed only for stable refusal/review holds;
 // a completed+verified release query cannot represent cancelled/failed holds.
 // A full 100-row feed is ambiguous and must not claim complete hold coverage.
-let holdFeedComplete=true;
+let holdFeedCount=0;
 try{
   const holdFeed=await seoTaskList({limit:100});
-  for(const t of holdFeed.items){
-    if(hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required')holdTaskTargets(manualHolds,t);
-  }
-  if(holdFeed.items.length===100)holdFeedComplete=false;
-}catch{holdFeedComplete=false;}
+  holdFeedCount=holdFeed.items.length;
+  addRecordedSeoTaskHolds(manualHolds,holdFeed.items,canonicalKey);
+}catch{holdFeedCount=100;}
 // One bounded, separately filtered Task query identifies only authoritative
 // verified production releases. It does not determine refusal-hold completeness.
 const recentVerified=new Map<string,Map<string,number>>();
@@ -80,7 +78,7 @@ try{
   releaseLookup=reason==='verified_release_lookup_cap'?'capped':'unavailable';
   releaseLookupReason=reason.startsWith('verified_release_')?reason:'verified_release_lookup_error';
 }
-console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete,releaseLookup,releaseLookupReason,recentVerifiedSites:recentVerified.size}));
+console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),releaseLookup,releaseLookupReason,recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
     try{
       const origin=new URL(site.productionUrl).origin;
@@ -107,7 +105,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       }
       let result:EditorialTriage;
       result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:{
-        heldLookupComplete:taskLookup==='complete'&&holdFeedComplete,
+        heldLookupComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),
         releaseLookupComplete:releaseLookup==='complete',manuallyHeldKeys:manualHolds.get(site.id),
       }});
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}
