@@ -167,6 +167,14 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   return {excerpt:fitEditorialExcerpt(text,original),fullSha};
 }
 export function publicExcerpt(html:string){return publicBody(html)?.excerpt??null;}
+
+// Local editing only: reuse the public selector exactly. This function performs
+// no reads, scoring or writes. The caller screens the final build for privacy.
+export function finalDraftSample(canonicalUrl:string, origin:string, html:string){
+  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility')return null;
+  const body=publicBody(html,articleRoute(canonicalUrl)==='article');
+  return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
+}
 async function readBounded(res:Response) {
   if(Number(res.headers.get('content-length')||0)>MAX_RESPONSE_BYTES||!res.body)throw Error('body_unavailable');
   const reader=res.body.getReader(), chunks:Uint8Array[]=[];let size=0;
