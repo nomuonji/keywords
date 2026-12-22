@@ -257,6 +257,10 @@ try {
   });
   assert.equal(heartbeatTask.executionClaim?.runId, 'smoke-run-0001');
   await assert.rejects(seoTaskUpdate({
+    id: readyTask.id, expectedRevision: heartbeatTask.revision,
+    executionSummary: 'Checkpoint-free updates still require the explicit active run id.'
+  }), /active execution claim/);
+  await assert.rejects(seoTaskUpdate({
     id: readyTask.id, expectedRevision: readyTask.revision, status: 'completed'
   }), /Revision conflict/);
 
@@ -265,43 +269,53 @@ try {
   }), /completed SEO task requires resultCommitSha/);
 
   const checkpointFixture = async (
-    task: { id: string; revision: number }, runId: string, branch: string
+    task: { id: string; revision: number }, runId: string, branch: string, omitClaimRunId = false
   ) => {
     const common = {
       runId, transport: 'prepared' as const, branch, baseSha: 'b'.repeat(40),
       paths: ['src/content/article.md'], detail: 'Synthetic validated Git change',
       updatedAt: '2026-10-18T00:00:00.000Z'
     };
+    const claimInput = omitClaimRunId ? {} : { claimRunId: runId };
     const articleQueriesBeforeReceipts = articleRegistryQueries;
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: task.revision, claimRunId: 'explicitly-different-run',
+      gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
+    }), /claimRunId must match gitOperationCheckpoint\.runId/);
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: task.revision,
+      gitOperationCheckpoint: { ...common, runId: 'foreign-checkpoint-run', phase: 'started', headSha: null }
+    }), /Git checkpoint requires the active Worker claim/);
+    assert.equal((await seoTaskGet({id:task.id})).revision, task.revision, 'Mismatched run IDs must not persist a checkpoint');
     for (const paths of [['package.json'], ['src/content/../package.json'], ['src/content/article.md','src/content/article.md']]) {
       await assert.rejects(seoTaskUpdate({
-        id: task.id, expectedRevision: task.revision, claimRunId: runId,
+        id: task.id, expectedRevision: task.revision, ...claimInput,
         gitOperationCheckpoint: { ...common, paths, phase: 'started', headSha: null }
       }), /independent authorized review|Unsafe or duplicate/);
     }
     await assert.rejects(seoTaskUpdate({
-      id: task.id, expectedRevision: task.revision, claimRunId: runId,
+      id: task.id, expectedRevision: task.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, baseSha: 'abcdef1', phase: 'started', headSha: null }
     }), /full lowercase/);
     assert.equal((await seoTaskGet({id:task.id})).revision, task.revision, 'Invalid scope must not leave a started checkpoint');
 
     const started = await seoTaskUpdate({
-      id: task.id, expectedRevision: task.revision, claimRunId: runId,
+      id: task.id, expectedRevision: task.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
     });
     await assert.rejects(seoTaskUpdate({
-      id: task.id, expectedRevision: started.revision, claimRunId: runId,
+      id: task.id, expectedRevision: started.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: common.baseSha }
     }), /distinct full lowercase/);
     const intent = await seoTaskUpdate({
-      id: task.id, expectedRevision: started.revision, claimRunId: runId,
+      id: task.id, expectedRevision: started.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
     });
     assert.equal(articleRegistryQueries, articleQueriesBeforeReceipts, 'Receipt-only started/intent must not query article registry');
     return { intent, common };
   };
   const testCheckpoint = await checkpointFixture(
-    heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`
+    heartbeatTask, 'smoke-run-0001', `seo/${readyTask.id}`, true
   );
   const articleQueriesBeforeHandoff = articleRegistryQueries;
   for (const validationSummary of ['targeted checks passed','Action-Branch-Handoff: v1\nWrong transport']) {
@@ -545,6 +559,13 @@ try {
   await assert.rejects(seoTaskUpdate({
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
     claimRunId: 'interrupted-worker-001', executionSummary: 'Attempted late lease renewal'
+  }), /expired interrupted run cannot be renewed by update/);
+  await assert.rejects(seoTaskUpdate({
+    id: interruptedReady.id, expectedRevision: interruptedStart.revision,
+    gitOperationCheckpoint: {
+      ...interruptedStart.gitOperationCheckpoint!, phase: 'handoff_intent',
+      headSha: 'c'.repeat(40), updatedAt: '2026-10-18T00:01:00.000Z'
+    }
   }), /expired interrupted run cannot be renewed by update/);
   await assert.rejects(seoTaskUpdate({
     id: interruptedReady.id, expectedRevision: interruptedStart.revision,
