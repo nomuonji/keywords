@@ -80,8 +80,6 @@ assert.deepEqual(missing,{status:'unavailable',reason:'receipt_not_found',receip
 // event is known; no mutation is synthesized from the stale aggregate.
 assert.equal(view.receipt.observation,'latest_completed_triage_snapshot_not_live_state');
 
-console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListReads,patrolReceipt:receiptReads,dailyReceiptWriteRead:writeReads,dailyReceiptWrite:writeCalls},reductionPercent:96,writeCadence:'one compact receipt after one daily run',partial:'unknown not zero',stale:'explicit',oldRubric:'unavailable'}));
-
 let writeReads=0,writeCalls=0,usedVersion='';
 const saved=await persistEditorialPortfolioReceipt(receipt,
   async path=>{writeReads++;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v1'};},
@@ -93,3 +91,6 @@ assert.deepEqual(saved,{readDocuments:1,writes:1,updateTime:'v2'});
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'bad-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{...roster[0]}],observations}),/invalid_site_roster/);
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'out-of-roster',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster,observations:[...observations,{...observations[0],siteId:'unknown-site'}]}),/invalid_or_duplicate_site_observation/);
 assert.throws(()=>buildEditorialPortfolioReceipt({runId:'paused-not-observed',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:[...roster,{id:'site-paused',status:'paused'}],observations}),/invalid_site_roster/);
+
+
+console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListReads,patrolReceipt:receiptReads,dailyReceiptWriteRead:writeReads,dailyReceiptWrite:writeCalls},reductionPercent:96,writeCadence:'one compact receipt after one daily run',partial:'unknown not zero',stale:'explicit',oldRubric:'unavailable'}));
