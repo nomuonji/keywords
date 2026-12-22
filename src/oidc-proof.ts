@@ -1,13 +1,12 @@
 /**
- * Default-off, preview-only OIDC proof endpoint. It returns an opaque proof
- * signal only: no roles, credentials, Sites access, task writes, Firestore,
- * replay state, or production authorization. Config comes only from server env.
+ * Offline-only OIDC proof verifier used by synthetic tests.
+ * This module is deliberately not mounted by any Vercel route; it creates no
+ * production endpoint, auth grant, role, Sites access, task write, or Firestore state.
  */
 import { Hono } from 'hono';
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from 'jose';
+import { jwtVerify, type JWTVerifyGetKey } from 'jose';
 
 export const GITHUB_OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
-export const GITHUB_OIDC_JWKS_URL = 'https://token.actions.githubusercontent.com/.well-known/jwks';
 const MAX_TOKEN_BYTES = 8192, MAX_CONFIG_BYTES = 4096, MAX_CONFIG_TTL = 86400, MAX_TOKEN_TTL = 600;
 type Env = Readonly<Record<string, string | undefined>>;
 type Policy = Readonly<{
@@ -85,23 +84,5 @@ function createApp(env:Env,getKey:JWTVerifyGetKey) {
   return app;
 }
 
-/** Fixture-only dependency injection; this factory is not the configured server route. */
+/** Fixture-only app factory with injected synthetic key material. */
 export function createOidcProofAppForTest(env:Env,getKey:JWTVerifyGetKey) { return createApp(env,getKey); }
-
-/** Route selector for the preview-only proof mounted on the existing Sites MCP function.
- * Vercel rewrites /api/oidc-proof into that function with a private routing marker.
- * This marker selects a handler only; it never grants access.
- */
-export function oidcProofDispatchMode(value:string|URL):'none'|'proof'|'invalid' {
-  const url = new URL(value);
-  const params = [...url.searchParams.entries()];
-  const marker = params.some(([name]) => name === '__view');
-  if (url.pathname === '/api/oidc-proof') {
-    if (params.length === 0 || (params.length === 1 && params[0][0] === '__view' && params[0][1] === 'oidc-proof')) return 'proof';
-    return 'invalid';
-  }
-  if (!marker) return 'none';
-  return params.length === 1 && params[0][0] === '__view' && params[0][1] === 'oidc-proof' ? 'proof' : 'invalid';
-}
-const githubKeys=createRemoteJWKSet(new URL(GITHUB_OIDC_JWKS_URL),{timeoutDuration:5000});
-export const oidcProofApp = createApp(process.env,githubKeys);
