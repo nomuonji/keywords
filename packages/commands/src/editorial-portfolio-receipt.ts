@@ -151,13 +151,13 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
 }
 
 export async function readEditorialPortfolioReceipt(
-  readDocument: (path: string) => Promise<any>,
+  readDocument: (path: string) => Promise<{ fields?: Record<string, unknown> }>,
   now = Date.now(),
 ): Promise<EditorialPortfolioReceiptView> {
-  let doc: any;
+  let doc: { fields?: Record<string, unknown> };
   try { doc = await readDocument(EDITORIAL_PORTFOLIO_RECEIPT_PATH); }
-  catch (error: any) {
-    if (Number(error?.status) === 404) return {status:'unavailable',reason:'receipt_not_found',receipt:null};
+  catch (error: unknown) {
+    if (isRecord(error) && Number(error.status) === 404) return {status:'unavailable',reason:'receipt_not_found',receipt:null};
     throw error;
   }
   const raw = doc?.fields?.portfolioReceipt;
