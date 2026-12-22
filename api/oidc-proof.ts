@@ -55,7 +55,7 @@ function matches(c:Record<string,unknown>,p:Policy,now:number):boolean {
     c.repository_owner_id===p.repository_owner_id&&c.actor===p.actor&&c.actor_id===p.actor_id&&
     c.workflow_ref===p.workflow_ref&&c.workflow_sha===p.workflow_sha&&c.sha===p.sha&&c.ref===p.ref&&c.sub===p.sub&&
     c.event_name===p.event_name&&typeof c.run_id==='string'&&/^[1-9]\d{0,19}$/.test(c.run_id)&&
-    typeof c.run_attempt==='string'&&/^[1-9]\d{0,3}$/.test(c.run_attempt)&&
+    typeof c.run_attempt==='string'&&c.run_attempt==='1'&&
     Number.isSafeInteger(c.iat)&&Number.isSafeInteger(c.nbf)&&Number.isSafeInteger(c.exp)&&
     (c.iat as number)<=now+20&&(c.nbf as number)<=now+20&&(c.exp as number)>now&&
     (c.exp as number)-(c.iat as number)<=MAX_TOKEN_TTL&&(c.exp as number)<=now+MAX_TOKEN_TTL&&
