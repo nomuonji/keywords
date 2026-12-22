@@ -1,3 +1,4 @@
+import './seo-direct-receipt-plan-smoke.mjs';
 import { readWrittenPreparedRef } from './seo-prepared-ref-readback.js';
 import assert from 'node:assert/strict';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError, preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
