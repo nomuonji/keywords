@@ -45,3 +45,26 @@ for(const mode of ['pass','risk','excerpt','unverified','stale_sha','draft_chang
 assert.equal((await projectDraftRepairQueue({...publicInput,coverage:'unavailable'},new Map(),{})).state,'unavailable');
 assert.equal((await checkFinalArticles(snap,{},'rewrite_queue')).reason,'phase');
 console.log('14 revision queue cases passed; original public counts unmodified, no live calls.');
+
+import {createDraftQueueReader} from './seo-final-clef-admission.mjs';
+const expected=Object.fromEntries(['taskId','canonicalUrl','headSha','baseSha','renderTreeSha','fullSha','fullTextUtf8Bytes','rubricVersion','policyVersion','policyDigest','requestSha'].map(k=>[k,receipt[k]]));
+let nfetch=0;
+for(const mode of ['qualified','unregistered','denied','mismatched_pin','revoked','unknown_issuer','limit']){
+ const readCurrentRewrite=async()=>({snapshot:snap,deliveryState:'ready_to_publish',publicObservedAt:sourceAt,publicExcerptSha:sourceSha,
+  receiptPins:[{id:receipt.id,expected:{...expected, ...(mode==='mismatched_pin'?{fullSha:'7'.repeat(64)}:{})}}]});
+ const stored={...receipt,submittedUtf8Bytes:final.fullTextUtf8Bytes,localInputTokensUpperBound:700,coverageProof:'exact_request_sent_provider_state_unattested',decision:mode==='revoked'?'hold':'pass'};
+ const start=nfetch;
+ const receiptClient=createStagedClefClient({approvedServiceOrigin:'https://example.invalid',allowQualifiedPass:mode!=='denied',mintOidcForTrustedRunner:async audience=>{assert.equal(audience,CLEF_PREFLIGHT_AUDIENCE);return 'test-only';},transport:async(url,req)=>{
+  nfetch++;assert.equal(url.pathname,'/internal/editorial-fulltext-preflight/receipt');assert.equal(req.redirect,'error');assert.equal(req.method,'POST');
+  assert.deepEqual(JSON.parse(req.body),{receiptId:receipt.id,expected}); // No article, score request or fallback.
+  return {ok:mode!=='limit',status:mode==='limit'?429:200,json:async()=>({receipt:stored})};
+ }});
+ const lookup=createDraftQueueReader(mode==='unregistered'?{}:{
+  artifacts:{readCurrentRewrite,readApprovedExactArticle:async()=>final,readExactHtml:async()=>({canonicalUrl:a,html})},
+  issuer:{readCurrentPolicy:async()=>p,verifyWholeInput:async()=>mode!=='unknown_issuer'},receiptClient
+ });
+ const v=await lookup(publicInput,new Map([[a,'t']]));
+ assert.equal(v.passedAwaitingRelease.length,mode==='qualified'?1:0,mode);
+ assert.equal(nfetch-start,['qualified','revoked','unknown_issuer','limit'].includes(mode)?1:0,mode);
+}
+console.log('7 receipt-only adapter cases passed, with zero score calls and zero retries.');
