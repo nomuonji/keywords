@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH } from '../packages/commands/src/editorial-portfolio-receipt.js';
+import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
@@ -107,7 +107,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
-      receiptObservations.push({siteId:site.id,status:result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts});
+      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,reason:result.reason??null,stopCause:result.stopCause??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }
@@ -121,11 +121,14 @@ try {
   // One compact end-of-run summary write; it is not a per-site mirror and does
   // not enter the top-level digest list. If this CAS fails, retain the previous
   // observation rather than claiming that this run was recorded.
-  const budget=await firestore(EDITORIAL_PORTFOLIO_RECEIPT_PATH);
-  if(!budget.updateTime)throw Error('missing_budget_update_time');
-  const precondition='currentDocument.updateTime='+encodeURIComponent(budget.updateTime);
-  await firestore(EDITORIAL_PORTFOLIO_RECEIPT_PATH+'?updateMask.fieldPaths=portfolioReceipt&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{portfolioReceipt:field(receipt)}})});
-  console.log(JSON.stringify({event:'editorial_portfolio_receipt',runId,status:receipt.status,siteCount:receipt.siteCount,rosterFingerprint:receipt.rosterFingerprint,completedAt:receipt.completedAt}));
+  const saved=await persistEditorialPortfolioReceipt(receipt,
+    async path=>{const doc=await firestore(path);return {updateTime:doc.updateTime};},
+    async(path,updateTime,next)=>{
+      const precondition='currentDocument.updateTime='+encodeURIComponent(updateTime);
+      const doc=await firestore(path+'?updateMask.fieldPaths=portfolioReceipt&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{portfolioReceipt:field(next)}})});
+      return {updateTime:doc.updateTime,receipt:doc.fields?.portfolioReceipt?value(doc.fields.portfolioReceipt):null};
+    });
+  console.log(JSON.stringify({event:'editorial_portfolio_receipt',runId,status:receipt.status,siteCount:receipt.siteCount,activeSiteCount:receipt.activeSiteCount,rosterScope:receipt.rosterScope,rosterFingerprint:receipt.rosterFingerprint,completedAt:receipt.completedAt,writeReadback:'confirmed',storageReads:saved.readDocuments,storageWrites:saved.writes}));
 }catch(error){
   console.log(JSON.stringify({event:'editorial_portfolio_receipt',runId,status:'not_written',reason:error instanceof Error?error.message:'unknown'}));
 }
