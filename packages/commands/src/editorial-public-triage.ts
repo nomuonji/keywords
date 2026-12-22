@@ -114,29 +114,71 @@ export function selectPages(urls:string[],cursor:string|null) {
   return [...sorted.slice(offset),...sorted.slice(0,offset)].slice(0,MAX_PAGES);
 }
 function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??' '));}
-function topLevelArticleBodies(html:string):{bodies:string[];malformed:boolean} {
-  const bodies:string[]=[];
-  // Article cards may themselves contain <article>. Count nested tags so the
-  // candidate remains the complete outer body, rather than ending at its first card.
-  // Consume complete element tags (including quoted attributes) so tag-like
-  // examples inside attributes cannot be mistaken for document structure.
+function topLevelArticleBodies(html:string):{bodies:string[];ranges:Array<{start:number;end:number}>;malformed:boolean} {
+  const bodies:string[]=[],ranges:Array<{start:number;end:number}>=[];
   const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-  let depth=0,start=-1,malformed=false,match:RegExpExecArray|null;
+  let depth=0,start=-1,elementStart=-1,malformed=false,match:RegExpExecArray|null;
   while((match=tags.exec(html))!==null){
     if(match[1].toLowerCase()!=="article")continue;
     if(/^<\//.test(match[0])){
       if(depth===0){malformed=true;continue;}
       depth--;
-      if(depth===0){bodies.push(html.slice(start,match.index));start=-1;}
+      if(depth===0){
+        bodies.push(html.slice(start,match.index));
+        ranges.push({start:elementStart,end:tags.lastIndex});
+        start=-1;elementStart=-1;
+      }
     }else{
-      // article is not a void element; a self-closing form cannot be paired.
       if(/\/\s*>$/.test(match[0])){malformed=true;continue;}
-      if(depth===0)start=tags.lastIndex;
+      if(depth===0){start=tags.lastIndex;elementStart=match.index;}
       depth++;
     }
   }
   if(depth!==0)malformed=true;
-  return {bodies,malformed};
+  return {bodies,ranges,malformed};
+}
+
+function stripGlobalHeaders(html:string):{html:string;malformed:boolean} {
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  let out="",last=0,articleDepth=0,headerDepth=0,malformed=false,match:RegExpExecArray|null;
+  while((match=tags.exec(html))!==null){
+    const name=match[1].toLowerCase();
+    const closing=/^<\//.test(match[0]);
+    const selfClosing=/\/\s*>$/.test(match[0]);
+    if(headerDepth>0){
+      if(name==="header"){
+        if(closing)headerDepth--;
+        else if(!selfClosing)headerDepth++;
+        if(headerDepth===0)last=tags.lastIndex;
+      }
+      continue;
+    }
+    if(name==="header"&&articleDepth===0){
+      if(closing){malformed=true;continue;}
+      out+=html.slice(last,match.index);
+      if(selfClosing)last=tags.lastIndex;
+      else headerDepth=1;
+      continue;
+    }
+    if(name==="article"){
+      if(closing){if(articleDepth===0)malformed=true;else articleDepth--;}
+      else if(selfClosing)malformed=true;
+      else articleDepth++;
+    }
+  }
+  if(headerDepth!==0)malformed=true;
+  return {html:out+html.slice(last),malformed};
+}
+
+function withoutTopLevelArticleElements(html:string):string|null {
+  const parsed=topLevelArticleBodies(html);
+  if(parsed.malformed)return null;
+  let out="",cursor=0;
+  for(const range of parsed.ranges){
+    out+=html.slice(cursor,range.start);
+    cursor=range.end;
+  }
+  return out+html.slice(cursor);
 }
 // The Portal adds two questions per page before its 16,000-byte provider gate.
 // Four samples leave 6,000 bytes for that envelope (reader-value-v3 uses 4,946).
@@ -170,7 +212,10 @@ function fitEditorialExcerpt(text:string,original:string){
 function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
-  const clean=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea|header)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const headerResult=stripGlobalHeaders(safe);
+  if(headerResult.malformed)return null;
+  const clean=headerResult.html;
   const extracted=topLevelArticleBodies(clean);
   if(extracted.malformed)return null;
   const articles=extracted.bodies;
@@ -178,7 +223,29 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   // A listing with multiple cards is not an article. Unknown paths require
   // article markup or explicit article metadata; known detail routes can use main.
   if(articles.length>1&&!structured)return null;
-  const body=articles.sort((a,b)=>b.length-a.length)[0]??((allowMain||structured)?clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i)?.[1]:undefined);
+  const mainMatch=clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i);
+  let mainPrimary:string|undefined;
+  if((allowMain||structured)&&mainMatch){
+    const noArticles=withoutTopLevelArticleElements(mainMatch[1]);
+    if(noArticles===null)return null;
+    const mainText=decode(noArticles.replace(/<[^>]*>/g,' '));
+    // A Book detail page with a heading but no substantial main-body text may have only recommendation cards as <article>. Never score one of those as the current book.
+    const mainH1=noArticles.match(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i);
+    const mainHeading=mainH1?decode(mainH1[1].replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim():'';
+    const hasBookMetadata=/"@type"\s*:\s*(?:"Book"|\[[^\]]*"Book")/i.test(html);
+    const articleMatchesMainHeading=articles.some(article=>{
+      const articleH1=article.match(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i);
+      return !!articleH1&&decode(articleH1[1].replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim()===mainHeading;
+    });
+    if(structured&&hasBookMetadata&&mainHeading&&!samplePlainBody(mainText)&&!articleMatchesMainHeading)return null;
+    if(/<h1\b/i.test(noArticles)&&samplePlainBody(mainText))mainPrimary=noArticles;
+  }
+  const headlineArticles=articles.filter(body=>/<h1\b/i.test(body));
+  let body:string|undefined;
+  if(mainPrimary)body=mainPrimary;
+  else if(headlineArticles.length===1)body=headlineArticles[0];
+  else if(articles.length>1)return null;
+  else body=articles[0]??((allowMain||structured)?mainMatch?.[1]:undefined);
   if(!body)return null;
   return samplePlainBody(decode(body.replace(/<[^>]*>/g,' ')));
 }
