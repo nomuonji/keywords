@@ -40,14 +40,12 @@ const evidence: Evidence = { comment, issue, run };
 assert.deepEqual(verifyCommentRunBinding(claims, policy, evidence, now),
   { ok: true, audience: claims.aud, action: PROOF_ACTION });
 assert.equal(audience(), audience());
-for (const args of [
-  [comment.id + 1, String(run.id), '1'],
-  [comment.id, '987654322', '1'],
-  [comment.id, String(run.id), '2'],
-  [comment.id, String(run.id), '1', 'proofreq_20261222_02'],
-  [comment.id, String(run.id), '1', 'proofreq_20261222_01', 'e'.repeat(64)],
-  [comment.id, String(run.id), '1', 'proofreq_20261222_01', 'b'.repeat(64), expires + 1],
-] as const) assert.notEqual(audience(...args), audience());
+assert.notEqual(audience(comment.id + 1), audience());
+assert.notEqual(audience(comment.id, '987654322'), audience());
+assert.notEqual(audience(comment.id, String(run.id), '2'), audience());
+assert.notEqual(audience(comment.id, String(run.id), '1', 'proofreq_20261222_02'), audience());
+assert.notEqual(audience(comment.id, String(run.id), '1', 'proofreq_20261222_01', 'e'.repeat(64)), audience());
+assert.notEqual(audience(comment.id, String(run.id), '1', 'proofreq_20261222_01', 'b'.repeat(64), expires + 1), audience());
 
 const reject = (cp: Partial<VerifiedClaims> = {}, ep: Partial<Evidence> = {}, pp: Partial<FixedPolicy> = {}) =>
   assert.equal(verifyCommentRunBinding({ ...claims, ...cp }, { ...policy, ...pp },
