@@ -146,7 +146,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
   if (raw.totals !== null && (!isRecord(raw.totals) || !validCount(raw.totals.actionable) || !validCount(raw.totals.recheck) ||
       !validCount(raw.totals.clefPassCurrent) || !validCount(raw.totals.held))) return false;
   if (raw.status === 'complete') {
-    const summed = siteRows.reduce((sum, item) => {
+    const summed = siteRows.reduce<{actionable:number;recheck:number;clefPassCurrent:number;held:number}>((sum, item) => {
       if (!isRecord(item) || item.siteStatus !== 'active' || !isRecord(item.counts)) return sum;
       return {
         actionable: sum.actionable + Number(item.counts.actionable),
