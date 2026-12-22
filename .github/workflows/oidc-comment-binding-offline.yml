@@ -15,7 +15,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
       - run: npm install --ignore-scripts
       - name: Typecheck isolated module and fixture
         run: npx tsc --noEmit --module NodeNext --moduleResolution NodeNext --target ES2022 --esModuleInterop --skipLibCheck packages/commands/src/oidc-comment-audience-binding.ts scripts/oidc-comment-audience-binding-smoke.ts
