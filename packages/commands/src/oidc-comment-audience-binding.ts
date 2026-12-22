@@ -11,7 +11,8 @@ export const PROOF_ACTION = 'read-only-proof' as const;
 
 export type FixedPolicy = Readonly<{
   repository: string; repositoryId: string; owner: string; ownerId: string; ownerActorId: string;
-  issueNumber: number; workflowPath: string; workflowSha: string; branch: 'main'; maxLifetimeSeconds: number;
+  issueNumber: number; workflowPath: string; workflowSha: string; expectedSourceSha: string;
+  expectedCommitment: string; branch: 'main'; maxLifetimeSeconds: number;
 }>;
 export type VerifiedClaims = Readonly<{
   iss: string; aud: string | readonly string[];
@@ -43,7 +44,7 @@ function validPolicy(p: FixedPolicy): boolean {
     dec(p.repositoryId) && dec(p.ownerId) && dec(p.ownerActorId) &&
     /^[A-Za-z0-9-]{1,39}$/.test(p.owner) && positive(p.issueNumber) &&
     /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/.test(p.workflowPath) &&
-    SHA40.test(p.workflowSha) && p.branch === 'main' &&
+    SHA40.test(p.workflowSha) && SHA40.test(p.expectedSourceSha) && SHA64.test(p.expectedCommitment) && p.branch === 'main' &&
     Number.isSafeInteger(p.maxLifetimeSeconds) && p.maxLifetimeSeconds >= 30 && p.maxLifetimeSeconds <= 300;
 }
 function expectedIssueUrl(p: FixedPolicy): string {
@@ -64,24 +65,28 @@ function parsedBody(body: unknown): { id: string; commitment: string; expires: n
 export function makeDynamicAudience(x: Readonly<{
   repositoryId: string; ownerId: string; issueNumber: number; commentId: number;
   requestId: string; commitment: string; action: typeof PROOF_ACTION; expires: number;
-  runId: string; runAttempt: string; workflowSha: string; workflowRef: string;
+  runId: string; runAttempt: string; workflowSha: string; expectedSourceSha: string; workflowRef: string;
 }>): string {
   if (!dec(x.repositoryId) || !dec(x.ownerId) || !positive(x.issueNumber) || !positive(x.commentId) ||
       !/^[a-z0-9][a-z0-9_-]{7,63}$/.test(x.requestId) || !SHA64.test(x.commitment) ||
       x.action !== PROOF_ACTION || !Number.isSafeInteger(x.expires) || x.expires <= 0 ||
-      !dec(x.runId) || !dec(x.runAttempt) || !SHA40.test(x.workflowSha) ||
+      !dec(x.runId) || !dec(x.runAttempt) || !SHA40.test(x.workflowSha) || !SHA40.test(x.expectedSourceSha) ||
       typeof x.workflowRef !== 'string' || x.workflowRef.length < 1 || x.workflowRef.length > 300) {
     throw new TypeError('invalid audience tuple');
   }
   const tuple = ['keywords-issue-comment-proof', 1, x.repositoryId, x.ownerId, x.issueNumber, x.commentId,
-    x.requestId, x.commitment, x.action, x.expires, x.runId, x.runAttempt, x.workflowSha, x.workflowRef];
+    x.requestId, x.commitment, x.action, x.expires, x.runId, x.runAttempt, x.workflowSha, x.expectedSourceSha, x.workflowRef];
   return PROOF_AUD_PREFIX + createHash('sha256').update(JSON.stringify(tuple), 'utf8').digest('hex');
 }
 
 /**
  * Pure offline binding check. The OIDC signature/issuer/standard expiry checks and REST
  * fetching are intentionally outside this module; callers must not trust arbitrary claims
- * or URLs. A true result is a read-only proof signal, never a task grant or replay guard.
+ * or URLs. `expectedCommitment` must come from the server-side private request record after
+ * its canonical payload+salt commitment is independently validated. This module does not
+ * inspect or verify private payload bytes or salt. A true result is a read-only proof signal,
+ * never a task grant or replay guard. It checks only a current REST snapshot; equal raw
+ * `created_at`/`updated_at` is not proof of historical edit absence at GitHub timestamp precision.
  */
 export function verifyCommentRunBinding(
   claims: VerifiedClaims, policy: FixedPolicy, evidence: Evidence, now: number,
@@ -89,7 +94,7 @@ export function verifyCommentRunBinding(
   if (!validPolicy(policy) || !Number.isSafeInteger(now) || now <= 0) return { ok: false, reason: 'policy_or_clock' };
   const { comment: c, issue: i, run: r } = evidence;
   if (!c || !i || !r || !positive(c.id) || !positive(i.number) || !positive(r.id) ||
-      !positive(r.run_attempt) || !positive(c.user?.id) || !positive(i.user?.id) || !positive(r.actor?.id) ||
+      !positive(r.run_attempt) || r.run_attempt !== 1 || !positive(c.user?.id) || !positive(i.user?.id) || !positive(r.actor?.id) ||
       !positive(r.repository?.id) || !positive(r.head_repository?.id)) return { ok: false, reason: 'malformed_evidence' };
   const body = parsedBody(c.body), created = time(c.created_at), updated = time(c.updated_at);
   const runCreated = time(r.created_at), runStarted = time(r.run_started_at);
@@ -97,7 +102,8 @@ export function verifyCommentRunBinding(
   if (!body || i.number !== policy.issueNumber || i.url !== issueUrl || c.issue_url !== issueUrl ||
       Object.hasOwn(i, 'pull_request') || i.user.id.toString() !== policy.ownerId ||
       c.user.id.toString() !== policy.ownerActorId) return { ok: false, reason: 'control_comment' };
-  if (created === null || updated !== created || body.expires <= now ||
+  if (created === null || updated !== created || c.created_at !== c.updated_at ||
+      body.commitment !== policy.expectedCommitment || body.expires <= now ||
       body.expires - created > policy.maxLifetimeSeconds || body.expires > now + policy.maxLifetimeSeconds ||
       created > now + 5) return { ok: false, reason: 'edited_or_expired_comment' };
   if (runCreated === null || runStarted === null || r.id.toString() !== claims.run_id ||
@@ -105,7 +111,7 @@ export function verifyCommentRunBinding(
       r.actor.id.toString() !== policy.ownerActorId || r.repository.id.toString() !== policy.repositoryId ||
       r.repository.full_name !== policy.repository || r.head_repository.id.toString() !== policy.repositoryId ||
       r.head_repository.full_name !== policy.repository || r.path !== policy.workflowPath + '@refs/heads/' + policy.branch ||
-      r.head_branch !== policy.branch || !SHA40.test(r.head_sha) || r.head_sha !== claims.sha ||
+      r.head_branch !== policy.branch || !SHA40.test(r.head_sha) || r.head_sha !== claims.sha || r.head_sha !== policy.expectedSourceSha ||
       runCreated < created || runStarted < runCreated || runStarted > body.expires || runCreated > body.expires) {
     return { ok: false, reason: 'run_mismatch' };
   }
@@ -115,15 +121,15 @@ export function verifyCommentRunBinding(
       claims.actor_id !== policy.ownerActorId || claims.event_name !== 'issue_comment' ||
       claims.workflow_ref !== wfRef || claims.workflow_sha !== policy.workflowSha || claims.ref !== ref ||
       claims.sub !== 'repo:' + policy.repository + ':ref:' + ref ||
-      !dec(claims.run_id) || !dec(claims.run_attempt) || !Number.isSafeInteger(claims.iat) ||
-      !Number.isSafeInteger(claims.exp) || claims.iat < created - 5 || claims.iat > now + 30 ||
-      claims.exp <= now || claims.exp > body.expires || now > body.expires) {
+      !dec(claims.run_id) || claims.run_attempt !== '1' || !Number.isSafeInteger(claims.iat) ||
+      !Number.isSafeInteger(claims.exp) || claims.iat < created - 5 || claims.iat > now + 30 || claims.iat > body.expires ||
+      claims.exp <= now || now > body.expires) {
     return { ok: false, reason: 'claims_mismatch' };
   }
   const audience = makeDynamicAudience({
     repositoryId: policy.repositoryId, ownerId: policy.ownerId, issueNumber: i.number, commentId: c.id,
     requestId: body.id, commitment: body.commitment, action: PROOF_ACTION, expires: body.expires,
-    runId: r.id.toString(), runAttempt: r.run_attempt.toString(), workflowSha: claims.workflow_sha, workflowRef: wfRef,
+    runId: r.id.toString(), runAttempt: r.run_attempt.toString(), workflowSha: claims.workflow_sha, expectedSourceSha: policy.expectedSourceSha, workflowRef: wfRef,
   });
   return typeof claims.aud === 'string' && claims.aud === audience
     ? { ok: true, audience, action: PROOF_ACTION }
