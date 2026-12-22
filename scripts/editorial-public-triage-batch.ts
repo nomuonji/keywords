@@ -28,13 +28,13 @@ const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
 const registrySites:SiteRecord[]=[];
 do{
-  const page=await siteRegistryList({limit:100,...(pageToken?{pageToken}:{})});
+  const page=await siteRegistryList({status:'active',limit:100,...(pageToken?{pageToken}:{})});
   registrySites.push(...page.items);pageToken=page.nextPageToken??undefined;
   if(pageToken&&seen.has(pageToken))throw Error('repeated_site_registry_page');
   if(pageToken)seen.add(pageToken);
 }while(pageToken&&seen.size<100);
 if(pageToken)throw Error('site_registry_page_limit');
-const sites=registrySites.filter(site=>site.status==='active');
+const sites=registrySites;
 const blocked=new Map<string,Set<string>>(), manualHolds=new Map<string,Set<string>>();
 const holdTaskTargets=(map:Map<string,Set<string>>,t:{siteId:string;targetUrls:string[]})=>{
   const set=map.get(t.siteId)??new Set<string>();
