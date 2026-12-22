@@ -13,7 +13,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 type Policy = Readonly<{
   audience:string; repository:string; repository_id:string; repository_owner:string; repository_owner_id:string;
   actor:string; actor_id:string; workflow_ref:string; workflow_sha:string; sha:string; ref:string; sub:string;
-  event_name:'workflow_dispatch';
+  event_name:'workflow_dispatch'|'issue_comment';
 }>;
 const keys = ['audience','repository','repository_id','repository_owner','repository_owner_id','actor','actor_id',
   'workflow_ref','workflow_sha','sha','ref','sub','event_name'] as const;
@@ -39,7 +39,7 @@ function readPolicy(env:Env, now:number):Policy|null {
       !/^\d{1,20}$/.test(p.repository_owner_id)||!/^[A-Za-z0-9-]{1,39}$/.test(p.actor)||
       !/^\d{1,20}$/.test(p.actor_id)||!/^[0-9a-f]{40}$/.test(p.workflow_sha)||!/^[0-9a-f]{40}$/.test(p.sha)||
       !/^(?:refs\/heads\/main|refs\/heads\/proof\/[A-Za-z0-9._/-]{1,100})$/.test(p.ref)||p.sub!=='repo:'+p.repository+':ref:'+p.ref||
-      p.event_name!=='workflow_dispatch'||
+      (p.event_name!=='workflow_dispatch'&&p.event_name!=='issue_comment')||
       !p.workflow_ref.startsWith(p.repository+'/.github/workflows/')||!p.workflow_ref.endsWith('@'+p.ref)) return null;
     return Object.freeze({...p});
   } catch { return null; }
