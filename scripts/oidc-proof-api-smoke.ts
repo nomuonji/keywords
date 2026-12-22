@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { createLocalJWKSet, exportJWK, SignJWT } from 'jose';
-import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../api/oidc-proof.js';
+import { createOidcProofAppForTest, GITHUB_OIDC_ISSUER } from '../src/oidc-proof.js';
 
 const now=Math.floor(Date.now()/1000);
 const {privateKey,publicKey}=generateKeyPairSync('rsa',{modulusLength:2048,publicExponent:0x10001});
