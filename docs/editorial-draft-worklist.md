@@ -43,3 +43,13 @@ trusted current entries. Assign only needsRewrite; report passedAwaitingRelease
 separately (no subtraction from an already-suppressed row). Source and rendered
 decisions are both editorial only. This adds no database writes, grant, public
 quality score, release step, server-side digest ingestion or automatic scheduling.
+
+For source_text pass the actual current `seo_task_get` task (already obtained in
+the normal batch) as `currentTask`, the current `expectedTaskRevision`, and
+`workerActor` from the authenticated runner. These are checked for scope,
+active and unexpired same-owner lease, task/refusal/checkpoint and delivery
+status each time. Same owner/run/lease origin and nondecreasing task revision
+must still hold when dispatching. This conservative path only covers work
+before release handoff; never restore an old lease or retry a refusal. Omit
+the entry if the current trusted snapshot or caller's authorized service
+role cannot be independently confirmed. No stdin field authenticates a role.
