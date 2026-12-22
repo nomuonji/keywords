@@ -38,7 +38,7 @@ function readPolicy(env:Env, now:number):Policy|null {
       !/^[A-Za-z0-9-]+$/.test(p.repository_owner)||!p.repository.startsWith(p.repository_owner+'/')||
       !/^\d{1,20}$/.test(p.repository_owner_id)||!/^[A-Za-z0-9-]{1,39}$/.test(p.actor)||
       !/^\d{1,20}$/.test(p.actor_id)||!/^[0-9a-f]{40}$/.test(p.workflow_sha)||!/^[0-9a-f]{40}$/.test(p.sha)||
-      !/^refs\/heads\/proof\/[A-Za-z0-9._/-]{1,100}$/.test(p.ref)||p.sub!=='repo:'+p.repository+':ref:'+p.ref||
+      !/^(?:refs\/heads\/main|refs\/heads\/proof\/[A-Za-z0-9._/-]{1,100})$/.test(p.ref)||p.sub!=='repo:'+p.repository+':ref:'+p.ref||
       p.event_name!=='workflow_dispatch'||!/^\d{1,20}$/.test(p.run_id)||!/^[1-9]\d{0,3}$/.test(p.run_attempt)||
       !p.workflow_ref.startsWith(p.repository+'/.github/workflows/')||!p.workflow_ref.endsWith('@'+p.ref)) return null;
     return Object.freeze({...p});
