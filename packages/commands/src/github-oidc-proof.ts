@@ -19,6 +19,7 @@ const POLICY = Object.freeze({
   actorId: '63096515',
   workflowRef: 'nomuonji/keywords/.github/workflows/github-oidc-proof.yml@refs/heads/proof/github-oidc-fixture-v1',
   workflowSha: 'ea267c0f5016450adcc777f1dba538ab304985fd',
+  executionSha: '2975af86d1c53a9531bc5c8ebd8c4ac877565c78',
   ref: 'refs/heads/proof/github-oidc-fixture-v1',
   sub: 'repo:nomuonji/keywords:ref:refs/heads/proof/github-oidc-fixture-v1',
   event: 'workflow_dispatch',
@@ -75,7 +76,7 @@ export async function verifyTestOnlyGithubOidcProof(token: unknown, fixtureJwks:
         c.repository !== POLICY.repository || c.repository_id !== POLICY.repositoryId ||
         c.repository_owner !== POLICY.owner || c.repository_owner_id !== POLICY.ownerId ||
         c.actor !== POLICY.actor || c.actor_id !== POLICY.actorId ||
-        c.workflow_ref !== POLICY.workflowRef || c.workflow_sha !== POLICY.workflowSha ||
+        c.workflow_ref !== POLICY.workflowRef || c.workflow_sha !== POLICY.workflowSha || c.sha !== POLICY.executionSha ||
         c.ref !== POLICY.ref || c.sub !== POLICY.sub || c.event_name !== POLICY.event ||
         c.run_id !== POLICY.runId || c.run_attempt !== POLICY.runAttempt ||
         typeof c.jti !== 'string' || c.jti.length < 1 || c.jti.length > 128) return deny();
