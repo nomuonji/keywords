@@ -87,7 +87,7 @@ assert.equal(view.receipt.observation,'latest_completed_triage_snapshot_not_live
 let writeReads=0,writeCalls=0,usedVersion='';
 const saved=await persistEditorialPortfolioReceipt(receipt,
   async path=>{writeReads++;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v1'};},
-  async(path,version,next)=>{writeCalls++;usedVersion=version;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v2',receipt:{runId:next.runId}};});
+  async(path,version,next)=>{writeCalls++;usedVersion=version;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {updateTime:'v2',receipt:next};});
 assert.equal(writeReads,1);
 assert.equal(writeCalls,1);
 assert.equal(usedVersion,'v1');
