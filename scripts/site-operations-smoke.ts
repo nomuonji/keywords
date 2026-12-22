@@ -1,3 +1,4 @@
+import {prepareDirectReceipt} from './seo-direct-receipt-plan.mjs';
 import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -464,10 +465,19 @@ try {
     targetUrls:['https://example.com/a','https://example.com/b']
   });
   const batchClaim=await seoTaskClaim({id:batchReady.id,expectedRevision:batchReady.revision,runId:'batch-run-0001',actor:'seo_worker'});
-  const batchCommon={runId:'batch-run-0001',transport:'prepared' as const,branch:`seo/${batchReady.id}`,baseSha:'b'.repeat(40),paths:['src/content/a.md','src/content/b.md'],detail:'Direct-Repo-Batch: v1\nSynthetic source receipt',updatedAt:'2026-12-10T00:00:00.000Z'};
-  const batchStarted=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchClaim.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'started',headSha:null}});
-  const batchIntent=await seoTaskUpdate({id:batchReady.id,expectedRevision:batchStarted.revision,claimRunId:batchCommon.runId,gitOperationCheckpoint:{...batchCommon,phase:'handoff_intent',headSha:'c'.repeat(40)}});
-  const batchFinal={id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40),gitOperationCheckpoint:{...batchCommon,phase:'handed_off',headSha:'c'.repeat(40)},deliveryHandoff:{state:'merged',branch:batchCommon.branch,headSha:'c'.repeat(40),baseSha:batchCommon.baseSha,validationSummary:'Direct-Repo-Batch: v1\nSynthetic observed merge',handedOffAt:'2026-12-10T00:01:00.000Z',prNumber:12,prUrl:'https://github.com/nomuonji/site-a/pull/12',lastError:'',updatedAt:null},appendHistory:{actor:'seo_worker',event:'direct_repository_batch_merged',detail:'Synthetic observed merge'}};
+  // Test the actual worker-side builder against the production update validator through
+  // the existing in-memory Firestore double; no services or real Task are contacted.
+  const builderCommon={authorizedFreshDirectTask:true,noPriorDenialOrUncertainWrite:true,note:'Synthetic readback of the exact scoped content.'};
+  const batchCommon={runId:'batch-run-0001',transport:'prepared',baseSha:'b'.repeat(40),paths:['src/content/a.md','src/content/b.md']};
+  const build=(task:any,stage:string,observed:Record<string,unknown>)=>prepareDirectReceipt({task,claimRunId:batchCommon.runId,stage,observed:{...builderCommon,...observed}});
+  const batchStarted=await seoTaskUpdate(build(batchClaim,'started',{transport:batchCommon.transport,baseSha:batchCommon.baseSha,paths:batchCommon.paths}));
+  const batchIntent=await seoTaskUpdate(build(batchStarted,'handoff_intent',{verifiedParentSha:batchCommon.baseSha,verifiedHeadSha:'c'.repeat(40),
+    verifiedChangedPaths:[...batchCommon.paths].reverse(),verifiedCompleteTreeAndBlobs:true}));
+  const batchFinal=build(batchIntent,'handed_off',{pr:{number:12,merged:true,state:'closed',merged_at:new Date().toISOString(),
+    html_url:'https://github.com/nomuonji/site-a/pull/12',merge_commit_sha:'d'.repeat(40),
+    head:{sha:'c'.repeat(40),ref:`seo/${batchReady.id}`,repo:{full_name:batchReady.repo}},base:{ref:'main',repo:{full_name:batchReady.repo}}},
+    verifiedDefaultBranch:'main',verifiedBaseBeforeMerge:batchCommon.baseSha,
+    verifiedMainContainsMergeSha:'d'.repeat(40),verifiedMergedFileBytes:true,verifiedRequiredChecksAndReleaseConditions:true});
   await assert.rejects(seoTaskUpdate({id:batchReady.id,expectedRevision:batchIntent.revision,claimRunId:batchCommon.runId,status:'completed',resultCommitSha:'d'.repeat(40)}),/Direct repository batch/);
   await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,prUrl:'https://github.com/other/repo/pull/12'}}),/Direct repository batch/);
   await assert.rejects(seoTaskUpdate({...batchFinal,deliveryHandoff:{...batchFinal.deliveryHandoff,state:'push_pending'}}),/Direct repository batch/);
