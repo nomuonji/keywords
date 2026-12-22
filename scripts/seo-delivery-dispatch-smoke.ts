@@ -1,3 +1,4 @@
+import {selectDeliverySite} from './seo-delivery-site-selection.js';
 import './seo-direct-receipt-plan-smoke.mjs';
 import { readWrittenPreparedRef } from './seo-prepared-ref-readback.js';
 import assert from 'node:assert/strict';
@@ -105,3 +106,34 @@ readbackReads=0;
 await assert.rejects(readWrittenPreparedRef(async()=>{readbackReads++;return 'c'.repeat(40);},readbackExpected,readbackSleep),/mismatch/);
 assert.equal(readbackReads,1);assert.deepEqual(readbackDelays,[]);
 console.log('Prepared ref post-write readback: bounded 404 recovery, persistent 404, 403 and concurrent SHA fail closed');
+
+const siteFixture={id:'s',status:'active',repository:'org/repo'};
+const wakeFixture={id:'pending-1',repo:siteFixture.repository,siteId:'s',status:'in_progress',history:[],deliveryHandoff:{state:'push_pending',lastError:'',validationSummary:'Action-Ref-Handoff: v1\nobserved'}};
+const errMsg='Invalid prepared commit pending-1';
+const oldLookup=(t:typeof wakeFixture,lane:'exact'|'sweep')=>lane==='exact'||(t.status==='in_progress'&&['push_pending','branch_ready','pr_open'].includes(t.deliveryHandoff.state))?1:0;
+for(const row of [
+  {state:'completed',handoff:'merged',kind:'ineligible',reads:0,oldExact:1,oldSweep:0},
+  {state:'cancelled',handoff:'branch_ready',kind:'ineligible',reads:0,oldExact:1,oldSweep:0},
+  {state:'in_progress',handoff:'none',kind:'ineligible',reads:0,oldExact:1,oldSweep:0},
+  {state:'in_progress',handoff:'push_pending',kind:'eligible',reads:1,oldExact:1,oldSweep:1},
+  {state:'in_progress',handoff:'branch_ready',kind:'eligible',reads:1,oldExact:1,oldSweep:1},
+  {state:'in_progress',handoff:'pr_open',kind:'eligible',reads:1,oldExact:1,oldSweep:1},
+  {state:'in_progress',handoff:'push_pending',err:'ordinary unresolved error',kind:'unresolved_prepared_error',reads:0,oldExact:1,oldSweep:1}
+]){
+  const t={...wakeFixture,status:row.state,deliveryHandoff:{...wakeFixture.deliveryHandoff,state:row.handoff,lastError:row.err??''}};
+  let reads=0;
+  const gate=await selectDeliverySite(t as unknown as SeoTaskRecord,async id=>{reads++;assert.equal(id,siteFixture.id);return siteFixture});
+  assert.equal(gate.kind,row.kind);assert.equal(reads,row.reads);assert.equal(oldLookup(t,'exact'),row.oldExact);assert.equal(oldLookup(t,'sweep'),row.oldSweep);
+}
+const probe={...wakeFixture,history:[{actor:'seo_delivery_controller',event:'delivery_controller_error',detail:errMsg}],deliveryHandoff:{...wakeFixture.deliveryHandoff,lastError:errMsg}};
+let probeReads=0;
+assert.equal((await selectDeliverySite(probe as unknown as SeoTaskRecord,async()=>{probeReads++;return siteFixture})).kind,'eligible');assert.equal(probeReads,1);
+for(const h of [{...wakeFixture.deliveryHandoff,lastError:'old error',state:'pr_open'},{...wakeFixture.deliveryHandoff,lastError:'old error',validationSummary:'legacy'}]){
+  let n=0;assert.equal((await selectDeliverySite({...wakeFixture,deliveryHandoff:h} as unknown as SeoTaskRecord,async()=>{n++;return siteFixture})).kind,'eligible');assert.equal(n,1);
+}
+for(const wrong of [{...siteFixture,status:'inactive'},{...siteFixture,repository:'another/repo'},{...siteFixture,id:'other'}]){
+  assert.equal((await selectDeliverySite(wakeFixture as unknown as SeoTaskRecord,async()=>wrong)).kind,'unmapped');
+}
+const quotaError=Object.assign(Error('rate limited'),{status:429});
+await assert.rejects(selectDeliverySite(wakeFixture as unknown as SeoTaskRecord,async()=>{throw quotaError}),e=>e===quotaError);
+console.log('Exact wake/sweep: stale and ordinary unresolved reads skipped; eligible and diagnostic live reads, site mapping and 429 preserved.');

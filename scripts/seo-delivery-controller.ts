@@ -1,3 +1,4 @@
+import {selectDeliverySite} from './seo-delivery-site-selection.js';
 import { appendFileSync } from 'node:fs';
 import {
   seoTaskGet,
@@ -1045,16 +1046,14 @@ async function main() {
   if (notifiedId) {
     if (!/^[a-zA-Z0-9_-]{1,100}$/.test(notifiedId)) throw Error('Invalid dispatch Task ID');
     const task = await seoTaskGet({ id: notifiedId });
-    const site = await siteRegistryGet({ id: task.siteId });
-    if (site.status !== 'active' || site.repository !== task.repo) {
-      console.log(`Ignoring delivery wakeup ${notifiedId}: inactive or mismatched site registry.`);
+    const gate=await selectDeliverySite(task,id=>siteRegistryGet({id}));
+    if(gate.kind!=='eligible'){
+      if(gate.kind==='ineligible') console.log(`Ignoring stale or duplicate delivery wakeup ${notifiedId}.`);
+      else if(gate.kind==='unmapped') console.log(`Ignoring delivery wakeup ${notifiedId}: inactive or mismatched site registry.`);
+      else console.log(`Waiting: ${notifiedId} has an unresolved prepared error; no delegated retry.`);
       return;
     }
-    if (task.status !== 'in_progress' || !['push_pending', 'branch_ready', 'pr_open'].includes(task.deliveryHandoff?.state ?? 'none')) {
-      console.log(`Ignoring stale or duplicate delivery wakeup ${notifiedId}.`);
-      return;
-    }
-    const sites = [site];
+    const sites = [gate.site];
     let reconciled: SeoTaskRecord;
     try {
       reconciled = task.deliveryHandoff.state === 'push_pending'
@@ -1106,16 +1105,19 @@ async function main() {
       }
       continue;
     }
-    if (!['push_pending', 'branch_ready', 'pr_open'].includes(pending.deliveryHandoff?.state ?? 'none')) continue;
     let site;
     try {
-      site = await siteRegistryGet({ id: pending.siteId });
+      const gate=await selectDeliverySite(pending,id=>siteRegistryGet({id}));
+      if(gate.kind!=='eligible'){
+        if(gate.kind==='unresolved_prepared_error') console.log(`Waiting: ${pending.id} has an unresolved prepared error; no delegated retry.`);
+        continue;
+      }
+      site=gate.site;
     } catch (error) {
       if (firestoreRateLimited(error)) throw error;
       console.warn(`Site lookup failed for ${pending.id}: ${String(error)}`);
       continue;
     }
-    if (site.status !== 'active' || site.repository !== pending.repo) continue;
     if (pending.deliveryHandoff?.state !== 'push_pending') {
       if (['branch_ready', 'pr_open'].includes(pending.deliveryHandoff?.state ?? 'none')) candidates.push(pending);
       continue;
