@@ -546,6 +546,13 @@ export async function previewInterruptedDirectMerge(task:SeoTaskRecord,site:Site
     limitations:'Actual isolated combined-tree build passed at these exact SHAs. Read-only evidence, not merge approval or a handoff. No claim, ref, PR, checkpoint or Task write; explicit recovery resolution remains required.'};
 }
 
+// A successful inspection is not a successful retirement. Keep the JSON packet
+// visible to operators and fail closed if the command did not achieve its mode.
+export function recoveryExitCode(actual: string, expected: 'retirement_candidate' | 'retired' |
+  'prepared_handoff_observation' | 'direct_merge_recovery_observation' | 'direct_merge_recovery_preview'): 0 | 1 {
+  return actual === expected ? 0 : 1;
+}
+
 async function main() {
   const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
   const previewDirect=process.argv[3]==='--preview-direct-merge';
@@ -576,7 +583,9 @@ async function main() {
     ? await retireInterruptedStart(task,site,read,()=>seoTaskGet({id}),()=>siteRegistryGet({id:task.siteId}),seoTaskUpdate,Date.now(),descriptionDrift,staleSource,emptyVerified,abandonedIntent)
     : await interruptedRetirementPacket(task,site,read,()=>seoTaskGet({id}),Date.now());
   console.log(JSON.stringify(packet,null,2));
-  if(previewDirect&&packet.kind!=='direct_merge_recovery_preview')process.exitCode=1;
+  process.exitCode=recoveryExitCode(packet.kind, inspectPrepared ? 'prepared_handoff_observation'
+    : previewDirect ? 'direct_merge_recovery_preview' : inspectDirect ? 'direct_merge_recovery_observation'
+    : apply ? 'retired' : 'retirement_candidate');
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   main().catch(error=>{console.error(String(error));process.exitCode=1;});

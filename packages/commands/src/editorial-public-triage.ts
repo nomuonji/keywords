@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
@@ -209,7 +209,22 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const rotationVisits=options.queueRouting?visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC?
       {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v):visits;
     const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors);
-    const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,options.recentVerifiedAt??new Map(),at,limit);
+    // A verified release may leave the bounded, portfolio-wide Task feed before
+    // its page gets a post-release slot. Use already retained positive receipts,
+    // not the absence of a Task, to fill the same half-batch priority allowance.
+    const priorityReleases=new Map(options.recentVerifiedAt);
+    const priorRouting=previous?.queueRouting;
+    if(options.queueRouting?.heldLookupComplete&&priorRouting?.policyVersion===CLEF_REPAIR_POLICY&&
+      priorRouting.rubricVersion===CLEF_REPAIR_RUBRIC&&priorRouting.capturedAt===previous?.capturedAt&&Array.isArray(priorRouting.manualHoldKeys)){
+      const held=new Set([...priorRouting.manualHoldKeys,...(options.queueRouting.manuallyHeldKeys??[])]);
+      for(const v of visits){
+        const r=v.routingObservation?.lastKnownReleaseAt;
+        if(v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||typeof r!=='number'||!Number.isFinite(r)||
+          r>at||at-r>=14*86400000||held.has(v.key))continue;
+        priorityReleases.set(v.key,Math.max(priorityReleases.get(v.key)??0,r));
+      }
+    }
+    const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,priorityReleases,at,limit);
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
     if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'});
@@ -285,7 +300,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt,rubric);
           }
           transientFailures=0;
-          base.scored+=samples.length;
+          // A syntactically valid advisory reply may come from an older or
+          // different rubric. Keep its accounting/history as before, but in repair
+          // mode don't report it as a newly scored current check (or a sampled run).
+          if(!options.queueRouting||rubric)base.scored+=samples.length;
+          else reason='rubric_unconfirmed';
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
           if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0){
             base.estimatedNeurons!+=json.estimatedNeurons;

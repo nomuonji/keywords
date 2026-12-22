@@ -69,10 +69,46 @@ const releaseAfter=await plan(now)(origin,all,initial,{complete:true,limit:1,rec
 assert.deepEqual(get(releaseAfter,now).counts,expected(2,1,1,0));
 assert.ok(get(releaseAfter,now).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
 const noInventory=await plan(now+1000)(origin,[b],releaseAfter,{complete:false,queueRouting:{...flags,releaseLookupComplete:false}});
-const feedMovedOn=await plan(now+2000)(origin,all,noInventory,{complete:true,queueRouting:flags});
+// Without a priority slot, a receipt remains a recheck rather than an implied pass.
+const capped=await plan(now+2000)(origin,all,noInventory,{complete:true,limit:1,queueRouting:flags});
+assert.ok(get(capped,now+2000).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
+// Once the bounded Task feed moves on, a retained positive release receipt still
+// gets one eligible slot. Unchanged current text reuses the original Clef score.
+const boundedFlags={...flags,releaseLookupComplete:false};
+const feedMovedOn=await plan(now+2000)(origin,all,noInventory,{complete:true,limit:2,queueRouting:boundedFlags});
 assert.equal(feedMovedOn.visits?.find(v=>v.key===canonicalKey(a))?.routingObservation?.lastKnownReleaseAt,now-300);
-assert.deepEqual(get(feedMovedOn,now+2000).counts,expected(2,1,1,0));
-assert.ok(get(feedMovedOn,now+2000).recheckSample.some(x=>x.url===a&&x.reason==='release_after_observation'));
+assert.equal(feedMovedOn.recentReleasePriority,1);
+assert.equal(feedMovedOn.attempted,1);
+assert.equal(feedMovedOn.reused,1);
+assert.equal(requests,before);
+assert.deepEqual(get(feedMovedOn,now+2000).counts,expected(0,3,1,0));
+const once=await plan(now+3000)(origin,all,feedMovedOn,{complete:true,limit:2,queueRouting:boundedFlags});
+assert.equal(once.attempted,0);
+assert.equal(requests,before);
+// A remembered release must not introduce a new priority read under these holds.
+const heldKey=new Set([canonicalKey(a)]);
+const checks=[
+  {queueRouting:{...boundedFlags,heldLookupComplete:false}},
+  {queueRouting:{...boundedFlags,manuallyHeldKeys:heldKey}},
+  {queueRouting:boundedFlags,blockedKeys:heldKey},
+];
+for(const check of checks){
+  const skipped=await plan(now+3000)(origin,all,noInventory,{complete:true,limit:2,...check});
+  assert.equal(skipped.attempted,0);
+}
+const withManual={...noInventory,queueRouting:{...noInventory.queueRouting!,manualHoldKeys:[...heldKey]}};
+assert.equal((await plan(now+3000)(origin,all,withManual,{complete:true,limit:2,queueRouting:boundedFlags})).attempted,0);
+assert.equal((await plan(now+15*DAY)(origin,all,noInventory,{complete:true,limit:2,queueRouting:boundedFlags})).attempted,0);
+const originalBody=body;
+body=render('This changed, public article has a current decision and specific steps. '.repeat(8));
+scores=[.25];
+const changedAfterEviction=await plan(now+2000)(origin,all,noInventory,{complete:true,limit:2,queueRouting:boundedFlags});
+assert.equal(changedAfterEviction.recentReleasePriority,1);
+assert.equal(changedAfterEviction.scored,1);
+assert.equal(changedAfterEviction.reused,0);
+assert.equal(requests,before+1);
+assert.deepEqual(get(changedAfterEviction,now+2000).counts,expected(1,3,0,0));
+body=originalBody;
 
 scores=[.04];
 fields={rubricVersion:'reader-value-v2'};
@@ -85,6 +121,9 @@ assert.deepEqual(get(migrate,now).counts,expected(0,0,1,0));
 fields={rubricVersion:'reader-value-v2'};
 const rollback=await plan(now)(origin,[a],legacy,{queueRouting:flags});
 assert.equal(rollback.attempted,1);
+assert.equal(rollback.scored,0);
+assert.equal(rollback.status,'failed');
+assert.equal(rollback.reason,'rubric_unconfirmed');
 assert.equal(rollback.visits?.[0].pendingScoreReason,'rubric_unconfirmed');
 fields={};
 const retryBackoff=await plan(now+DAY)(origin,[a],rollback,{queueRouting:flags});
@@ -94,6 +133,9 @@ for(const metadata of [{rubricVersion:'reader-value-v2'},{rubricVersion:undefine
   fields=metadata;
   const old=await plan()(origin,[a],undefined,{queueRouting:flags});
   assert.equal(old.queue.length,1);
+  assert.equal(old.scored,0);
+  assert.equal(old.status,'failed');
+  assert.equal(old.reason,'rubric_unconfirmed');
   assert.deepEqual(get(old).counts,expected(0,1,0,0));
 }
 fields={};
@@ -121,9 +163,13 @@ assert.equal(get(noRender,now).recheckSample[0].reason,'render_unavailable');
 missingRender=false;fields={rubricVersion:'reader-value-v2'};
 const olderProvider=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
 assert.equal(olderProvider.queue[0].observedAt,prior.queue[0].observedAt);
+assert.equal(olderProvider.scored,0);
+assert.equal(olderProvider.status,'failed');
 assert.deepEqual(get(olderProvider,now).counts,expected(0,1,0,0));
 fields={};scores=[.101];
 const regraded=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
+assert.equal(regraded.scored,1);
+assert.equal(regraded.status,'sampled');
 assert.notEqual(regraded.visits?.[0].fullSha,prior.visits?.[0].fullSha);
 assert.equal(regraded.visits?.[0].excerptSha,prior.visits?.[0].excerptSha);
 assert.deepEqual(get(regraded,now).counts,expected(1,0,0,0));

@@ -120,34 +120,32 @@ const dayNumber = () => Math.floor(Date.now() / 86_400_000);
 function siteShard(siteId: string) {
   return Number.parseInt(createHash('sha256').update(siteId).digest('hex').slice(0, 8), 16) % inventoryShards;
 }
-async function reconcileIndexationInventory(projectId: string, sitemapUrls: string[], complete: boolean, lastmods: Record<string, string>) {
-  const resolved = await siteRegistryResolve({ localProjectId: projectId }) as any;
-  const site = resolved.site;
-  if (!site) return { status: 'skipped', reason: 'site_not_registered', currentUrls: sitemapUrls.length };
+async function reconcileIndexationInventory(siteId: string, sitemapUrls: string[], complete: boolean, lastmods: Record<string, string>) {
+  // Reuse the validated mapping from this job’s successful digest write.
 
   // This defer only affects the inventory cache. Analytics/GSC measurement and
   // the independent due-URL Inspection sweep continue on their own schedules.
   const fingerprint = sitemapInventoryFingerprint(sitemapUrls, lastmods);
-  const sync = await siteIndexationInventorySyncGet(site.id);
+  const sync = await siteIndexationInventorySyncGet(siteId);
   const ageMs = sync?.lastReconciledAt ? Date.now() - Date.parse(sync.lastReconciledAt) : Infinity;
   const force = process.env.SITE_INDEXATION_FORCE_INVENTORY === '1';
   if (!force && complete && sync?.fingerprint === fingerprint &&
       Number.isFinite(ageMs) && ageMs >= 0 && ageMs < inventoryFullCheckDays * 86_400_000) {
-    return { status: 'unchanged', reason: 'sitemap_fingerprint_match', siteId: site.id, currentUrls: sitemapUrls.length };
+    return { status: 'unchanged', reason: 'sitemap_fingerprint_match', siteId, currentUrls: sitemapUrls.length };
   }
 
   const changedAfterSync = complete && Boolean(sync?.fingerprint) && sync!.fingerprint !== fingerprint;
-  const onScheduledShard = dayNumber() % inventoryShards === siteShard(site.id);
+  const onScheduledShard = dayNumber() % inventoryShards === siteShard(siteId);
   if (!force && !changedAfterSync && !onScheduledShard) {
-    return { status: 'deferred', reason: 'inventory_shard', siteId: site.id, currentUrls: sitemapUrls.length, inventoryShards };
+    return { status: 'deferred', reason: 'inventory_shard', siteId, currentUrls: sitemapUrls.length, inventoryShards };
   }
   // Emergency circuit breaker; default capacity covers the whole managed
   // portfolio because each site is now read as one compressed bundle.
   if (!force && fullReconcilesAttempted >= maxFullReconcilesPerRun) {
-    return { status: 'deferred', reason: 'daily_full_scan_budget', siteId: site.id, currentUrls: sitemapUrls.length, maxFullReconcilesPerRun };
+    return { status: 'deferred', reason: 'daily_full_scan_budget', siteId, currentUrls: sitemapUrls.length, maxFullReconcilesPerRun };
   }
   fullReconcilesAttempted++;
-  const cached = await cachedIndexationInventory(site.id);
+  const cached = await cachedIndexationInventory(siteId);
   const cachedByUrl = new Map(cached.map((row: any) => [normalizeInventoryUrl(row.url), row]));
   const current = new Map(sitemapUrls.map(url => [normalizeInventoryUrl(url), preserveSitemapUrl(url)]));
   const changes: any[] = [];
@@ -176,7 +174,7 @@ async function reconcileIndexationInventory(projectId: string, sitemapUrls: stri
 
   let created = 0, updated = 0, unchanged = 0, failed = 0;
   for (let offset = 0; offset < changes.length; offset += 200) {
-    const result = await siteIndexationInventorySave({ siteId: site.id, records: changes.slice(offset, offset + 200) }) as any;
+    const result = await siteIndexationInventorySave({ siteId, records: changes.slice(offset, offset + 200) }) as any;
     created += Number(result.created ?? 0);
     updated += Number(result.updated ?? 0);
     unchanged += Number(result.unchanged ?? 0);
@@ -187,12 +185,12 @@ async function reconcileIndexationInventory(projectId: string, sitemapUrls: stri
   // removal pass or a partial Firestore write; the next daily run retries.
   const fullyReconciled = complete && !emptyCompleteSitemapGuard && failed === 0;
   if (fullyReconciled) {
-    await siteIndexationInventorySyncSave(site.id, fingerprint, current.size);
+    await siteIndexationInventorySyncSave(siteId, fingerprint, current.size);
   }
   return {
     status: failed ? 'partial' : 'synced',
     manifestSaved: fullyReconciled,
-    siteId: site.id,
+    siteId,
     sitemapComplete: complete,
     currentUrls: current.size,
     cachedUrls: cached.length,
@@ -310,7 +308,7 @@ async function main() {
       let indexationInventory: any = { status: 'skipped', reason: 'sitemap_unavailable' };
       if (sync) {
         try {
-          indexationInventory = await reconcileIndexationInventory(job.projectId, sitemapInventoryUrls, sync.complete, sync.lastmods ?? {});
+          indexationInventory = await reconcileIndexationInventory(digest.siteId, sitemapInventoryUrls, sync.complete, sync.lastmods ?? {});
         } catch (error) {
           indexationInventory = { status: 'failed', error: error instanceof Error ? error.message : String(error) };
         }
