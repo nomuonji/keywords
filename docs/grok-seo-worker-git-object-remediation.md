@@ -19,6 +19,16 @@ The Render Free and occupation-dataset attempts demonstrated that some `push_fil
 
 If a previously claimed Worker cannot transmit the complete data, persist one `implementation_blocked` note with `deliveryHandoff.state=ci_failed` and release that Worker claim. Another Worker with an actually working A transport can take the Task without waiting for lease expiry. This is a capability-driven routing fix, not a new editorial approval or model-specific restriction.
 
+## One tree for multiple verified text files
+
+For a new authorized Task only, select this option as part of the normal prepared-object capability check **before claim or any write**. Use it for bounded, complete UTF-8 text replacements at existing regular-file paths whose exact bytes, original blob IDs, modes and scoped diff have been verified. If content does not fit the connector's known limits, do not select it. It is not a recovery route for any already-started Task, refusal or uncertain write.
+
+1. Pin the actual parent commit and its tree. For each duplicate-free path, compute the expected new Git blob ID from the full UTF-8 bytes, including final newline and any BOM (e.g. `git hash-object --stdin` on those exact bytes). Check the actual task claim and write-ahead checkpoint under the existing lane before writing.
+2. Call `create_tree` once with `base_tree_sha` set to that **tree**, and `tree_elements` containing `{path, mode, type:"blob", content:newText}` for each file. Preserve its original mode; do not send both `sha` and `content`. This creates unreferenced objects, not a branch, commit, PR or publication.
+3. Read back the **complete** recursive tree (not truncated). Compare every leaf path, mode, type and ID with the pinned base plus only the expected replacements. Read back each changed blob and compare all bytes with the validated source. Stop on mismatch, ambiguity, limits or denial; do not resend or switch APIs. Only after exact verification continue with the ordinary commit, claim/checkpoint, expected-SHA non-force ref (by the lane owner), PR, CI and merge rules. Keep all required approvals.
+
+Reference: [GitHub Git Trees API](https://docs.github.com/en/rest/git/trees#create-a-tree).
+
 ## Shared hard constraints
 
 - Verify the active site registry, exact Task ID, execution claim, no cooldown, latest main HEAD, task-bound branch `seo/<task-id>` and no prior safety/authorization rejection. Never resurrect the previously refused Book Discovery Task deliveries or the cancelled Task `21531a6b-6f80-4801-ae3a-6b4c671cc13d`.
