@@ -55,18 +55,26 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     for(const d of docs as any[]){
       if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))return unavailable();
       ids.add(d.name);
-      if(!d.fields||fields.some(k=>!Object.hasOwn(d.fields,k)||!validField(d.fields[k])))return unavailable();
-      const t:any=Object.fromEntries(fields.map(k=>[k,value(d.fields[k])]));
-      if(t.siteId!==siteId||!states.has(t.status)||!Array.isArray(t.targetUrls)||!t.targetUrls.length||
-        !Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
-        !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
-        !verification.has(t.deploymentVerification?.status))return unavailable();
+      if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
+        fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k])))return unavailable();
+      // Never infer the scope of an incomplete/legacy receipt. Only exact site and URL identities
+      // permit quarantining a row locally; malformed envelopes or unknown targets stop the site.
+      if(!['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))return unavailable();
+      const t:any=Object.fromEntries(fields.filter(k=>Object.hasOwn(d.fields,k)).map(k=>[k,value(d.fields[k])]));
+      if(t.siteId!==siteId||!Array.isArray(t.targetUrls)||!t.targetUrls.length)return unavailable();
       const keys=t.targetUrls.map(keyFor);
+      const quarantine=()=>{for(const k of keys)if(scoredKeys.has(k))holds.add(k);};
+      if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
+        !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
+        !verification.has(t.deploymentVerification?.status)){quarantine();continue;}
       if(active.has(t.status)||hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required'||
         ((t.status==='completed'||t.gitOperationCheckpoint?.phase==='handed_off')&&t.deploymentVerification.status!=='verified'))
         for(const k of keys)if(scoredKeys.has(k))holds.add(k);
       if(t.deploymentVerification.status==='verified'){
-        validateVerifiedReleaseTasks([t],Math.min(Date.parse(readTime),Date.now()));
+        // A superseded task can retain an earlier verified deployment. It is not a release
+        // receipt under the completed-only contract and must not disable unrelated targets.
+        try { validateVerifiedReleaseTasks([t],Math.min(Date.parse(readTime),Date.now())); }
+        catch { quarantine();continue; }
         for(const k of keys)releases.set(k,Math.max(releases.get(k)??0,Date.parse(t.deploymentVerification.checkedAt)));
       }
     }

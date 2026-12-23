@@ -93,6 +93,20 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    [doc({...task,gitOperationCheckpoint:{phase:'review_required'}})],
    [doc({...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:origin+'/',checkedAt:capture,deployedCommitSha:'1'.repeat(40)}})],
    [doc(),doc()],[{...doc(),skippedResults:1}],Array.from({length:100},(_,i)=>doc(task,i+1))])fail(await lookup(bad));
+ // Live legacy shape: a superseded multi-target task keeps its formerly verified deployment.
+ const otherUrl=origin+'/articles/two/',otherRow={...row,url:otherUrl},otherKey=canonicalKey(otherUrl);
+ const two={...raw,inventoryCount:2,queue:[row,otherRow],visits:[...raw.visits,{...raw.visits[0],key:otherKey}]};
+ const legacy={...task,status:'superseded',targetUrls:[url,origin+'/situations/',origin+'/guides/'],deploymentVerification:{
+   status:'verified',checkedAt:'2026-10-13T07:30:00Z',deployedCommitSha:'178d933b87606552a8b4afe85ef4a4380fadcc22',productionUrl:origin+'/'}};
+ const legacyReply=await lookup([doc(legacy)],two);
+ assert.equal(legacyReply.status,'site_tasks_verified');
+ assert.deepEqual(legacyReply.activeReviewQueue,[otherRow]);
+ const missingOptional=doc({...task});delete missingOptional.document.fields.gitOperationCheckpoint;
+ assert.deepEqual((await lookup([missingOptional],two)).activeReviewQueue,[otherRow]);
+ for(const unknown of [doc({...legacy,targetUrls:[]}),doc({...legacy,targetUrls:[url,'https://elsewhere.example/']}),
+   doc({...legacy,siteId:'elsewhere'}),{...doc(legacy),skippedResults:1}])assert.equal((await lookup([unknown],two)).status,'unavailable');
+ const missingIdentity=doc(legacy);delete missingIdentity.document.fields.targetUrls;
+ assert.equal((await lookup([missingIdentity],two)).status,'unavailable');
  const malformed=doc();malformed.document.fields.history={arrayValue:{unexpected:[]}};fail(await lookup([malformed]));
  for(const defect of [{pendingScoreReason:'content_changed'},{unavailable:true},{fullSha:'broken'},{at:capture}]){
    fail(await lookup([doc()],{...raw,visits:[{...raw.visits[0],...defect}]}));
