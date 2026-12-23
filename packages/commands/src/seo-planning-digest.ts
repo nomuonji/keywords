@@ -1,3 +1,4 @@
+import { siteEditorialWorklist } from './editorial-site-worklist.js';
 import { z } from 'zod';
 import { firestore, value } from '../../db/src/firestore.js';
 import { canonicalKey } from './editorial-public-triage.js';
@@ -12,20 +13,23 @@ function decode(doc: any) {
 }
 
 export const seoPlanningDigestGetShape = {
-  siteId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/)
+  siteId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
+  editorialWorklist: z.boolean().optional()
 };
 export const seoPlanningDigestListShape = {
   limit: z.number().int().min(1).max(100).default(50)
 };
 
 export async function seoPlanningDigestGet(input: unknown) {
-  const { siteId } = z.object(seoPlanningDigestGetShape).strict().parse(input);
+  const { siteId, editorialWorklist } = z.object(seoPlanningDigestGetShape).strict().parse(input);
   try {
     const doc = await firestore(`/seoPlanningDigests/${siteId}`);
     const digest = decode(doc);
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
+      if(editorialWorklist===true && digest.siteId===siteId) digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
+        body=>firestore(':runQuery',{method:'POST',body:JSON.stringify(body)}));
     }
     return digest;
   } catch (error: any) {
