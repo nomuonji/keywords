@@ -16,7 +16,7 @@ const reply=(scores:number[], fields:Record<string,unknown>={})=>Response.json({
 const get=(view: Awaited<ReturnType<ReturnType<typeof createEditorialTriage>>>, at=start)=>readEditorialRepairRouting(view,canonicalKey,at);
 const expected=(actionable:number,recheck:number,clefPassCurrent:number,held:number)=>({actionable,recheck,clefPassCurrent,held});
 let body=filler, requests=0, failure:0|429|503=0, missingRender=false;
-let fields:Record<string,unknown>={}, scores=[.1001,.10,.0781,.4288];
+let fields:Record<string,unknown>={}, scores=[.1501,.15,.1244,.4288];
 const fetcher:typeof fetch=async(input,init)=>{
   if(init?.method==='POST'){
     requests++;
@@ -30,7 +30,14 @@ const plan=(time=start)=>createEditorialTriage({freeOnly:'confirmed-free',tokenP
 const initial=await plan()(origin,all,undefined,{complete:true,queueRouting:flags});
 assert.deepEqual(get(initial).counts,expected(2,0,2,0));
 assert.equal(initial.queue.length,4);
-assert.equal(initial.queueRouting?.policyVersion,'clef-repair-v1');
+assert.equal(initial.queueRouting?.policyVersion,'clef-repair-v2');
+assert.equal(get(initial).valueRiskMax,.15);
+// Original native scores are unchanged: reclassify only matching row-level evidence, not stored totals.
+const v1={...initial,queueRouting:{...initial.queueRouting!,policyVersion:'clef-repair-v1' as const}};
+const rawBefore=JSON.stringify(v1);
+assert.deepEqual(get(v1).counts,expected(2,0,2,0));
+assert.equal(JSON.stringify(v1),rawBefore);
+assert.equal(get({...v1,queueRouting:{...v1.queueRouting,policyVersion:'unknown' as any}}).counts,null);
 assert.equal(initial.visits?.every(v=>v.scoreRubricVersion===CLEF_REPAIR_RUBRIC),true);
 assert.deepEqual(get(initial).activeReviewQueue.map(v=>v.url),[c,d]);
 assert.equal(Object.hasOwn(initial.queueRouting!,'counts'),false);
@@ -59,7 +66,7 @@ const uncertainHolds=await plan(now)(origin,all,initial,{complete:true,queueRout
 assert.deepEqual(get(uncertainHolds,now).counts,expected(0,4,0,0));
 const active=await plan(now)(origin,all,initial,{complete:true,blockedKeys:new Set([canonicalKey(a)]),queueRouting:{...flags,manuallyHeldKeys:new Set([canonicalKey(b)])}});
 assert.deepEqual(get(active,now).counts,expected(2,0,0,2));
-const priorManual=await plan(now+1000)(origin,all,active,{complete:true,queueRouting:flags});
+const priorManual=await plan(now+1000)(origin,all,{...active,queueRouting:{...active.queueRouting!,policyVersion:'clef-repair-v1'}},{complete:true,queueRouting:flags});
 assert.deepEqual(get(priorManual,now+1000).counts,expected(2,0,1,1));
 const unscored=await plan(now)(origin,[a,b,c,d,url('never-scored')],initial,{
   complete:true,blockedKeys:new Set([canonicalKey(url('never-scored'))]),queueRouting:flags,
@@ -166,7 +173,7 @@ assert.equal(olderProvider.queue[0].observedAt,prior.queue[0].observedAt);
 assert.equal(olderProvider.scored,0);
 assert.equal(olderProvider.status,'failed');
 assert.deepEqual(get(olderProvider,now).counts,expected(0,1,0,0));
-fields={};scores=[.101];
+fields={};scores=[.1501];
 const regraded=await plan(now)(origin,[a],prior,{recentVerifiedAt:release,queueRouting:flags});
 assert.equal(regraded.scored,1);
 assert.equal(regraded.status,'sampled');

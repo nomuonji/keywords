@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
@@ -314,7 +314,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // not the absence of a Task, to fill the same half-batch priority allowance.
     const priorityReleases=new Map(options.recentVerifiedAt);
     const priorRouting=previous?.queueRouting;
-    if(options.queueRouting?.heldLookupComplete&&priorRouting?.policyVersion===CLEF_REPAIR_POLICY&&
+    if(options.queueRouting?.heldLookupComplete&&priorRouting&&hasCompatibleRepairEvidence(priorRouting.policyVersion)&&
       priorRouting.rubricVersion===CLEF_REPAIR_RUBRIC&&priorRouting.capturedAt===previous?.capturedAt&&Array.isArray(priorRouting.manualHoldKeys)){
       const held=new Set([...priorRouting.manualHoldKeys,...(options.queueRouting.manuallyHeldKeys??[])]);
       for(const v of visits){
