@@ -238,6 +238,19 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
       return !!articleH1&&decode(articleH1[1].replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim()===mainHeading;
     });
     if(structured&&hasBookMetadata&&mainHeading&&!samplePlainBody(mainText)&&!articleMatchesMainHeading)return null;
+    // Some detail layouts put the H1, deck and long recommendations outside a
+    // single explicit reading body. Do not score that shell instead of the story.
+    // Only prefer the marked article on a detail route, inside this main; keep
+    // Book/card ambiguity, noindex, private-text and minimum-length gates intact.
+    if(allowMain&&structured&&!hasBookMetadata&&articles.length===1&&mainHeading){
+      const {start,end}=extracted.ranges[0];
+      const element=clean.slice(start,end);
+      const inBodyLayout=/<div\s+class\s*=\s*(["'])article-body-layout(?:\s+container)?\1\s*>\s*$/i.test(clean.slice(Math.max(0,start-120),start));
+      if(inBodyLayout&&/^<article\s+class\s*=\s*(["'])article-body\1\s*>/i.test(element)&&mainMatch[1].includes(element)
+        &&!/<article\b/i.test(articles[0])&&/<h2\b/i.test(articles[0])&&/<p\b/i.test(articles[0])){
+        return samplePlainBody(decode(articles[0].replace(/<[^>]*>/g,' ')));
+      }
+    }
     if(/<h1\b/i.test(noArticles)&&samplePlainBody(mainText))mainPrimary=noArticles;
   }
   const headlineArticles=articles.filter(body=>/<h1\b/i.test(body));

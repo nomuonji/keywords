@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -11,6 +12,22 @@ assert.equal(publicArticleUrl('https://other.antonbase.com/blog/a',origin),null)
 assert.equal(publicExcerpt('<main>'+sample+' email a@example.com</main>'),null);
 assert.equal(publicExcerpt('<meta name="robots" content="noindex"><article>'+sample+'</article>'),null);
 assert.ok(!publicExcerpt('<article>'+sample+'<script>private</script></article>')?.includes('private'));
+// Reduced from the live Kachigumi detail: external H1 and recommendations are
+// long enough to pass the minimum on their own, but none are the reading body.
+const kachigumiUrl='https://kachigumi.antonbase.com/articles/housework-outsourcing/';
+const kachigumiFixture=readFileSync(new URL('./fixtures/kachigumi-housework.html',import.meta.url),'utf8');
+const kachigumiDraft=finalDraftSample(kachigumiUrl,new URL(kachigumiUrl).origin,kachigumiFixture);
+assert.ok(kachigumiDraft);
+assert.equal(kachigumiDraft.fullSha,'d80471c52cab678a4c9d7ae5bf37ace1c30c9da64d40a37c817cc8488ca06356'); // 2,147 normalized characters; all eight numbered sections
+assert.equal(kachigumiDraft.excerptSha,'13f89440f4d0b7af702faa2c3b42df71246c9f45f1b01c8eeb82881cfe96aaf7');
+assert.equal(publicExcerpt(kachigumiFixture),kachigumiDraft.excerpt);
+assert.doesNotMatch(kachigumiDraft.excerpt,/FEATURE NO\.|YOU MIGHT LIKE|宅配クリーニング/);
+assert.equal(publicExcerpt(kachigumiFixture.replace('class="article-lead">','class="article-lead">reader@example.com ')),null);
+assert.equal(publicExcerpt('<meta name="robots" content="noindex">'+kachigumiFixture),null);
+// Do not prefer a similarly marked recommendation in an ordinary Book or other layout.
+assert.doesNotMatch(publicExcerpt('<script type="application/ld+json">{"@type":"Book"}</script>'+kachigumiFixture)??'',/土曜日の午前中/);
+assert.doesNotMatch(publicExcerpt(kachigumiFixture.replace('article-body-layout container','recommendations'))??'',/土曜日の午前中/);
+
 const kaerimichiHeaderFixture =
   '<header class="site"><a>帰り道 masthead noise</a></header>' +
   '<main><nav class="scene-breadcrumb">site navigation noise</nav>' +
