@@ -8,13 +8,13 @@ const sample=finalDraftSample(url,origin,html)!;
 const version={siteId:'site1',taskId:'t1',canonicalUrl:url,origin,revision:'a'.repeat(40),workerRun:'actual-worker'};
 const source={observedAt:'2026-12-18T00:00:00Z',excerptSha:'9'.repeat(64)};
 const request={nonSensitive:true,excerpts:[sample.excerpt]};
-const response={mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.1,claimRisk:.9}]};
+const response={mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.15,claimRisk:.9}]};
 const input={version,source,sample,request,response};
 const proof=editingWorkReceipt(input)!;assert.ok(proof);
 for(const change of [
  {request:{...request,excerpts:['a hand-picked sentence']}},{request:{...request,nonSensitive:false}},
  {request:{...request,excerpts:[sample.excerpt,sample.excerpt]}},{response:{...response,rubricVersion:'old'}},
- {response:{...response,model:'other'}},{response:{...response,results:[{valueRisk:.101,claimRisk:.1}]}},
+ {response:{...response,model:'other'}},{response:{...response,results:[{valueRisk:.1501,claimRisk:.1}]}},
  {response:{...response,results:[]}},{response:{...response,results:[{valueRisk:.06,claimRisk:NaN}]}},
  {source:{...source,excerptSha:'unknown'}},{version:{...version,revision:'mutable-main'}}
 ])assert.equal(editingWorkReceipt({...input,...change}),null);
@@ -61,7 +61,7 @@ for(const extra of [{basis:'other'},{basis:undefined},{sourceProof:undefined},{f
 ])assert.equal(currentEditingSample({...draft,...extra}),null);
 for(const delta of [{state:'withdrawn'},{current:{...version,taskId:'wrong'}},{current:{...version,revision:'b'.repeat(40)}},
  {review:null},{currentSample:null},{review:{...receipt,source:{...source,observedAt:'2026-12-21T00:00:00Z'}}},
- {review:{...receipt,excerptSha:'0'.repeat(64)}},{review:{...receipt,valueRisk:.101}},
+ {review:{...receipt,excerptSha:'0'.repeat(64)}},{review:{...receipt,valueRisk:.1501}},
  {currentSample:rendered},{review:{...receipt,basis:undefined}},{review:{...receipt,rawTextSha:'0'.repeat(64)}}])
  assert.equal(apply({...srcRec,...delta}).counts.passedAwaitingRelease,0);
 assert.equal(editingWorkReceipt({...srcInput,request}),null);

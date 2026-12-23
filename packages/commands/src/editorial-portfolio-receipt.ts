@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
+import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
-export const EDITORIAL_PORTFOLIO_POLICY = 'clef-repair-v1' as const;
-export const EDITORIAL_PORTFOLIO_RUBRIC = 'reader-value-v3' as const;
+export const EDITORIAL_PORTFOLIO_POLICY = CLEF_REPAIR_POLICY;
+export const EDITORIAL_PORTFOLIO_RUBRIC = CLEF_REPAIR_RUBRIC;
 export const EDITORIAL_PORTFOLIO_ROSTER_SCOPE = 'active_site_registry_query_only' as const;
 export const EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES = ['planned','building','paused','archived'] as const;
 const siteStatuses = new Set(['planned','building','active','paused','archived']);

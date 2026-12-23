@@ -69,6 +69,9 @@ assert.equal(stale.receipt.totals?.actionable,300);
 
 // Invalid/old rubric or malformed receipt returns unavailable rather than
 // turning unknown into an all-clear.
+assert.equal(receipt.policyVersion,'clef-repair-v2');
+const oldAggregate={...receipt,policyVersion:'clef-repair-v1'};
+assert.deepEqual(await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:oldAggregate}}),now),{status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null});
 const oldRubric={...receipt,rubricVersion:'reader-value-v2'};
 const old=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:oldRubric}}),now);
 assert.deepEqual(old,{status:'unavailable',reason:'receipt_missing_or_invalid',receipt:null});

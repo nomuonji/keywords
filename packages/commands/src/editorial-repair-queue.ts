@@ -1,8 +1,11 @@
 import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
 
-export const CLEF_REPAIR_POLICY = 'clef-repair-v1';
+export const CLEF_REPAIR_POLICY = 'clef-repair-v2';
+// v1/v2 share the same native observation and hold schema; only the decision threshold changed.
+// Never apply this compatibility check to aggregate counts, which lack the per-row evidence.
+export const hasCompatibleRepairEvidence = (version: unknown): boolean => version === 'clef-repair-v1' || version === CLEF_REPAIR_POLICY;
 export const CLEF_REPAIR_RUBRIC = 'reader-value-v3';
-export const CLEF_REPAIR_MAX_VALUE_RISK = 0.10;
+export const CLEF_REPAIR_MAX_VALUE_RISK = 0.15;
 const DAY = 86_400_000;
 const deferrals = new Set(['render_unavailable','content_changed','rubric_unconfirmed']);
 const hash = /^[0-9a-f]{64}$/;
@@ -12,7 +15,7 @@ export type QueueRoutingInputs = { heldLookupComplete: boolean; releaseLookupCom
 // Only observation and hold facts are stored. Candidate lists and their totals
 // are derived from the same historic rows and receipt ledger at read time.
 export type QueueRoutingEvidence = {
-  policyVersion: typeof CLEF_REPAIR_POLICY;
+  policyVersion: 'clef-repair-v1' | typeof CLEF_REPAIR_POLICY;
   rubricVersion: typeof CLEF_REPAIR_RUBRIC;
   capturedAt: string;
   inventoryComplete: boolean;
@@ -48,7 +51,7 @@ export function prepareEditorialQueueEvidence(
   const knownKeys = new Set([...visibleKeys, ...scoredKeys]);
   // A missing entry in a bounded recent feed cannot clear a prior manual hold.
   // Only the site's observed score/eligible set influences its current held count.
-  const evidence = previous?.queueRouting?.policyVersion===CLEF_REPAIR_POLICY ? previous.queueRouting : undefined;
+  const evidence = hasCompatibleRepairEvidence(previous?.queueRouting?.policyVersion) ? previous?.queueRouting : undefined;
   const rememberedHolds = Array.isArray(evidence?.manualHoldKeys) ? evidence.manualHoldKeys : [];
   const manualHolds = new Set([...rememberedHolds,...(flags.manuallyHeldKeys??[])].filter(k=>keyShape.test(k)));
   const held = new Set([...knownKeys].filter(k => blockedKeys.has(k) || manualHolds.has(k)));
@@ -84,7 +87,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   const head = { policyVersion: CLEF_REPAIR_POLICY, rubricVersion: CLEF_REPAIR_RUBRIC, valueRiskMax: CLEF_REPAIR_MAX_VALUE_RISK } as const;
   const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[]};
   const e = raw.queueRouting, captured = Date.parse(raw.capturedAt);
-  if (!e || e.policyVersion !== CLEF_REPAIR_POLICY || e.rubricVersion !== CLEF_REPAIR_RUBRIC ||
+  if (!e || !hasCompatibleRepairEvidence(e.policyVersion) || e.rubricVersion !== CLEF_REPAIR_RUBRIC ||
       e.capturedAt !== raw.capturedAt || !Number.isFinite(captured) || now < captured || now - captured > 2*DAY ||
       typeof e.inventoryComplete !== 'boolean' || typeof e.heldLookupComplete !== 'boolean' ||
       typeof e.releaseLookupComplete !== 'boolean' || !nonnegativeInt(e.unscoredInInventory) || !nonnegativeInt(e.heldInScope) ||
