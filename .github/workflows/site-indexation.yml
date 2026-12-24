@@ -7,17 +7,17 @@
 name: site-indexation
 
 on:
-  # Run one reconciliation immediately when scheduler behavior changes on main.
+  # Reconcile immediately when sweep or policy code changes on main.
+  # Schedule-only edits take effect at the next scheduled run, without an extra sweep.
   push:
     branches: [main]
     paths:
-      - '.github/workflows/site-indexation.yml'
       - 'scripts/site-indexation-sweep.ts'
       - 'scripts/site-indexation-policy.ts'
   workflow_dispatch:
   schedule:
-    # 04:17, 10:17, 16:17, 22:17 JST, away from 02:23 measurement.
-    - cron: '17 1,7,13,19 * * *'
+    # 04:17, 10:17, 18:17, 22:17 JST; 18:17 is after Pacific midnight quota reset.
+    - cron: '17 1,9,13,19 * * *'
 
 permissions:
   contents: read
