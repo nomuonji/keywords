@@ -466,4 +466,20 @@ assert.equal(origins.size,32);assert.equal(packCalls,64);
 const afterCap=await sparse(origin,urls);assert.equal(afterCap.stopCause,'request_cap');assert.equal(packCalls,64);assert.equal(packRendered,510);
 assert.equal((await deniedScan(origin,urls)).stopCause,'portal_http_503_FREE_CONFIGURATION_REQUIRED');
 assert.equal((await capped(origin,urls)).stopCause,'editorial_daily_budget');
+// Render misses record only fixed aggregate failure classes, with no URL or body.
+const diagnosticUrls=Array.from({length:4},(_,i)=>origin+'/blog/diag-'+i);
+let diagnosticPortalCalls=0;
+const diagnosticScan=createEditorialTriage({tokenProvider:async()=>{diagnosticPortalCalls++;return 'fixture-jwt';},freeOnly:'confirmed-free'},async(input)=>{
+  const i=diagnosticUrls.indexOf(String(input));
+  if(i===0)return new Response('',{status:403});
+  if(i===1)return new Response('not html',{headers:{'content-type':'text/plain'}});
+  if(i===2)return new Response('<article>'+sample+'</article>',{headers:{'content-type':'text/html','x-robots-tag':'noindex'}});
+  return new Response('<article>short</article>',{headers:{'content-type':'text/html'}});
+},()=>new Date(capNow));
+const diagnosed=await diagnosticScan(origin,diagnosticUrls,undefined,{limit:4});
+assert.equal(diagnosed.attempted,4);assert.equal(diagnosed.scored,0);assert.equal(diagnosed.reason,'no_eligible_rendered_text');
+assert.deepEqual(diagnosed.renderDiagnostics,{http_4xx:1,non_html:1,noindex:1,extractor_unavailable_or_insufficient_visible_text:1});
+assert.equal(diagnosticPortalCalls,0);assert.equal(diagnosed.inventoryCount,4);assert.equal(diagnosed.eligibleCount,4);
+assert.ok(!JSON.stringify(diagnosed.renderDiagnostics).includes('/blog/diag-'));
+console.log('Bounded render-failure diagnostics preserve selection/scoring gates and omit URLs/bodies');
 console.log('Sparse public renders fill same-site vacancies; request cap, quota denials and daily budget stay distinct and fail closed');
