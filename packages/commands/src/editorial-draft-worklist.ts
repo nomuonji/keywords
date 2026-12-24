@@ -1,10 +1,10 @@
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { createHash } from 'node:crypto';
 import { articleRoute, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 
 type Version = { siteId:string; taskId:string; canonicalUrl:string; origin:string; revision:string; workerRun:string };
-type Source = { observedAt:string; excerptSha:string };
+type Source = { observedAt:string; excerptSha:string; bodyExtractorVersion?:string };
 type Basis = 'source_text'|'rendered_html';
 type Assignment = {actor:string; claimedAt:string; expiresAt:string; taskRevision:number};
 type Sample = NonNullable<ReturnType<typeof finalDraftSample>> & {basis?:Basis; rawTextSha?:string; assignment?:Assignment};
@@ -12,7 +12,7 @@ export type WorkerDraftReview = Version & {basis?:Basis; rawTextSha?:string; ass
 const risk=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
 const hex=(v:string)=>/^[0-9a-f]{64}$/.test(v);
 const same=(a:Version,b:Version)=>a.siteId===b.siteId&&a.taskId===b.taskId&&a.canonicalUrl===b.canonicalUrl&&a.origin===b.origin&&a.revision===b.revision&&a.workerRun===b.workerRun;
-const sourceMatches=(a:Source,b:Source)=>!!a&&!!b&&a.observedAt===b.observedAt&&a.excerptSha===b.excerptSha;
+const sourceMatches=(a:Source,b:Source,requiredVersion?:string)=>!!a&&!!b&&a.observedAt===b.observedAt&&a.excerptSha===b.excerptSha&&(!requiredVersion||(a.bodyExtractorVersion===requiredVersion&&b.bodyExtractorVersion===requiredVersion));
 
 // Check facts from an already-authorized caller's CURRENT canonical task read.
  // An stdin envelope cannot authenticate the caller or establish a service role.
@@ -56,6 +56,8 @@ export function currentEditingSample(input:any):Sample|null {
 // editorial decision, not a signed model receipt, public quality result or merge gate.
 export function editingWorkReceipt(args:{version:Version; source:Source; sample:Sample; request:{nonSensitive:boolean;excerpts:string[]}; response:any}):WorkerDraftReview|null{
  const {version:v,source,sample,request,response}=args;
+ const requiredExtractorVersion=v?requiredPublicExtractorVersion(v.canonicalUrl):undefined;
+ if(requiredExtractorVersion&&source?.bodyExtractorVersion!==requiredExtractorVersion)return null;
  if(!v||!source||!v.siteId||!v.taskId||!v.workerRun||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||!hex(source.excerptSha)||!Number.isFinite(Date.parse(source.observedAt))||
     !sample||!hex(sample.fullSha)||!hex(sample.excerptSha)||request?.nonSensitive!==true||request?.excerpts?.length!==1||
     request.excerpts[0]!==sample.excerpt||!isNativeRepairRubric(response)||!Array.isArray(response.results)||response.results.length!==1)return null;
@@ -77,12 +79,13 @@ export function splitEditorialWorklist(
  const needsRewrite:ReviewCandidate[]=[],passedAwaitingRelease:ReviewCandidate[]=[];
  for(const row of active){
   const r=byUrl.get(row.url),p=r?.review,s=r?.currentSample;
-  if(r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
+  const requiredExtractorVersion=requiredPublicExtractorVersion(row.url);
+  if((!requiredExtractorVersion||row.bodyExtractorVersion===requiredExtractorVersion)&&r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
     (p.basis??'rendered_html')===(s.basis??'rendered_html')&&
     (s.basis!=='source_text'||(!!s.rawTextSha&&hex(s.rawTextSha)&&p.rawTextSha===s.rawTextSha&&s.assignment&&p.assignment&&
       s.assignment.actor===p.assignment.actor&&s.assignment.claimedAt===p.assignment.claimedAt&&
       Number.isSafeInteger(p.assignment.taskRevision)&&p.assignment.taskRevision>0&&p.assignment.taskRevision<=s.assignment.taskRevision&&Date.parse(s.assignment.expiresAt)>Date.now()))&&
-    sourceMatches(p.source,row)&&hex(s.fullSha)&&p.fullSha===s.fullSha&&p.excerptSha===s.excerptSha&&
+    sourceMatches(p.source,row,requiredExtractorVersion)&&hex(s.fullSha)&&p.fullSha===s.fullSha&&p.excerptSha===s.excerptSha&&
     risk(p.valueRisk)&&p.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK&&risk(p.claimRisk))passedAwaitingRelease.push(row);
   else needsRewrite.push(row);
  }

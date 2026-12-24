@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
-import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
-export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
+export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string};
 export function adaptiveScanLimit(n:number,backlog:number){
   // Discovery must not slow down merely because editorial work is queued.
   void backlog;
   return Math.min(64,scanLimit(n)*4);
 }
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
 type RenderFetchResult={ok:true;url:string;excerpt:string;fullSha:string;excerptSha:string}|{ok:false;failure:RenderFailure};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
@@ -371,8 +371,9 @@ function whiskyEnDetailBody(html:string,pathname:string):string|null {
   const inner=(body:string,e:WhiskyDirectElement)=>body.slice(e.bodyStart,e.bodyEnd);
   const heading=(body:string,e:WhiskyDirectElement)=>decode(inner(body,e).replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
   const firstH2=(body:string)=>{const nodes=whiskyDirectElements(body);return nodes?.[0]?.name==='h2'?heading(body,nodes[0]):null;};
-  const stripAside=(body:string)=>body.replace(/<aside\b[^>]*>[\s\S]*?<\/aside\s*>/gi,' ');
-  const noArticles=(body:string)=>!/<\/?article\b/i.test(body);
+  // An aside inside primary reading content may carry necessary warnings or evidence.
+  // Only the explicitly selected top-level source note/panels and known related shelf are handled separately.
+  const validPrimary=(body:string)=>!/<\/?(?:article|aside)\b/i.test(body);
   const onlyKnownRelated=(body:string,tail:WhiskyDirectElement[])=>{
     if(tail.length!==1)return false;
     const e=tail[0];
@@ -389,8 +390,8 @@ function whiskyEnDetailBody(html:string,pathname:string):string|null {
     if(notes.length!==1||!notes[0].classes.includes('source-note')||notes[0].start>=children[v[0]].start)return null;
     const tail=children.slice(r[0]+1);
     if(!onlyKnownRelated(main,tail))return null;
-    const reading=before.map(e=>e===notes[0]?stripAside(inner(main,e)):stripAside(whole(main,e))).join(' ');
-    return noArticles(reading)?reading:null;
+    const reading=before.map(e=>e===notes[0]?inner(main,e):whole(main,e)).join(' ');
+    return validPrimary(reading)?reading:null;
   }
   if(/^\/whisky\/[a-z0-9-]+\/?$/.test(pathname)){
     if(children.length!==4)return null;
@@ -406,15 +407,15 @@ function whiskyEnDetailBody(html:string,pathname:string):string|null {
     const side=inner(body,parts[1]),panels=whiskyDirectElements(side);
     if(!panels||panels.length!==3||panels.some(e=>e.name!=='section'||!e.classes.includes('record-panel'))||
       firstH2(inner(side,panels[0]))!=='Specification'||firstH2(inner(side,panels[1]))!=='Official source'||firstH2(inner(side,panels[2]))!=='Where to buy outside Japan')return null;
-    const reading=[whole(main,disclosure),h,inner(body,parts[0]),inner(side,panels[0]),inner(side,panels[1])].map(stripAside).join(' ');
-    return noArticles(reading)?reading:null;
+    const reading=[whole(main,disclosure),h,inner(body,parts[0]),inner(side,panels[0]),inner(side,panels[1])].join(' ');
+    return validPrimary(reading)?reading:null;
   }
   return null;
 }
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
-  if(origin==='https://whisky-en.antonbase.com'&&pathname!==undefined&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(pathname)) {
+  if(origin&&pathname!==undefined&&requiredPublicExtractorVersion(origin+pathname)) {
     const reading=whiskyEnDetailBody(html,pathname);
     return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
@@ -524,6 +525,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
     const visible=inventory.filter(u=>articleRoute(u)!=='utility');
+    const expectedExtractorByKey=new Map(visible.map(u=>[canonicalKey(u),requiredPublicExtractorVersion(u)]));
+    const needsExtractorReview=(v:Visit)=>{const version=expectedExtractorByKey.get(v.key);return !!version&&v.bodyExtractorVersion!==version;};
     const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
     const finish=(result:EditorialTriage)=>options.queueRouting?
       prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
@@ -532,7 +535,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
     // Restore previously evicted queue entries from the retained per-URL score ledger.
     const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
-    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk});}
+    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{})});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
@@ -541,8 +544,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
     // Make previously successful unversioned rows available to the same bounded
     // rotation. Do not bypass the existing 7-day retry for a recorded failure.
-    const rotationVisits=options.queueRouting?visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC?
-      {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v):visits;
+    const rotationVisits=visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&
+      ((options.queueRouting&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC)||needsExtractorReview(v))?
+      {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v);
     const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors);
     // A verified release may leave the bounded, portfolio-wide Task feed before
     // its page gets a post-release slot. Use already retained positive receipts,
@@ -566,8 +570,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
     const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
-      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
-      qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
+      // Version is attached only after a real render with a scored (or exact
+      // same-version reusable) body. Never backfill a historical card receipt.
+      const bodyExtractorVersion=requiredPublicExtractorVersion(url);
+      const extraction=bodyExtractorVersion&&scoreRubricVersion===CLEF_REPAIR_RUBRIC?{bodyExtractorVersion}:{};
+      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...extraction,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
+      qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk,...extraction});
     };
     let reason:string|undefined,localStopCause:string|undefined, cursor=base.cursor;
     const routeCursors={...base.routeCursors!};
@@ -605,7 +613,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
-        const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
+        const expectedExtractor=requiredPublicExtractorVersion(u);
+        const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&(!expectedExtractor||old.bodyExtractorVersion===expectedExtractor);
         if(sameText&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&
           (!options.queueRouting||old.scoreRubricVersion===CLEF_REPAIR_RUBRIC)){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt,old.scoreRubricVersion);base.reused!++;continue;

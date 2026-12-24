@@ -83,3 +83,29 @@ assert.equal(apply({...srcRec,currentSample:currentEditingSample(reassigned)}).c
 const refreshed=currentEditingSample({...draft,currentTask:{...currentTask,revision:5},expectedTaskRevision:5});
 assert.equal(apply({...srcRec,currentSample:refreshed}).counts.passedAwaitingRelease,1);
 console.log('Current task/claim input: absent, expired, refused, different owner/run/target/revision and changed handoff fail closed.');
+
+// A direct #411 caller must prove the corrected source version for these two
+// routes, not create a receipt using an older related-card observation.
+{
+  const whiskyOrigin='https://whisky-en.antonbase.com',whiskyUrl=whiskyOrigin+'/whisky/nikka-miyagikyo/';
+  const whiskyVersion={...version,siteId:'wiki-whisky-media-en',canonicalUrl:whiskyUrl,origin:whiskyOrigin};
+  const whiskyTask={...currentTask,siteId:whiskyVersion.siteId,targetUrls:[whiskyUrl]};
+  const whiskyDraft={...draft,version:whiskyVersion,currentTask:whiskyTask,sourceProof:{...sourceProof,version:whiskyVersion}};
+  const whiskySample=currentEditingSample(whiskyDraft)!;assert.ok(whiskySample);
+  const oldSource={...source,excerptSha:'8415886a0ba9650bd2394678fb1e96e14a412a340e616c37fa6ab046dab6138a'};
+  const base={version:whiskyVersion,sample:whiskySample,request:{nonSensitive:true,excerpts:[whiskySample.excerpt]},response};
+  assert.equal(editingWorkReceipt({...base,source:oldSource}),null);
+  assert.equal(editingWorkReceipt({...base,source:{...oldSource,bodyExtractorVersion:'wrong'}}),null);
+  const newSource={...source,excerptSha:'020aa3264314ed9a7b25e7cdf32632c1b52a443245165cc4e05789de58dbc5d0',bodyExtractorVersion:'whisky-en-detail-v1'};
+  const good=editingWorkReceipt({...base,source:newSource})!;assert.ok(good);
+  const row={url:whiskyUrl,...newSource,valueRisk:.20,claimRisk:.30};
+  const current={state:'awaiting_release' as const,current:whiskyVersion,currentSample:whiskySample,review:good};
+  const dispatch=(row:any,review:any=good)=>splitEditorialWorklist([row],whiskyVersion.siteId,new Map([[whiskyUrl,{...current,review}]]));
+  assert.deepEqual(dispatch(row).counts,{needsRewrite:0,passedAwaitingRelease:1});
+  const {bodyExtractorVersion:_,...unmarked}=row;
+  assert.deepEqual(dispatch(unmarked).counts,{needsRewrite:1,passedAwaitingRelease:0});
+  assert.deepEqual(dispatch({...row,bodyExtractorVersion:'wrong'}).counts,{needsRewrite:1,passedAwaitingRelease:0});
+  assert.deepEqual(dispatch(row,{...good,source:{...newSource,bodyExtractorVersion:'wrong'}}).counts,{needsRewrite:1,passedAwaitingRelease:0});
+  assert.deepEqual(dispatch(row,{...good,source:oldSource}).counts,{needsRewrite:1,passedAwaitingRelease:0});
+  console.log('Whisky EN direct editing receipts require the new source extraction version; legacy or mismatched source remains in review');
+}

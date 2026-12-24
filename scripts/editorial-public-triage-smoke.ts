@@ -518,6 +518,8 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     [miyagikyoUrl,miyagikyo,miyagikyo.replace('</main>','<p>Unexpected extra actual primary paragraph after the related section.</p></main>')],
     [asakaUrl,asaka,asaka.replace('rel="canonical" href="'+asakaUrl+'"','rel="canonical" href="'+miyagikyoUrl+'"')],
     [miyagikyoUrl,miyagikyo,miyagikyo.replace('<h1>Nikka Miyagikyo Single Malt</h1>','<h1>Nikka Miyagikyo Single Malt</h1><h1>Unexpected second heading</h1>')],
+    [miyagikyoUrl,miyagikyo,miyagikyo.replace('<h1>Nikka Miyagikyo Single Malt</h1>','<h1>Nikka Miyagikyo Single Malt</h1><aside><p>New primary verification warning must not be lost.</p></aside>')],
+    [asakaUrl,asaka,asaka.replace('<h1>Asaka Distillery</h1>','<h1>Asaka Distillery</h1><div><aside><p>Unexpected primary context.</p></aside></div>')],
     [asakaUrl,asaka,asaka.replace('<h2>Bottles in this database</h2>','<h2>Bottles in this database</h2><p>Unexpected reading content.</p>')],
     [miyagikyoUrl,miyagikyo,miyagikyo.replace('<h2>Same region and type</h2>','<h2>Same region and type</h2><p>Unexpected reading content.</p>')],
   ];
