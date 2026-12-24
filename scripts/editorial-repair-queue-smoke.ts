@@ -198,7 +198,7 @@ const sha1='a'.repeat(40), sha2='b'.repeat(40);
 const raw=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only'},async(input,init)=>{
   if(init?.method==='POST')return reply([.25,.35]);
   return new Response(filler,{status:200,headers:{'content-type':'text/html'}});
-},()=>new Date(clock))(siteOrigin,[mapped,other],undefined,{complete:true,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}});
+},()=>new Date(clock))(new URL(siteOrigin).origin,[mapped,other],undefined,{complete:true,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}});
 const task={siteId,repo:repository,status:'completed',targetUrls:[old],resultCommitSha:sha1,
   history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'verified',checkedAt:seenAt,
     productionUrl:siteOrigin,deployedCommitSha:sha2,detail:'not an authority',
