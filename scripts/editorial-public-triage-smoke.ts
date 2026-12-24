@@ -483,3 +483,56 @@ assert.equal(diagnosticPortalCalls,0);assert.equal(diagnosed.inventoryCount,4);a
 assert.ok(!JSON.stringify(diagnosed.renderDiagnostics).includes('/blog/diag-'));
 console.log('Bounded render-failure diagnostics preserve selection/scoring gates and omit URLs/bodies');
 console.log('Sparse public renders fill same-site vacancies; request cap, quota denials and daily budget stay distinct and fail closed');
+
+// Exact current Whisky EN main/robots/canonical retained from real public pages.
+// Lone related bottle cards previously took the place of the actual detail.
+{
+  const whiskyOrigin='https://whisky-en.antonbase.com';
+  const asakaUrl=whiskyOrigin+'/distillery/asaka/';
+  const miyagikyoUrl=whiskyOrigin+'/whisky/nikka-miyagikyo/';
+  const asaka=readFileSync(new URL('./fixtures/whisky-en-asaka-main.html',import.meta.url),'utf8');
+  const miyagikyo=readFileSync(new URL('./fixtures/whisky-en-miyagikyo-main.html',import.meta.url),'utf8');
+  const a=finalDraftSample(asakaUrl,whiskyOrigin,asaka);
+  const b=finalDraftSample(miyagikyoUrl,whiskyOrigin,miyagikyo);
+  assert.ok(a&&b);
+  assert.equal(a.fullSha,'468c7686fe005427d043ea9c9e94d0eb534ac775960aeb720020f5994c287503');
+  assert.equal(a.excerptSha,'01912a772ab10a33f5e28914bcd1c44ffbaf1aa90c8938382c0651ed275d2939');
+  assert.equal(b.fullSha,'f18bf6e1d644c4445b2b61f9f55cb8a2233e888bb7ba1ddab8b03b7870bf2081');
+  assert.equal(b.excerptSha,'020aa3264314ed9a7b25e7cdf32632c1b52a443245165cc4e05789de58dbc5d0');
+  assert.ok(a.excerpt.includes('Contains affiliate links')&&a.excerpt.includes('Asaka Distillery')&&a.excerpt.includes('Official visitor/access source')&&a.excerpt.includes('Details Prefecture Fukushima'));
+  assert.ok(b.excerpt.includes('Contains affiliate links')&&b.excerpt.includes('Nikka Miyagikyo Single Malt')&&b.excerpt.includes('Specification Producer Miyagikyo Distillery')&&b.excerpt.includes('Official source Official product source'));
+  assert.ok(!a.excerpt.includes('Catalog record Asaka Distillery Yamazakura Asaka Single Malt 2024 Edition')&&!b.excerpt.includes('Catalog record Asaka Distillery Yamazakura Asaka Single Malt 2024 Edition'));
+  const mutateCard=(s:string)=>{
+    const i=s.indexOf('<article class="card');assert.ok(i>=0);
+    const changed=s.slice(0,i)+s.slice(i).replace('Catalog record','Related card changed');
+    assert.notEqual(changed,s);return changed;
+  };
+  assert.deepEqual(finalDraftSample(asakaUrl,whiskyOrigin,mutateCard(asaka)),a);
+  assert.deepEqual(finalDraftSample(miyagikyoUrl,whiskyOrigin,mutateCard(miyagikyo)),b);
+  const withNoindex=asaka.replace('content="index,follow,max-image-preview:large"','content="noindex,follow"');assert.notEqual(withNoindex,asaka);
+  assert.equal(finalDraftSample(asakaUrl,whiskyOrigin,withNoindex),null);
+  const variants: [string,string,string][]=[
+    [asakaUrl,asaka,asaka.replace('<h1>Asaka Distillery</h1>','<h1>Asaka Distillery</h1><p>password: fixture-placeholder</p>')],
+    [asakaUrl,asaka,asaka.replace('Bottles in this database','Other material')],
+    [miyagikyoUrl,miyagikyo,miyagikyo.replace('class="record-related"','class="layout-changed"')],
+    [miyagikyoUrl,miyagikyo,miyagikyo.replace('</main>','<p>Unexpected extra actual primary paragraph after the related section.</p></main>')],
+    [asakaUrl,asaka,asaka.replace('rel="canonical" href="'+asakaUrl+'"','rel="canonical" href="'+miyagikyoUrl+'"')],
+    [miyagikyoUrl,miyagikyo,miyagikyo.replace('<h1>Nikka Miyagikyo Single Malt</h1>','<h1>Nikka Miyagikyo Single Malt</h1><h1>Unexpected second heading</h1>')],
+    [asakaUrl,asaka,asaka.replace('<h2>Bottles in this database</h2>','<h2>Bottles in this database</h2><p>Unexpected reading content.</p>')],
+    [miyagikyoUrl,miyagikyo,miyagikyo.replace('<h2>Same region and type</h2>','<h2>Same region and type</h2><p>Unexpected reading content.</p>')],
+  ];
+  for(const [url,old,changed] of variants) {assert.notEqual(old,changed);assert.equal(finalDraftSample(url,whiskyOrigin,changed),null);}
+  const other='https://whisky-jp.antonbase.com',foreign=asaka.replaceAll(whiskyOrigin,other);
+  assert.equal(finalDraftSample(asakaUrl.replace(whiskyOrigin,other),other,foreign)?.excerptSha,'8415886a0ba9650bd2394678fb1e96e14a412a340e616c37fa6ab046dab6138a');
+  const scotchUrl=whiskyOrigin+'/article/japanese-whisky-vs-scotch/';
+  const scotch=readFileSync(new URL('./fixtures/whisky-en-scotch-main.html',import.meta.url),'utf8');
+  const scotchSample=finalDraftSample(scotchUrl,whiskyOrigin,scotch);
+  assert.equal(scotchSample?.fullSha,'42c17b8a313b5a952e54eea5f87989f9556c128651cfd31f4af223c91f80272b');
+  assert.equal(scotchSample?.excerptSha,'aae6609a7686eeb97ecf5a1184ec222f4fc00d90901b992cd9de123cf037e1e5');
+  const neetOrigin='https://neet.antonbase.com',neetUrl=neetOrigin+'/articles/after-resignation/';
+  const neet=readFileSync(new URL('./fixtures/neet-after-resignation-main.html',import.meta.url),'utf8');
+  const neetSample=finalDraftSample(neetUrl,neetOrigin,neet);
+  assert.equal(neetSample?.fullSha,'1274fb1b09f1932852d4c026a2641b4929f8b4f2e7291f9d7dbdbaafc5aa7403');
+  assert.equal(neetSample?.excerptSha,'aa03bbe3e28d79e458982e71bebd6aea9cbf4652c288bdec837b5aac83d2675e');
+  console.log('Whisky EN detail extraction keeps the actual disclosure/title/source/record; related cards and drift do not become the body');
+}
