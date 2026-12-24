@@ -39,7 +39,7 @@ function scopedKey(url:unknown,origin:string):string {
   return key;
 }
 function decodeTask(d:any):any {
-  if(typeof d.name!=='string'||!/^projects\\/[^/]+\\/databases\\/[^/]+\\/documents\\/seoTasks\\/[^/]+$/.test(d.name))throw Error('invalid task document');
+  if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name))throw Error('invalid task document');
   if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
@@ -65,8 +65,12 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
     return {keys,blocked,manual,releases,valid};
   };
   if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
-    !(t.gitOperationCheckpoint===null||phases.has(t.gitOperationCheckpoint?.phase))||
     !verification.has(t.deploymentVerification?.status))return quarantine();
+  // Older records legitimately omit this optional checkpoint. The existing
+  // worklist quarantines their known targets; do not let this documented shape
+  // make unrelated URLs permanently inaccessible. It yields no release proof.
+  if(t.gitOperationCheckpoint===undefined)return quarantine(true);
+  if(!(t.gitOperationCheckpoint===null||phases.has(t.gitOperationCheckpoint?.phase)))return quarantine();
   const refusal=hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required';
   if(refusal)for(const k of keys)manual.add(k);
   if(active.has(t.status)||refusal||((t.status==='completed'||t.gitOperationCheckpoint?.phase==='handed_off')&&t.deploymentVerification.status!=='verified'))
@@ -135,11 +139,15 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       previous=at;
     }
     const ids=new Set<string>();let collection:string|undefined;
-    for(const site of sites)bySite.set(site.id,blank());
+    for(const site of sites){
+      const e=blank();
+      try{if(!site.repository||!site.id)throw Error('missing registry identity');scopedKey(site.productionUrl,new URL(site.productionUrl).origin);}catch{e.valid=false;}
+      bySite.set(site.id,e);
+    }
     for(const d of docs as any[]){
       // Require unique full document names across every site before trusting
       // any negative coverage. Unknown site identity invalidates the cohort.
-      if(typeof d.name!=='string'||!/^projects\\/[^/]+\\/databases\\/[^/]+\\/documents\\/seoTasks\\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
+      if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
       ids.add(d.name);
       const parent=d.name.slice(0,d.name.lastIndexOf('/'));
       if(collection&&collection!==parent)throw Error('inconsistent task collection');

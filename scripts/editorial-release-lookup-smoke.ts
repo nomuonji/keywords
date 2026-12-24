@@ -177,6 +177,9 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.equal(editorialMixedTaskEvidence({...recent,repo:'wrong/repo'},scope,now),null);
  assert.equal(editorialMixedTaskEvidence({...recent,targetUrls:['https://other.example/blog/pen/']},scope,now),null);
  assert.equal(editorialMixedTaskEvidence({...recent,deploymentVerification:{...recent.deploymentVerification,productionUrl:'https://other.example/'}},scope,now),null);
+ const oldCheckpoint={...base(old)} as any;delete oldCheckpoint.gitOperationCheckpoint;
+ const oldKnown=readEditorialCohort([make(oldCheckpoint,10)],scopes,now).bySite.get(scope.id)!;
+ assert.ok(oldKnown.valid);assert.ok(oldKnown.blocked.has(canonicalKey(old)));assert.equal(oldKnown.releases.size,0);
  const empty=readEditorialCohort([{readTime:at}],scopes,now);
  assert.ok(empty.bySite.get(scope.id)?.valid);
  const cap=readEditorialCohort(Array.from({length:200},(_,i)=>make(recent,i+1)),scopes,now);
