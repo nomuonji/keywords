@@ -182,3 +182,68 @@ assert.equal(regraded.visits?.[0].excerptSha,prior.visits?.[0].excerptSha);
 assert.deepEqual(get(regraded,now).counts,expected(1,0,0,0));
 
 console.log('Clef repair routing: inclusive threshold, unchanged proof, legacy/provider mismatch, stale/unknown, holds, latest publish, and failed changed public text');
+
+
+// Existing job-world legacy publication origin: one verified historical alias
+// must not make other genuine current scores unavailable. The path is exact;
+// no legacy detail or guessed project/repository equivalence is evidence.
+const { siteEditorialWorklist } = await import('../packages/commands/src/editorial-site-worklist.js');
+const { field } = await import('../packages/db/src/firestore.js');
+const siteId='wiki-job-world', repository='nomuonji/job-world';
+const siteOrigin='https://job.antonbase.com/', old='https://job-world.pages.dev/jobs/kumihimo-braider';
+const mapped='https://job.antonbase.com/jobs/kumihimo-braider', other='https://job.antonbase.com/jobs/make-up-artist';
+const clock=Date.now()-5000, captured=new Date(clock).toISOString();
+const seenAt=new Date(clock-1000).toISOString(), bindingAt=new Date(clock-500).toISOString();
+const sha1='a'.repeat(40), sha2='b'.repeat(40);
+const raw=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only'},async(input,init)=>{
+  if(init?.method==='POST')return reply([.25,.35]);
+  return new Response(filler,{status:200,headers:{'content-type':'text/html'}});
+},()=>new Date(clock))(new URL(siteOrigin).origin,[mapped,other],undefined,{complete:true,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}});
+const task={siteId,repo:repository,status:'completed',targetUrls:[old],resultCommitSha:sha1,
+  history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'verified',checkedAt:seenAt,
+    productionUrl:siteOrigin,deployedCommitSha:sha2,detail:'not an authority',
+    legacyPagesAliasBinding:{version:1,mode:'release_verified',siteId,repository,resultCommitSha:sha1,deployedCommitSha:sha2,
+      observedDeploymentSha:sha2,productionUrl:siteOrigin,checkedAt:seenAt,observedAt:bindingAt,aliasOrigin:'https://job-world.pages.dev',
+      targets:[{sourceUrl:old,targetUrl:mapped}]}}};
+const readAt=new Date(clock+1000).toISOString();
+const fetchFixture=(value:any)=>async()=>[{document:{name:'projects/test/databases/(default)/documents/seoTasks/legacy-job',
+  fields:Object.fromEntries(Object.entries(value).map(([key,item])=>[key,field(item)]))},readTime:readAt}];
+const admitted=await siteEditorialWorklist(siteId,siteOrigin,raw,fetchFixture(task),clock+1000,repository);
+assert.equal(admitted.status,'site_tasks_verified');
+assert.deepEqual(admitted.activeReviewQueue.map(q=>q.url).sort(),[mapped,other].sort());
+// Daily triage writes blockedKeys to heldScoreKeys independently of manual
+// holds. No release date is admitted for identity-only mapped targets.
+const { prepareEditorialQueueEvidence }=await import('../packages/commands/src/editorial-repair-queue.js');
+const daily=prepareEditorialQueueEvidence(raw,new Set([canonicalKey(mapped),canonicalKey(other)]),
+  new Set([canonicalKey(mapped)]),new Map(),{heldLookupComplete:true,releaseLookupComplete:true},
+  true,canonicalKey);
+assert.deepEqual(daily.queueRouting!.heldScoreKeys,[canonicalKey(mapped)]);
+assert.deepEqual(daily.queueRouting!.manualHoldKeys,[]);
+assert.equal(daily.visits!.find(v=>v.key===canonicalKey(mapped))?.routingObservation?.lastKnownReleaseAt,undefined);
+assert.deepEqual(readEditorialRepairRouting(daily,canonicalKey,clock+1000).counts,expected(1,0,0,1));
+assert.deepEqual(readEditorialRepairRouting(daily,canonicalKey,clock+1000).activeReviewQueue.map(q=>q.url),[other]);
+const heldAlias=await siteEditorialWorklist(siteId,siteOrigin,raw,
+  fetchFixture({...task,history:[{event:'worker_operation_refused'}]}),clock+1000,repository);
+assert.equal(heldAlias.status,'site_tasks_verified');
+assert.deepEqual(heldAlias.activeReviewQueue.map(q=>q.url),[other]);
+const receipt=task.deploymentVerification, proof=receipt.legacyPagesAliasBinding;
+const identityOnly={...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,
+  mode:'identity_only',observedDeploymentSha:'c'.repeat(40)}}};
+const scoped=await siteEditorialWorklist(siteId,siteOrigin,raw,fetchFixture(identityOnly),clock+1000,repository);
+assert.equal(scoped.status,'site_tasks_verified');
+assert.deepEqual(scoped.activeReviewQueue.map(q=>q.url),[other]);
+assert.equal(identityOnly.deploymentVerification.checkedAt,receipt.checkedAt);
+assert.equal(identityOnly.deploymentVerification.deployedCommitSha,receipt.deployedCommitSha);
+for(const bad of [
+  {...task,repo:'wrong/repository'},
+  {...task,status:'in_progress'},
+  {...task,deploymentVerification:{...receipt,status:'pending'}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:null,detail:'bound legacy Pages HTML targets: '+old+' -> '+mapped}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,repository:'wrong/repository'}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,deployedCommitSha:'c'.repeat(40)}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,observedDeploymentSha:'c'.repeat(40)}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,mode:'identity_only'}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:old,targetUrl:other}]}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:'https://other.pages.dev/jobs/kumihimo-braider',targetUrl:mapped}]}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:old,targetUrl:'https://other.example/jobs/kumihimo-braider'}]}}},
+]) assert.equal((await siteEditorialWorklist(siteId,siteOrigin,raw,fetchFixture(bad),clock+1000,repository)).status,'unavailable');

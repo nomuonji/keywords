@@ -192,12 +192,30 @@ export type SeoTaskType = 'revise' | 'merge' | 'delete' | 'internal_links' | 'te
 export type SeoTaskStatus = 'proposed' | 'ready' | 'issued' | 'in_progress' | 'completed' | 'cancelled' | 'superseded';
 export type SeoTaskPriority = 'high' | 'medium' | 'low';
 export type SeoTaskDeploymentVerificationStatus = 'pending' | 'verified' | 'failed' | 'not_required';
+/** Internal publication-verifier proof. Not accepted by the public Task update schema. */
+export type SeoTaskLegacyPagesAliasBinding = {
+  version: 1;
+  mode: 'release_verified' | 'identity_only';
+  siteId: string;
+  repository: string;
+  resultCommitSha: string;
+  deployedCommitSha: string;
+  /** Canonical production SHA actually observed when proving the alias. */
+  observedDeploymentSha: string;
+  productionUrl: string;
+  checkedAt: string;
+  /** Actual binding observation; may be later than an unchanged release receipt. */
+  observedAt: string;
+  aliasOrigin: string;
+  targets: { sourceUrl: string; targetUrl: string }[];
+};
 export type SeoTaskDeploymentVerification = {
   status: SeoTaskDeploymentVerificationStatus;
   checkedAt: string | null;
   productionUrl: string | null;
   deployedCommitSha: string | null;
   detail: string;
+  legacyPagesAliasBinding?: SeoTaskLegacyPagesAliasBinding | null;
 };
 
 export type SeoTaskExecutionClaim = {

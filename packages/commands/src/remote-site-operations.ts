@@ -9,6 +9,7 @@ import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, Seo
 import { themeCandidateForTask } from './theme-research.js';
 import { assertSeoTaskEvaluation, seoTaskEvaluationShape } from './seo-evaluation-registry.js';
 import { seoPlanningDigestGet } from './seo-planning-digest.js';
+import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from './editorial-legacy-pages-binding.js';
 import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
 import type { SeoPortfolioPolicyRecord } from './seo-portfolio-policy.js';
@@ -1337,7 +1338,7 @@ export async function seoTaskHeartbeat(input: unknown) {
   return { ...record, auditRunId };
 }
 
-export async function seoTaskUpdate(input: unknown) {
+export async function seoTaskUpdate(input: unknown, internalAliasBinding?: LegacyPagesAliasBinding) {
   const args = seoTaskUpdateSchema.parse(input);
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
@@ -1516,9 +1517,27 @@ export async function seoTaskUpdate(input: unknown) {
   const history = [...(current.history ?? [])];
   if (appendHistory) history.push({ ...appendHistory, at: appendHistory.at ?? t });
   const status = patch.status ?? current.status;
-  const deploymentVerification = deploymentPatch === undefined
-    ? current.deploymentVerification
+  const deploymentVerification: SeoTaskRecord['deploymentVerification'] = deploymentPatch === undefined
+    ? { ...current.deploymentVerification }
     : { ...current.deploymentVerification, ...Object.fromEntries(Object.entries(deploymentPatch).filter(([, value]) => value !== undefined)) };
+  // A caller of the public Task tool cannot supply internalAliasBinding: its
+  // input schema remains strict and does not declare this field. Invalidate a
+  // structured proof when ordinary receipt or release identity changes.
+  if(internalAliasBinding!==undefined){
+    if(current.status!=='completed'||status!=='completed'||deploymentPatch?.status!=='verified'
+      ||current.acceptanceChecks?.length||hasRecordedSeoTaskRefusal(current)||current.gitOperationCheckpoint?.phase==='review_required'
+      ||Object.keys(args).some(k=>!['id','expectedRevision','deploymentVerification'].includes(k)))
+      throw Error('legacy Pages binding requires internal verified-only update');
+    const candidate={...deploymentVerification,legacyPagesAliasBinding:internalAliasBinding};
+    verifiedLegacyPagesTargets({...current,deploymentVerification:candidate},
+      current.siteId,current.repo,internalAliasBinding.productionUrl,Date.parse(t));
+    deploymentVerification.legacyPagesAliasBinding=internalAliasBinding;
+  }else if(current.deploymentVerification.legacyPagesAliasBinding
+      &&(deploymentPatch!==undefined||status!==current.status
+        ||(patch.resultCommitSha!==undefined&&patch.resultCommitSha!==current.resultCommitSha))){
+    // Preserve immutable current receipt object until the record copy is made.
+    Object.assign(deploymentVerification,{legacyPagesAliasBinding:null});
+  }
   const deliveryHandoff: SeoTaskRecord['deliveryHandoff'] = deliveryPatch === undefined
     ? current.deliveryHandoff
     : { ...defaultDeliveryHandoff(), ...deliveryPatch, updatedAt: t };

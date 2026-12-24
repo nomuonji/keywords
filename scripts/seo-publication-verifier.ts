@@ -5,6 +5,8 @@ import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
 } from '../packages/commands/src/remote-site-operations.js';
+import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from '../packages/commands/src/editorial-legacy-pages-binding.js';
+import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { reportFirestoreQuota } from './seo-delivery-throughput.js';
 import { isSitemapTarget, sitemapXmlContentType, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
@@ -14,7 +16,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
 });
 import {
   activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  legacyPagesHtmlTarget, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
+  legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -255,7 +257,7 @@ export async function hasCompleteVerifiedReceipt(
   }
 }
 
-export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string): Promise<string> {
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string, observedAliases?: {sourceUrl:string;targetUrl:string}[]): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
@@ -263,12 +265,14 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
   const companions: {raw:string; noindex:boolean}[] = [];
   let sitemapCount = 0;
   const mapped: string[] = [];
+  const exactMappings: {sourceUrl:string;targetUrl:string}[] = [];
   for (const raw of task.targetUrls) {
     let url = new URL(raw);
     if (url.protocol !== 'https:' || url.origin !== origin || url.username || url.password || url.href.includes('#')) {
       const replacement = !isSitemapTarget(raw) && legacyPagesHtmlTarget(raw, productionUrl, legacyPagesOrigin, checks.length > 0);
       if (!replacement || replacement.origin !== origin || replacement.pathname !== url.pathname) throw Error('target_outside_registered_site');
       mapped.push(raw + ' -> ' + replacement.href);
+      exactMappings.push({sourceUrl:raw,targetUrl:replacement.href});
       url = replacement;
     }
     const accepted = checks.filter(check => check.url === raw);
@@ -301,6 +305,7 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     }
   }
   if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
+  observedAliases?.push(...exactMappings);
   const aliasReceipt = mapped.length ? '; bound legacy Pages HTML targets: ' + mapped.join(', ') : '';
   return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}` + aliasReceipt;
 }
@@ -319,9 +324,11 @@ async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
   }
 }
 
-type PublicationResult = 'verified' | 'pending' | 'failed' | 'skipped';
-async function verify(task: SeoTaskRecord, immediate = false): Promise<PublicationResult> {
-  if (task.status !== 'completed' || task.deploymentVerification.status === 'verified') return 'skipped';
+type PublicationResult = 'verified' | 'identity_only' | 'pending' | 'failed' | 'skipped';
+async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = false): Promise<PublicationResult> {
+  if (task.status !== 'completed' || (task.deploymentVerification.status === 'verified' && !(enrichAlias&&needsLegacyPagesBinding(task)))) return 'skipped';
+  // Enrichment is confined to the explicitly requested immutable previous release.
+  if(enrichAlias&&(!needsLegacyPagesBinding(task)||hasRecordedSeoTaskRefusal(task)||task.gitOperationCheckpoint?.phase==='review_required'))return 'skipped';
   const site = await siteRegistryGet({ id: task.siteId });
   if (site.status !== 'active' || site.repository !== task.repo) {
     console.log(`${task.id}: inactive site or repository mismatch; pending.`);
@@ -332,11 +339,51 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
     console.log(`${task.id}: no successful production deployment with matching/descendant SHA; pending.`);
     return 'pending';
   }
+  if(enrichAlias&&(site.productionUrl!==task.deploymentVerification.productionUrl||!deployed.legacyPagesOrigin)){
+    console.log(`${task.id}: existing production origin/alias no longer exact; preserving historical receipt.`);
+    return 'skipped';
+  }
+  // On explicit exact dispatch only, a newer canonical deployment can prove
+  // the current Cloudflare project/repository/alias identity, NOT the old
+  // article or release. Keep the old verification unchanged and mark the
+  // matched paths as identity-only so the reader holds them conservatively.
+  if(enrichAlias&&deployed.sha!==task.deploymentVerification.deployedCommitSha){
+    const origin=new URL(site.productionUrl).origin;
+    const targets:{sourceUrl:string;targetUrl:string}[]=[];
+    for(const raw of task.targetUrls){
+      if(new URL(raw).origin===origin)continue;
+      const mapped=legacyPagesHtmlTarget(raw,site.productionUrl,deployed.legacyPagesOrigin,false);
+      if(!mapped||mapped.origin!==origin||mapped.pathname!==new URL(raw).pathname)return 'skipped';
+      targets.push({sourceUrl:raw,targetUrl:mapped.href});
+    }
+    if(!targets.length||!task.resultCommitSha)return 'skipped';
+    const current=await seoTaskGet({id:task.id});
+    if(!aliasEnrichmentStillCurrent(task,current))return 'skipped';
+    const old=task.deploymentVerification;
+    const binding:LegacyPagesAliasBinding={version:1,mode:'identity_only',siteId:task.siteId,
+      repository:task.repo,resultCommitSha:task.resultCommitSha,deployedCommitSha:old.deployedCommitSha!,
+      observedDeploymentSha:deployed.sha,productionUrl:site.productionUrl,checkedAt:old.checkedAt!,
+      observedAt:new Date().toISOString(),aliasOrigin:deployed.legacyPagesOrigin!,targets};
+    const unchangedVerification={status:old.status,checkedAt:old.checkedAt,productionUrl:old.productionUrl,
+      deployedCommitSha:old.deployedCommitSha,detail:old.detail};
+    try{
+      verifiedLegacyPagesTargets({...task,deploymentVerification:{...unchangedVerification,legacyPagesAliasBinding:binding}},
+        task.siteId,task.repo,site.productionUrl);
+    }catch{return 'skipped';}
+    await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification:unchangedVerification},binding);
+    console.log(`${task.id}: verified alias identity only; preserving old release and holding mapped target(s).`);
+    return 'identity_only';
+  }
   let detail: string;
+  const observedAliases: {sourceUrl:string;targetUrl:string}[] = [];
   try {
-    detail = await publicEvidence(task, site.productionUrl, deployed.legacyPagesOrigin);
+    detail = await publicEvidence(task, site.productionUrl, deployed.legacyPagesOrigin, observedAliases);
   } catch (error) {
     detail = error instanceof Error ? error.message : String(error);
+    if(enrichAlias){
+      console.log(`${task.id}: alias proof unavailable; preserving existing verified receipt: ${detail}`);
+      return 'skipped';
+    }
     const current = await seoTaskGet({ id: task.id });
     // A scheduled failure must not downgrade a verified receipt or write
     // evidence collected for an older result/revision into a newer Task.
@@ -362,15 +409,34 @@ async function verify(task: SeoTaskRecord, immediate = false): Promise<Publicati
     return nextStatus;
   }
   const current = await seoTaskGet({ id: task.id });
-  if (!publicationAttemptStillCurrent(task, current)) {
+  if (enrichAlias ? !aliasEnrichmentStillCurrent(task,current) : !publicationAttemptStillCurrent(task, current)) {
     console.log(`${task.id}: Task changed during publication probe; ignoring stale success evidence.`);
     return 'skipped';
   }
-  await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
-    deploymentVerification: { status: 'verified', checkedAt: new Date().toISOString(),
-      productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: `${detail}; deployment=${deployed.sha}` + (deployed.providerDetail ? '; '+deployed.providerDetail : '') }
-  });
-  await connectEvent(task, deployed.at);
+  if(enrichAlias&&!observedAliases.length)return 'skipped';
+  const observedAt=new Date().toISOString();
+  const checkedAt=enrichAlias?task.deploymentVerification.checkedAt!:observedAt;
+  const deploymentVerification = { status: 'verified' as const, checkedAt,
+    productionUrl: site.productionUrl, deployedCommitSha: deployed.sha,
+    detail: enrichAlias?task.deploymentVerification.detail:`${detail}; deployment=${deployed.sha}` + (deployed.providerDetail ? '; '+deployed.providerDetail : '') };
+  let binding: LegacyPagesAliasBinding|undefined;
+  if(observedAliases.length&&deployed.legacyPagesOrigin&&task.resultCommitSha){
+    const candidate: LegacyPagesAliasBinding={
+      version:1,mode:'release_verified',siteId:task.siteId,repository:task.repo,resultCommitSha:task.resultCommitSha,
+      deployedCommitSha:deployed.sha,observedDeploymentSha:deployed.sha,productionUrl:site.productionUrl,checkedAt,observedAt,
+      aliasOrigin:deployed.legacyPagesOrigin,targets:observedAliases
+    };
+    try{
+      verifiedLegacyPagesTargets({...task,deploymentVerification:{...deploymentVerification,legacyPagesAliasBinding:candidate}},
+        task.siteId,task.repo,site.productionUrl);
+      if(!hasRecordedSeoTaskRefusal(task)&&task.gitOperationCheckpoint?.phase!=='review_required')binding=candidate;
+    }catch{
+      console.warn(`${task.id}: public receipt is valid but exact structured alias binding unavailable.`);
+    }
+  }
+  if(enrichAlias&&!binding)return 'skipped';
+  await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification}, binding);
+  if(!enrichAlias)await connectEvent(task, deployed.at);
   console.log(`${task.id}: verified ${deployed.sha}; optimization window linked where uniquely matched.`);
   return 'verified';
 }
@@ -427,6 +493,11 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     resultCommitSha: task.resultCommitSha
   };
   if (task.deploymentVerification.status !== 'verified') await verify(task, true);
+  else if(needsLegacyPagesBinding(task)){
+    const outcome=await verify(task,true,true);
+    if(outcome==='identity_only')console.log('Alias identity-only binding recorded; no current publication verification claimed.');
+    else if(outcome!=='verified')console.warn('Legacy Pages binding not enriched; existing verified receipt unchanged.');
+  }
   const current = await seoTaskGet({ id });
   const site = await siteRegistryGet({ id: current.siteId });
   if (current.id !== initialIdentity.id || current.repo !== initialIdentity.repo
@@ -434,7 +505,9 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
       || !await hasCompleteVerifiedReceipt(id, current, site, initialIdentity.siteId, current.siteId)) {
     throw Error('Selected SEO Task has an incomplete, changed, or mismatched verified publication receipt');
   }
-  console.log('Selected SEO Task has verified production evidence.');
+  if(current.deploymentVerification.legacyPagesAliasBinding?.mode==='identity_only')
+    console.log('Selected Task retains its prior verified production receipt. Mapped legacy targets are held; current publication was not re-verified.');
+  else console.log('Selected SEO Task has verified production evidence.');
 } else if (token) {
   if (!cloudflareAccountId || !cloudflareApiToken) {
     console.error('::error::Publication verifier is missing CLOUDFLARE_ACCOUNT_ID and/or CLOUDFLARE_API_TOKEN in the keywords Actions environment. Most sites publish via Cloudflare Pages; configure the repository variable and read-only repository secret to enable provider-specific production proof. GitHub deployments alone are not sufficient for these sites.');

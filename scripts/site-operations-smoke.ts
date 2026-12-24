@@ -682,6 +682,9 @@ try {
   assert.equal(seoTaskDocumentsRead - readsBeforeFeed, 3, 'unfiltered feed must not read five times the requested count');
   for (let i = 0; i < 1100; i++) docs.delete(`${root}seoTasks/quota-fixture-${i}`);
   assert.ok(seoTaskStatusQueries.includes('pending'));
+  // Generic Task input must not be able to stamp an internal alias receipt.
+  await assert.rejects(seoTaskUpdate({id:readyTask.id,expectedRevision:completedTask.revision,
+    deploymentVerification:{status:'verified',legacyPagesAliasBinding:{version:1}}}), /legacyPagesAliasBinding/);
   const verifiedTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: completedTask.revision,

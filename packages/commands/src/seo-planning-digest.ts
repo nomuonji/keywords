@@ -29,7 +29,7 @@ export async function seoPlanningDigestGet(input: unknown) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
       if(editorialWorklist===true && digest.siteId===siteId) digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
-        body=>firestore(':runQuery',{method:'POST',body:JSON.stringify(body)}));
+        body=>firestore(':runQuery',{method:'POST',body:JSON.stringify(body)}),Date.now(),digest.repository);
     }
     return digest;
   } catch (error: any) {

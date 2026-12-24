@@ -112,6 +112,40 @@ export function publicationAttemptStillCurrent(initial: PublicationAttemptIdenti
     && current.revision === initial.revision;
 }
 
+/** A verified receipt may be enriched only by one explicitly requested exact
+ * publication check, never by routine backlog polling. Do not infer bindings
+ * from the legacy display detail. */
+export function needsLegacyPagesBinding(task:{
+  status:string;targetUrls:string[];acceptanceChecks?:unknown[];
+  deploymentVerification:{status:string;checkedAt?:string|null;productionUrl?:string|null;
+    deployedCommitSha?:string|null;legacyPagesAliasBinding?:unknown}
+}):boolean {
+  const v=task.deploymentVerification;
+  if(task.status!=='completed'||v.status!=='verified'||v.legacyPagesAliasBinding!=null
+      ||!v.checkedAt||!Number.isFinite(Date.parse(v.checkedAt))
+      ||!v.productionUrl||!/^[a-f0-9]{40}$/.test(v.deployedCommitSha??'')
+      ||task.acceptanceChecks?.length) return false;
+  try{
+    const origin=new URL(v.productionUrl).origin;
+    const foreign=task.targetUrls.filter(raw=>new URL(raw).origin!==origin);
+    return foreign.length>0&&foreign.every(raw=>{
+      const u=new URL(raw);
+      return /^https:\/\/[a-z0-9-]+\.pages\.dev$/.test(u.origin)
+        &&legacyPagesHtmlTarget(raw,v.productionUrl!,u.origin,false)!==null;
+    });
+  }catch{return false;}
+}
+export function aliasEnrichmentStillCurrent(initial:PublicationAttemptIdentity & {
+  targetUrls:string[]; acceptanceChecks?:unknown[];
+  deploymentVerification:{status:string;checkedAt?:string|null;productionUrl?:string|null;deployedCommitSha?:string|null;legacyPagesAliasBinding?:unknown}
+}, current:typeof initial):boolean{
+  return needsLegacyPagesBinding(initial)&&needsLegacyPagesBinding(current)
+    &&initial.id===current.id&&initial.revision===current.revision&&initial.siteId===current.siteId
+    &&initial.repo===current.repo&&initial.resultCommitSha===current.resultCommitSha
+    &&JSON.stringify(initial.targetUrls)===JSON.stringify(current.targetUrls)
+    &&JSON.stringify(initial.deploymentVerification)===JSON.stringify(current.deploymentVerification);
+}
+
 /** A paused or rebound site is not an eligible scheduled publication target.
  * Keep its pending receipt intact; if reactivated it becomes eligible again.
  * Duplicate registry identity is ambiguous and must not be accepted.
