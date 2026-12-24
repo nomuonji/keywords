@@ -538,3 +538,61 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(neetSample?.excerptSha,'aa03bbe3e28d79e458982e71bebd6aea9cbf4652c288bdec837b5aac83d2675e');
   console.log('Whisky EN detail extraction keeps the actual disclosure/title/source/record; related cards and drift do not become the body');
 }
+
+// The JP records have a different nested primary-article layout from EN.
+// Real public fixtures preserve primary wording and asides, not mutable shelf
+// articles. A related-card rewrite must not change the current record hash.
+{
+  const originJP='https://whisky-jp.antonbase.com';
+  const cases=[
+  {
+    "slug": "hakushu-12",
+    "fullSha": "0da380eff98024641c79af1e5b5e1851d20ed04e29e0607e3361c3249f59f414",
+    "excerptSha": "0da380eff98024641c79af1e5b5e1851d20ed04e29e0607e3361c3249f59f414"
+  },
+  {
+    "slug": "jameson",
+    "fullSha": "885dfb98a35da93f22b40be6061588e117e885c87883d70e338300bae9b8ed70",
+    "excerptSha": "885dfb98a35da93f22b40be6061588e117e885c87883d70e338300bae9b8ed70"
+  },
+  {
+    "slug": "glenlivet-12",
+    "fullSha": "87c62643868df1bd832faef74859a6fef8d7f4e22da0b4c6c4a77dbfa68cd601",
+    "excerptSha": "ea348d6acbf748be0e13c2caab31db8d79961cb8f151f1296f50541b0f7c3cd1"
+  }
+];
+  for(const f of cases){
+    const u=originJP+'/whisky/'+f.slug+'/';
+    const html=readFileSync(new URL('./fixtures/whisky-jp-'+f.slug+'-main.html',import.meta.url),'utf8');
+    const sample=finalDraftSample(u,originJP,html);assert.ok(sample);
+    assert.equal(sample.fullSha,f.fullSha);assert.equal(sample.excerptSha,f.excerptSha);
+    const check=(h:string)=>finalDraftSample(u,originJP,h);
+    const changedCard=html.replace(/(<article\s+class="whisky-card[^"]*"[^>]*>)/,'$1<p>related-only mutation</p>');
+    assert.notEqual(changedCard,html);
+    assert.equal(check(changedCard)?.fullSha,f.fullSha);
+    assert.equal(check(changedCard)?.excerptSha,f.excerptSha);
+    assert.doesNotMatch(sample.excerpt,/同じ地域・タイプから探す|この銘柄を扱った記事/);
+    for(const [before,after] of [
+      [/(<p\s+class="affiliate-disclaimer"[^>]*>)/,'$1 disclosure update '],
+      [/(<aside\s+class="source-note"[^>]*>)/,'$1<p>Source notice update</p>'],
+      [/(<h1\b[^>]*>)/,'$1modified headline '],
+    ] as const){
+      const changed=html.replace(before,after);assert.notEqual(changed,html);
+      const revised=check(changed);assert.ok(revised);assert.notEqual(revised.fullSha,f.fullSha);
+    }
+    for(const rejected of [
+      html.replace(/(<header\s+class="whisky-hero"[^>]*>)/,'$1<aside>new warning</aside>'),
+      html.replace(/(<article\s+class="whisky-card[^"]*"[^>]*>)/,'$1<p>password: synthetic fixture</p>'),
+      html.replace(/(<h1\b[^>]*>)/,'$1<p>123456789012345</p>'),
+      html.replace('</head>','<meta name="robots" content="noindex"></head>'),
+      html.replace('rel="canonical" href="'+u+'"','rel="canonical" href="'+originJP+'/whisky/not-the-target/"'),
+      html.replace('同じ地域・タイプから探す','未知の新しい案内'),
+      html.replace('class="whisky-detail','class="layout-drift'),
+    ]){assert.notEqual(rejected,html);assert.equal(check(rejected),null);}
+    // The same HTML on another host still follows the existing generic path.
+    const otherOrigin='https://example.antonbase.com',otherUrl=otherOrigin+'/whisky/'+f.slug+'/';
+    assert.notEqual(finalDraftSample(otherUrl,otherOrigin,html)?.fullSha,f.fullSha);
+    assert.notEqual(finalDraftSample(otherUrl,otherOrigin,html)?.fullSha,finalDraftSample(otherUrl,otherOrigin,changedCard)?.fullSha);
+  }
+  console.log('Whisky JP real detail fixtures: isolated card changes, kept source/disclosure, scope, malformed, noindex and sensitive rejection');
+}

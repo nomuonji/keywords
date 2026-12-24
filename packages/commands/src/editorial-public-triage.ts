@@ -412,11 +412,64 @@ function whiskyEnDetailBody(html:string,pathname:string):string|null {
   }
   return null;
 }
+// Japanese database records nest related article cards inside their own primary
+// article and render source/affiliate qualifications inside asides. Keep the
+// primary record and its disclosure, not the mutable related-card shelves.
+function whiskyJpDetailBody(html:string,pathname:string):string|null {
+  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const canon=Array.from(safe.matchAll(/<link\s+rel="canonical"\s+href="([^"]+)"\s*\/?\s*>/gi));
+  if(canon.length!==1||canon[0][1].replace(/\/+$/,'')!=='https://whisky-jp.antonbase.com'+pathname.replace(/\/+$/,''))return null;
+  const headers=stripGlobalHeaders(safe);if(headers.malformed)return null;
+  const mains=Array.from(headers.html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
+  if(mains.length!==1||!/^<main\s+class="container site-main"\s+id="main">/.test(mains[0][0]))return null;
+  const main=mains[0][1],roots=whiskyDirectElements(main);
+  if(!roots||roots.length!==2||roots[0].name!=='article'||!roots[0].classes.includes('whisky-detail')||roots[1].name!=='p'||!roots[1].classes.includes('back-link'))return null;
+  const inner=(body:string,e:WhiskyDirectElement)=>body.slice(e.bodyStart,e.bodyEnd);
+  const whole=(body:string,e:WhiskyDirectElement)=>body.slice(e.start,e.end);
+  const plain=(body:string)=>decode(body.replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
+  const body=inner(main,roots[0]),parts=whiskyDirectElements(body);
+  // Preserve the existing privacy gate even if an excluded shelf contains a
+  // sensitive marker. Never use this extraction path to override it.
+  if(!parts||parts.length<3||!samplePlainBody(plain(body)))return null;
+  const [hero,basic]=parts;
+  if(hero.name!=='header'||!hero.classes.includes('whisky-hero')||[...inner(body,hero).matchAll(/<h1\b[^>]*>[\s\S]*?<\/h1\s*>/gi)].length!==1||
+    /<\/?(?:article|aside)\b/i.test(inner(body,hero))||basic.name!=='section'||!basic.classes.includes('whisky-section'))return null;
+  const b=inner(body,basic),spec=whiskyDirectElements(b);
+  if(!spec||spec.length!==3||spec[0].name!=='h2'||plain(inner(b,spec[0]))!=='基本データ'||spec[1].name!=='table'||!spec[1].classes.includes('spec-table')||
+    /<\/?(?:article|aside)\b/i.test(inner(b,spec[1]))||spec[2].name!=='aside'||!spec[2].classes.includes('source-note')||/<\/?(?:article|aside)\b/i.test(inner(b,spec[2])))return null;
+  const aff=parts.findIndex(e=>e.name==='aside'&&e.classes.includes('affiliate-section'));
+  if(aff!==2&&aff!==3)return null;
+  if(aff===3){
+    const g=parts[2],gh=inner(body,g),gc=whiskyDirectElements(gh);
+    if(g.name!=='section'||!g.classes.includes('whisky-section')||!gc||gc[0]?.name!=='h2'||gc.slice(1).some(e=>e.name!=='p')||gc.length<3||
+      !gc.at(-1)?.classes.includes('text-secondary')||!plain(inner(gh,gc.at(-1)!)).startsWith('参照:')||
+      /<\/?(?:article|aside|h1)\b/i.test(gh))return null;
+  }
+  const ah=inner(body,parts[aff]),ac=whiskyDirectElements(ah);
+  if(!ac||ac.length!==3||ac[0].name!=='h3'||ac[1].name!=='div'||!ac[1].classes.includes('affiliate-list')||ac[2].name!=='p'||!ac[2].classes.includes('affiliate-disclaimer')||!plain(inner(ah,ac[2]))||
+    /<\/?(?:article|aside|h1)\b/i.test(ah))return null;
+  const tails=parts.slice(aff+1);let seenCatalog=false,seenPosts=false;
+  for(const e of tails){
+    if(e.name!=='section'||!e.classes.includes('whisky-section'))return null;
+    const eh=inner(body,e),ec=whiskyDirectElements(eh);
+    if(!ec||ec[0]?.name!=='h2')return null;
+    const label=plain(inner(eh,ec[0]));let shelf:WhiskyDirectElement,cardClass:string;
+    if(label==='同じ地域・タイプから探す'&&!seenCatalog&&!seenPosts&&ec.length===3&&ec[1].name==='p'&&plain(inner(eh,ec[1]))==='好みの推定ではなく、地域または製品タイプが共通する登録銘柄です。'&&ec[2].name==='div'&&ec[2].classes.includes('whisky-list')){
+      seenCatalog=true;shelf=ec[2];cardClass='whisky-card';
+    }else if(label==='この銘柄を扱った記事'&&!seenPosts&&ec.length===2&&ec[1].name==='div'&&ec[1].classes.includes('post-list')){
+      seenPosts=true;shelf=ec[1];cardClass='post-card';
+    }else return null;
+    const cards=whiskyDirectElements(inner(eh,shelf));
+    if(!cards?.length||cards.some(c=>c.name!=='article'||!c.classes.includes(cardClass)||/<\/?(?:aside|article|h1)\b/i.test(inner(inner(eh,shelf),c))))return null;
+  }
+  return parts.slice(0,aff+1).map(e=>whole(body,e)).join(' ');
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   if(origin&&pathname!==undefined&&requiredPublicExtractorVersion(origin+pathname)) {
-    const reading=whiskyEnDetailBody(html,pathname);
+    const reading=origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);
     return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
   const miaiBlog=origin==='https://miai.antonbase.com'&&allowMain&&(pathname===undefined?/<div\b[^>]*\bclass\s*=\s*["'](?:prose|share-section|related-posts)["']/i.test(html):/^\/blog\/[^/]+\/?$/.test(pathname));
