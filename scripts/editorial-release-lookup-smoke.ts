@@ -119,7 +119,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.14,claimRisk:.22}]};
  const proof={schema:'clef-edit-pass/v1',siteId:site,taskId:'99',canonicalUrl:url,workerRun:'run-pass',
    claim:{actor:'agent-pass',runId:'run-pass',claimedAt,expiresAt},taskRevisionBefore:7,
-   source:{observedAt:seenAt,excerptSha:sha},final:{fullSha:'2'.repeat(64),excerptSha:'3'.repeat(64)},
+   source:{observedAt:seenAt,excerptSha:sha},final:{fullSha:'2'.repeat(64),excerptSha:'3'.repeat(64)},requestExcerptSha:'3'.repeat(64),
    rubricVersion:'reader-value-v3',clef};
  const passingTask={...task,status:'in_progress',revision:8,executionClaim:proof.claim,deliveryHandoff:{state:'none'},
    history:[{event:'draft_editorial_pass_pending_release',actor:'agent-pass',at:reviewAt,detail:JSON.stringify(proof)}]};
