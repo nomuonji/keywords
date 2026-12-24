@@ -1,13 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
-import { siteRegistryList, siteArticleList, seoTaskVerifiedReleaseList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
+import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
-import { addRecordedSeoTaskHolds, manualHoldCoverageComplete } from '../packages/commands/src/editorial-task-holds.js';
+import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
+import { editorialCohortSites, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -66,9 +67,24 @@ for(const status of ['proposed','ready','issued','in_progress'] as const){
     addRecordedSeoTaskHolds(manualHolds,tasks,canonicalKey);
   }catch{taskLookup='partial';}
 }
-// Keep the prior bounded mixed-status feed only for stable refusal/review holds;
-// a completed+verified release query cannot represent cancelled/failed holds.
-// A full 100-row feed is ambiguous and must not claim complete hold coverage.
+
+const recentVerified=new Map<string,Map<string,number>>();
+const completeSites=new Set<string>();
+function absorbEvidence(id:string,e:NonNullable<ReturnType<typeof editorialMixedTaskEvidence>>,now=Date.now()){
+  const b=blocked.get(id)??new Set<string>(),m=manualHolds.get(id)??new Set<string>();
+  for(const k of e.blocked)b.add(k);
+  for(const k of e.manual)m.add(k);
+  if(b.size)blocked.set(id,b);
+  if(m.size)manualHolds.set(id,m);
+  const releases=recentVerified.get(id)??new Map<string,number>();
+  // Preserve exact positive freshness evidence across incomplete feeds for
+  // the existing 30-day score window (14-day prioritization is unchanged).
+  for(const [key,at] of e.releases)if(now-at<=30*86400000)
+    releases.set(key,Math.max(releases.get(key)??0,at));
+  if(releases.size)recentVerified.set(id,releases);
+}
+// Existing 100-row mixed feed: positive verified receipts and actual holds
+// are useful, but absence from this human feed is never completeness.
 let holdFeedCount=0;
 try{
   const holdFeed=await seoTaskList({limit:100});
@@ -77,33 +93,32 @@ try{
     const proof=taskAliasProof(t);
     return proof?{...t,targetUrls:t.targetUrls.map(u=>proof.targets.get(u)??u)}:t;
   }),canonicalKey);
-}catch{holdFeedCount=100;}
-// One bounded, separately filtered Task query identifies only authoritative
-// verified production releases. It does not determine refusal-hold completeness.
-const recentVerified=new Map<string,Map<string,number>>();
-let releaseLookup:'complete'|'capped'|'unavailable'='complete',releaseLookupReason:string|null=null;
-try{
-  const now=Date.now(),feed=await seoTaskVerifiedReleaseList();
-  for(const t of feed.items){
-    const proof=taskAliasProof(t);
-    if(proof)addRecordedSeoTaskHolds(manualHolds,[{...t,targetUrls:t.targetUrls.map(u=>proof.targets.get(u)??u)}],canonicalKey);
-    const at=Date.parse(t.deploymentVerification.checkedAt!);
-    // Keep exact release evidence for the full current-score window. The
-    // separate priority function still limits preferential revisits to 14 days.
-    if(now-at>30*86400000)continue;
-    const map=recentVerified.get(t.siteId)??new Map<string,number>();
-    for(const u of t.targetUrls){
-      if(proof?.mode==='identity_only'&&proof.targets.has(u))continue;
-      const key=canonicalKey(proof?.targets.get(u)??u);if(key)map.set(key,Math.max(map.get(key)??0,at));
-    }
-    recentVerified.set(t.siteId,map);
+  for(const t of holdFeed.items){
+    const site=sitesById.get(t.siteId);if(!site)continue;
+    const e=editorialMixedTaskEvidence(t,site);if(e)absorbEvidence(site.id,e);
   }
-}catch(error){
-  const reason=error instanceof Error?error.message:'';
-  releaseLookup=reason==='verified_release_lookup_cap'?'capped':'unavailable';
-  releaseLookupReason=reason.startsWith('verified_release_')?reason:'verified_release_lookup_error';
-}
-console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),releaseLookup,releaseLookupReason,recentVerifiedSites:recentVerified.size}));
+}catch{holdFeedCount=100;}
+// Replace the capped all-history release query with exactly one bounded,
+// all-status siteId IN query. The same rows prove both holds and releases;
+// the global active lookup remains unchanged. Out-of-cohort sites are partial.
+const cohort=editorialCohortSites(sites,Math.floor(Date.now()/86400000));
+let cohortStatus:'sampled'|'capped'|'unavailable'='unavailable',cohortCount:number|null=null;
+try{
+  if(cohort.length){
+    const started=Date.now();
+    const response=await firestore(':runQuery',{method:'POST',body:JSON.stringify(editorialCohortQuery(cohort.map(s=>s.id)))});
+    const evidence=readEditorialCohort(response,cohort,Date.now(),started);
+    cohortStatus=evidence.status;cohortCount=evidence.documentCount;
+    for(const [siteId,e] of evidence.bySite){
+      absorbEvidence(siteId,e);
+      if(evidence.status==='sampled'&&e.valid)completeSites.add(siteId);
+    }
+  }
+}catch{/* no additional read/index/retry; never infer negative coverage */}
+console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
+  releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortSites:cohort.map(s=>s.id),
+  completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
+  recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
     try{
       const origin=new URL(site.productionUrl).origin;
@@ -129,9 +144,12 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
         }
       }
       let result:EditorialTriage;
+      const scopedComplete=completeSites.has(site.id)&&!aliasIncomplete.has(site.id)&&taskLookup==='complete';
+      const releaseLookup=scopedComplete?'complete':cohortStatus==='capped'&&cohort.some(s=>s.id===site.id)?'capped':'unavailable';
+      const releaseLookupReason=scopedComplete?null:!cohort.some(s=>s.id===site.id)?'outside_daily_site_cohort':cohortStatus!=='sampled'?('site_cohort_'+cohortStatus):'site_task_evidence_incomplete';
       result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:{
-        heldLookupComplete:!aliasIncomplete.has(site.id)&&manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),
-        releaseLookupComplete:releaseLookup==='complete',manuallyHeldKeys:manualHolds.get(site.id),
+        heldLookupComplete:scopedComplete,
+        releaseLookupComplete:scopedComplete,manuallyHeldKeys:manualHolds.get(site.id),
       }});
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}
       if(!complete&&result.status==='sampled')result.status='partial';
