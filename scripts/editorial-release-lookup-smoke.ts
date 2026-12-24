@@ -119,7 +119,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 }
 
 import { editorialCohortSites, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence, EDITORIAL_COHORT_LIMIT } from '../packages/commands/src/editorial-site-worklist.js';
-import { createEditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, editorialRequiresLocalReview, editorialNativeCohortSites, rotateSites } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/commands/src/editorial-repair-queue.js';
 
 {
@@ -222,4 +222,69 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  const nonRecent=await triage(new URL(scope.productionUrl).origin,[url],first,{complete:true,recentVerifiedAt:new Map([[canonicalKey(url),Date.parse(older.deploymentVerification.checkedAt)]]),queueRouting:completeFlags});
  assert.equal(nonRecent.recentReleasePriority,0);assert.equal(nonRecent.attempted,0);assert.equal(calls,1);
  console.log('daily site cohort: read bounds, fair rotation, exact release priority, hold/refusal/alias and partial evidence tested');
+}
+
+
+// The existing local/sanitized-only policy controls cohort eligibility, not
+// the full measurement roster. Exercise the SAME helper used by the batch.
+{
+ const local=[
+   {id:'chonmage-zh-tw',productionUrl:'https://zh-tw.chon-mage.com/'},
+   {id:'chonmage-zh-cn',productionUrl:'https://zh-cn.chon-mage.com/'},
+   {id:'chonmage-zh-hk',productionUrl:'https://zh-hk.chon-mage.com/'},
+   {id:'chonmage-ja',productionUrl:'https://ja.chon-mage.com/'},
+   {id:'chonmage-en',productionUrl:'https://en.chon-mage.com/'},
+   {id:'learning-os',productionUrl:'https://learning-os.youfree731.workers.dev/'},
+ ];
+ const regularIds=['bloom-life','edutoy','free-consult','hobbipedia','kachigumi','kaerimichi','manner','miai-no-atode','moteru-lab','neet','otonano-reset','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku'];
+ const regular=regularIds.map(id=>({id,productionUrl:'https://'+id+'.antonbase.com/'}));
+ const roster=[...local,...regular].reverse();
+ const snapshot=JSON.stringify(roster);
+ const native=editorialNativeCohortSites(roster);
+ assert.deepEqual(native.map(s=>s.id).sort(),[...regularIds].sort());
+ assert.equal(JSON.stringify(roster),snapshot,'cohort selection does not mutate the 26-site roster');
+ const day=Math.floor(Date.parse('2026-12-24T17:23:00Z')/86400000);
+ assert.equal(day,20811);
+ assert.deepEqual(editorialCohortSites(roster,day).map(s=>s.id),['chonmage-zh-tw']);
+ assert.deepEqual(editorialCohortSites(native,day).map(s=>s.id),['kaerimichi']);
+ assert.deepEqual(rotateSites(roster,day).map(s=>s.id).sort(),roster.map(s=>s.id).sort());
+ const groups=new Set<string>(),solo=new Set<string>();
+ for(let i=0;i<40;i++){
+   const turn=day+i,cohort=editorialCohortSites(native,turn);
+   assert.ok(cohort.length>=1&&cohort.length<=6);
+   const query=editorialCohortQuery(cohort.map(s=>s.id));
+   assert.equal(query.structuredQuery.limit,200);
+   if(turn%2===1)for(const site of cohort)solo.add(site.id);
+   else if(i<8)for(const site of cohort)groups.add(site.id);
+ }
+ assert.equal(groups.size,20);assert.equal(solo.size,20);
+ for(const s of local)assert.equal(editorialRequiresLocalReview(new URL(s.productionUrl).origin),true);
+ for(const u of ['https://chon-mage.com/','https://CHON-MAGE.COM/','https://example.chon-mage.com/'])assert.equal(editorialRequiresLocalReview(u),true);
+ const retained=[
+  'https://notchon-mage.com/','https://chon-mage.com.evil.example/','https://learning-os.youfree731.workers.dev.evil.example/',
+  'https://other.youfree731.workers.dev/','https://test.antonbase.com/','bad',
+ ].map((productionUrl,i)=>({id:'boundary-'+i,productionUrl}));
+ assert.deepEqual(editorialNativeCohortSites(retained),retained,'lookalikes and uncertain registry origins are retained for existing validation');
+ const time=Date.parse('2026-12-24T17:23:00Z');
+ let fetches=0,posts=0;
+ const mock=createEditorialTriage({tokenProvider:async()=> 'test-only',freeOnly:'confirmed-free'},async(_input,init)=>{
+   fetches++;
+   if(init?.method==='POST'){
+     posts++;return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:[{valueRisk:.25,claimRisk:.2}]});
+   }
+   return new Response('<main><article><p>'+('Compare the original source and the applicable conditions before choosing a service. ').repeat(12)+'</p></article></main>',{headers:{'content-type':'text/html'}});
+ },()=>new Date(time));
+ const partial={heldLookupComplete:false,releaseLookupComplete:false};
+ for(const site of local){
+   const origin=new URL(site.productionUrl).origin;
+   const result=await mock(origin,[origin+'/articles/one/'],undefined,{complete:true,queueRouting:partial});
+   assert.equal(result.reason,'local_or_sanitized_review_required');
+   assert.equal(result.attempted,0);assert.equal(result.scored,0);
+   assert.equal(readEditorialRepairRouting(result,canonicalKey,time).counts?.actionable,0);
+ }
+ assert.equal(fetches,0);assert.equal(posts,0,'no actual or mocked native request for local-only origins');
+ const origin='https://test.antonbase.com';
+ const result=await mock(origin,[origin+'/articles/one/'],undefined,{complete:true,queueRouting:partial});
+ assert.equal(result.scored,1);assert.equal(posts,1);
+ console.log('daily native cohort: same local-only policy, full roster retained, 20-site rotation, 200 read cap and native refusal tested');
 }
