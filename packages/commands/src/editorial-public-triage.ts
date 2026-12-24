@@ -209,7 +209,58 @@ function fitEditorialExcerpt(text:string,original:string){
     take(text.slice(-Math.min(550,third)),true)
   ].join(separator);
 }
-function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|null {
+
+// Otona Reset's layout places mutable sharing/recommendation cards inside
+// <article><div class="prose"> after the Markdown slot. Select only the H1
+// and slot, without removing any nested content or inline reference links.
+// Parse direct children rather than using a greedy class-name regex.
+type DirectDiv={start:number;bodyStart:number;bodyEnd:number;end:number;classes:string[]};
+function directDivs(html:string):DirectDiv[]|null {
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const voids=new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+  const stack:{name:string;start:number;bodyStart:number;classes:string[]}[]=[];
+  const out:DirectDiv[]=[];
+  let match:RegExpExecArray|null;
+  while((match=tags.exec(html))!==null){
+    const name=match[1].toLowerCase(),tag=match[0];
+    if(/^<\//.test(tag)){
+      if(voids.has(name))return null;
+      const opening=stack.pop();
+      if(!opening||opening.name!==name)return null;
+      if(stack.length===0&&name==='div')out.push({...opening,bodyEnd:match.index,end:tags.lastIndex});
+      continue;
+    }
+    if(voids.has(name)||/\/\s*>$/.test(tag))continue;
+    const classes:string[]=[];
+    if(name==='div'){
+      // Read whole attribute tokens, never a tag-looking string inside a quoted value.
+      const attrs=tag.slice(match[1].length+1).matchAll(/\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g);
+      for(const attr of attrs)if(attr[1].toLowerCase()==='class')classes.push(...(attr[2]??attr[3]??attr[4]??'').split(/\s+/));
+    }
+    stack.push({name,start:match.index,bodyStart:tags.lastIndex,classes});
+  }
+  return stack.length===0?out:null;
+}
+function otonaReadingBody(article:string):string|null {
+  const containers=directDivs(article);
+  if(!containers)return null;
+  const prose=containers.filter(d=>d.classes.includes('prose'));
+  if(prose.length!==1)return null;
+  const inner=article.slice(prose[0].bodyStart,prose[0].bodyEnd), children=directDivs(inner);
+  if(!children)return null;
+  const titles=children.filter(d=>d.classes.includes('title'));
+  const shares=children.filter(d=>d.classes.includes('share-section'));
+  const recommendations=children.filter(d=>d.classes.includes('related-posts'));
+  if(titles.length!==1||shares.length!==1||recommendations.length>1||
+    titles[0].end>=shares[0].start||recommendations.some(d=>d.start<shares[0].end))return null;
+  const header=inner.slice(titles[0].bodyStart,titles[0].bodyEnd);
+  const headlines=Array.from(header.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/gi));
+  if(headlines.length!==1)return null;
+  const body=inner.slice(titles[0].end,shares[0].start);
+  if(!/<(?:p|h2|table|ul|ol)\b/i.test(body))return null;
+  return headlines[0][1]+' '+body;
+}
+function publicBody(html:string,allowMain=true,origin?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
@@ -224,6 +275,14 @@ function publicBody(html:string,allowMain=true):{excerpt:string;fullSha:string}|
   // article markup or explicit article metadata; known detail routes can use main.
   if(articles.length>1&&!structured)return null;
   const mainMatch=clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i);
+  if(origin==='https://otonano.antonbase.com'&&allowMain&&articles.length===1&&mainMatch){
+    const {start,end}=extracted.ranges[0];
+    if(mainMatch[1].includes(clean.slice(start,end))){
+      const reading=otonaReadingBody(articles[0]);
+      // Fail closed for this known article layout if its boundaries drift.
+      return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
+    }
+  }
   let mainPrimary:string|undefined;
   if((allowMain||structured)&&mainMatch){
     const noArticles=withoutTopLevelArticleElements(mainMatch[1]);
@@ -277,13 +336,13 @@ export function samplePlainBody(plain:string):{excerpt:string;fullSha:string}|nu
     clip(text.slice(0,650),980)+' … '+clip(text.slice(mid-280,mid+280),980)+' … '+clip(text.slice(-550),980);
   return {excerpt:fitEditorialExcerpt(text,original),fullSha};
 }
-export function publicExcerpt(html:string){return publicBody(html)?.excerpt??null;}
+export function publicExcerpt(html:string,origin?:string){return publicBody(html,true,origin)?.excerpt??null;}
 
 // Local editing only: reuse the public selector exactly. This function performs
 // no reads, scoring or writes. The caller screens the final build for privacy.
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string){
   if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility')return null;
-  const body=publicBody(html,articleRoute(canonicalUrl)==='article');
+  const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin);
   return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
 }
 async function readBounded(res:Response) {
@@ -362,7 +421,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return null;
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
           if(!res.ok||!res.headers.get('content-type')?.includes('text/html')||/noindex/i.test(res.headers.get('x-robots-tag')??''))return null;
-          const body=publicBody(await readBounded(res),articleRoute(url)==='article');
+          const body=publicBody(await readBounded(res),articleRoute(url)==='article',new URL(url).origin);
           return body?{url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
         }catch{return null;}
       }));

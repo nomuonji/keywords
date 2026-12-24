@@ -28,6 +28,42 @@ assert.equal(publicExcerpt('<meta name="robots" content="noindex">'+kachigumiFix
 assert.doesNotMatch(publicExcerpt('<script type="application/ld+json">{"@type":"Book"}</script>'+kachigumiFixture)??'',/土曜日の午前中/);
 assert.doesNotMatch(publicExcerpt(kachigumiFixture.replace('article-body-layout container','recommendations'))??'',/土曜日の午前中/);
 
+
+// Reduced from two actual Cloudflare Otona article shells. The article Git
+// blobs and rendered Markdown slot are identical across immutable old and
+// current pages; only related-card titles change. Preserve this distinction.
+const otonaOrigin='https://otonano.antonbase.com';
+const otonaFixtures=JSON.parse(readFileSync(new URL('./fixtures/otonano-article-shells.json',import.meta.url),'utf8')) as {slug:string;h1:string;bodyHtml:string;oldRelated:string[];currentRelated:string[]}[];
+const renderOtona=(f:typeof otonaFixtures[number],related:string[],body=f.bodyHtml,title=f.h1)=>
+  '<main><article><div class="hero-image"><img alt="hero shell"></div><div class="prose">' +
+  '<div class="title"><div class="date">2026/12/18</div>'+title+'<div class="tags">template tag</div></div>' +
+  body+'<div class="share-section"><p>この記事をシェアする</p><a>share shell</a></div>' +
+  '<div class="related-posts"><h3>関連記事</h3><div class="related-grid">'+related.map(t=>'<a class="related-card"><div class="related-title">'+t+'</div></a>').join('')+'</div></div></div></article></main>';
+for(const f of otonaFixtures){
+  const url=otonaOrigin+'/blog/'+f.slug+'/';
+  const old=renderOtona(f,f.oldRelated),current=renderOtona(f,f.currentRelated);
+  const a=finalDraftSample(url,otonaOrigin,old),b=finalDraftSample(url,otonaOrigin,current);
+  assert.ok(a);assert.ok(b);
+  assert.equal(a.fullSha,b.fullSha,f.slug+' unchanged reading text');
+  assert.equal(a.excerptSha,b.excerptSha,f.slug+' unchanged Clef sample');
+  assert.ok(a.excerpt.startsWith(f.h1.replace(/<[^>]*>/g,'').trim()));
+  assert.doesNotMatch(a.excerpt,/template tag|この記事をシェアする|share shell/);
+  assert.equal(publicExcerpt(current,otonaOrigin),a.excerpt);
+  // Other sites intentionally retain the pre-existing extraction behavior.
+  const genericUrl=origin+'/blog/'+f.slug+'/';
+  assert.notEqual(finalDraftSample(genericUrl,origin,old)?.fullSha,finalDraftSample(genericUrl,origin,current)?.fullSha);
+  // Test a genuine body and title edit, and an in-body anchor label edit.
+  assert.notEqual(finalDraftSample(url,otonaOrigin,renderOtona(f,f.currentRelated,f.bodyHtml.replace(/<p>/,'<p>追加の具体的な説明。')))?.fullSha,a.fullSha);
+  assert.notEqual(finalDraftSample(url,otonaOrigin,renderOtona(f,f.currentRelated,f.bodyHtml,f.h1.replace('</h1>','（追記）</h1>')))?.fullSha,a.fullSha);
+  assert.notEqual(finalDraftSample(url,otonaOrigin,renderOtona(f,f.currentRelated,f.bodyHtml.replace(/(<a\b[^>]*>)/,'$1資料の補足：')))?.fullSha,a.fullSha);
+  assert.equal(finalDraftSample(url,otonaOrigin,'<meta name="robots" content="noindex">'+current),null);
+  assert.equal(finalDraftSample(url,otonaOrigin,renderOtona(f,f.currentRelated,'<p>a@example.com</p>'+f.bodyHtml)),null);
+  assert.equal(finalDraftSample(url,otonaOrigin,renderOtona(f,f.currentRelated,'<p>短い本文。</p>')),null);
+  assert.equal(finalDraftSample(url,otonaOrigin,current.replace('class="share-section"','class="unknown-share"')),null);
+  assert.equal(finalDraftSample(url,otonaOrigin,current.replace('<div class="prose">','<div class="prose"></div><div class="prose">')),null);
+  assert.equal(finalDraftSample(url,otonaOrigin,current.replace('class="prose"','data-fake=\'class="prose"\' class="not-prose"')),null);
+}
+
 const kaerimichiHeaderFixture =
   '<header class="site"><a>帰り道 masthead noise</a></header>' +
   '<main><nav class="scene-breadcrumb">site navigation noise</nav>' +
