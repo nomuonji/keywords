@@ -512,8 +512,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       base.attempted+=batch.length;
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
-        if(!s||'failure' in s){
-          if(s&&'failure' in s)renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
+        const failure=s?.failure;
+        if(!s||typeof failure==='string'){
+          if(typeof failure==='string')renderDiagnostics[failure]=(renderDiagnostics[failure]??0)+1;
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
         const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
