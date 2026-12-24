@@ -6,6 +6,16 @@ export const CLEF_REPAIR_POLICY = 'clef-repair-v2';
 export const hasCompatibleRepairEvidence = (version: unknown): boolean => version === 'clef-repair-v1' || version === CLEF_REPAIR_POLICY;
 export const CLEF_REPAIR_RUBRIC = 'reader-value-v3';
 export const CLEF_REPAIR_MAX_VALUE_RISK = 0.15;
+// The old Whisky EN detail extractor could select a related card instead of
+// the requested record. Historic receipts on these routes cannot prove the
+// current body until the corrected extractor actually observes and scores it.
+export function requiredPublicExtractorVersion(url:string):string|undefined {
+  try{
+    const u=new URL(url);
+    if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';
+  }catch{}
+  return undefined;
+}
 const DAY = 86_400_000;
 const deferrals = new Set(['render_unavailable','content_changed','rubric_unconfirmed']);
 const hash = /^[0-9a-f]{64}$/;
@@ -105,9 +115,11 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     if (held.has(key)) continue;
     const v = visits.get(key), observation = v?.routingObservation;
     const visited = Date.parse(v?.at ?? ''), scored = Date.parse(v?.scoredAt ?? '');
+    const requiredExtractorVersion=requiredPublicExtractorVersion(q.url);
     let reason: Reason | undefined;
     if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
     else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;
+    else if (requiredExtractorVersion&&(q.bodyExtractorVersion!==requiredExtractorVersion||v?.bodyExtractorVersion!==requiredExtractorVersion)) reason = 'public_text_unverified';
     else if (v?.scoreRubricVersion !== CLEF_REPAIR_RUBRIC) reason = 'rubric_unconfirmed';
     else if (observation?.inventorySeenAt !== e.capturedAt) reason = 'not_in_observed_inventory';
     else if (Number.isFinite(observation.lastKnownReleaseAt) && observation.lastKnownReleaseAt! > visited) reason = 'release_after_observation';

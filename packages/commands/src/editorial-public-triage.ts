@@ -1,14 +1,14 @@
 import { createHash } from 'node:crypto';
-import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
-export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number};
+export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string};
 export function adaptiveScanLimit(n:number,backlog:number){
   // Discovery must not slow down merely because editorial work is queued.
   void backlog;
   return Math.min(64,scanLimit(n)*4);
 }
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
 type RenderFetchResult={ok:true;url:string;excerpt:string;fullSha:string;excerptSha:string}|{ok:false;failure:RenderFailure};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
@@ -327,9 +327,98 @@ function miaiDiagramLabels(svg:string):string {
   }
   return root&&stack.length===0&&textStart===-1?' '+labels.join(' ')+' ':' ';
 }
+// Whisky From Japan's detail pages keep the actual record in main and place
+// catalog card articles at the end. The cards must not replace the record.
+type WhiskyDirectElement={name:string;start:number;bodyStart:number;bodyEnd:number;end:number;classes:string[]};
+function whiskyDirectElements(html:string):WhiskyDirectElement[]|null {
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const voids=new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr']);
+  const stack:{name:string;start:number;bodyStart:number;classes:string[]}[]=[];
+  const out:WhiskyDirectElement[]=[];
+  let match:RegExpExecArray|null, end=0;
+  while((match=tags.exec(html))!==null){
+    const name=match[1].toLowerCase(),tag=match[0];
+    if(stack.length===0&&html.slice(end,match.index).trim())return null;
+    if(/^<\//.test(tag)){
+      if(voids.has(name))return null;
+      const opening=stack.pop();
+      if(!opening||opening.name!==name)return null;
+      if(stack.length===0){out.push({...opening,bodyEnd:match.index,end:tags.lastIndex});end=tags.lastIndex;}
+      continue;
+    }
+    const classes:string[]=[];
+    const attrs=tag.slice(match[1].length+1).matchAll(/\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g);
+    for(const attr of attrs)if(attr[1].toLowerCase()==='class')classes.push(...(attr[2]??attr[3]??attr[4]??'').split(/\s+/));
+    if(voids.has(name)||/\/\s*>$/.test(tag)){
+      if(stack.length===0){out.push({name,start:match.index,bodyStart:tags.lastIndex,bodyEnd:tags.lastIndex,end:tags.lastIndex,classes});end=tags.lastIndex;}
+      continue;
+    }
+    stack.push({name,start:match.index,bodyStart:tags.lastIndex,classes});
+  }
+  return stack.length===0&&!html.slice(end).trim()?out:null;
+}
+function whiskyEnDetailBody(html:string,pathname:string):string|null {
+  // Preserve only the actual source note and specification panels, not all
+  // asides. Remove the same potentially private/active content as publicBody.
+  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const canon=Array.from(safe.matchAll(/<link\s+rel="canonical"\s+href="([^"]+)"\s*\/?\s*>/gi));
+  if(canon.length!==1||canon[0][1].replace(/\/+$/,'')!=='https://whisky-en.antonbase.com'+pathname.replace(/\/+$/,''))return null;
+  const headers=stripGlobalHeaders(safe);if(headers.malformed)return null;
+  const mains=Array.from(headers.html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
+  if(mains.length!==1||!/^<main\s+class="container site-main"\s+id="main">/.test(mains[0][0]))return null;
+  const main=mains[0][1],children=whiskyDirectElements(main);if(!children||children[0]?.name!=='p'||!children[0].classes.includes('ad-disclosure'))return null;
+  const whole=(body:string,e:WhiskyDirectElement)=>body.slice(e.start,e.end);
+  const inner=(body:string,e:WhiskyDirectElement)=>body.slice(e.bodyStart,e.bodyEnd);
+  const heading=(body:string,e:WhiskyDirectElement)=>decode(inner(body,e).replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim();
+  const firstH2=(body:string)=>{const nodes=whiskyDirectElements(body);return nodes?.[0]?.name==='h2'?heading(body,nodes[0]):null;};
+  // An aside inside primary reading content may carry necessary warnings or evidence.
+  // Only the explicitly selected top-level source note/panels and known related shelf are handled separately.
+  const validPrimary=(body:string)=>!/<\/?(?:article|aside)\b/i.test(body);
+  const onlyKnownRelated=(body:string,tail:WhiskyDirectElement[])=>{
+    if(tail.length!==1)return false;
+    const e=tail[0];
+    if(e.name==='p'&&e.classes.includes('empty'))return true;
+    if(e.name!=='div'||!e.classes.includes('grid'))return false;
+    const cards=whiskyDirectElements(inner(body,e));
+    return !!cards&&cards.length>0&&cards.every(card=>card.name==='article'&&card.classes.includes('card')&&card.classes.includes('card--bottle'));
+  };
+  if(/^\/distillery\/[a-z0-9-]+\/?$/.test(pathname)){
+    const locate=(v:string)=>children.map((e,i)=>e.name==='h2'&&heading(main,e)===v?i:-1).filter(i=>i>=0);
+    const v=locate('Visiting'),d=locate('Details'),r=locate('Bottles in this database');
+    if(children[1]?.name!=='h1'||children.filter(e=>e.name==='h1').length!==1||v.length!==1||d.length!==1||r.length!==1||!(v[0]<d[0]&&d[0]<r[0]))return null;
+    const before=children.slice(0,r[0]),notes=before.filter(e=>e.name==='aside');
+    if(notes.length!==1||!notes[0].classes.includes('source-note')||notes[0].start>=children[v[0]].start)return null;
+    const tail=children.slice(r[0]+1);
+    if(!onlyKnownRelated(main,tail))return null;
+    const reading=before.map(e=>e===notes[0]?inner(main,e):whole(main,e)).join(' ');
+    return validPrimary(reading)?reading:null;
+  }
+  if(/^\/whisky\/[a-z0-9-]+\/?$/.test(pathname)){
+    if(children.length!==4)return null;
+    const [disclosure,hero,layout,related]=children;
+    if(hero.name!=='div'||!hero.classes.includes('bottle-hero')||layout.name!=='div'||!layout.classes.includes('record-layout')||related.name!=='section'||!related.classes.includes('record-related'))return null;
+    const h=inner(main,hero);
+    const relatedBody=inner(main,related),relatedChildren=whiskyDirectElements(relatedBody);
+    if([...h.matchAll(/<h1\b[^>]*>[\s\S]*?<\/h1\s*>/gi)].length!==1||
+      !relatedChildren||relatedChildren[0]?.name!=='h2'||heading(relatedBody,relatedChildren[0])!=='Same region and type'||
+      !onlyKnownRelated(relatedBody,relatedChildren.slice(1)))return null;
+    const body=inner(main,layout),parts=whiskyDirectElements(body);
+    if(!parts||parts.length!==2||parts[0].name!=='div'||!parts[0].classes.includes('record-main')||parts[1].name!=='aside'||!parts[1].classes.includes('record-aside'))return null;
+    const side=inner(body,parts[1]),panels=whiskyDirectElements(side);
+    if(!panels||panels.length!==3||panels.some(e=>e.name!=='section'||!e.classes.includes('record-panel'))||
+      firstH2(inner(side,panels[0]))!=='Specification'||firstH2(inner(side,panels[1]))!=='Official source'||firstH2(inner(side,panels[2]))!=='Where to buy outside Japan')return null;
+    const reading=[whole(main,disclosure),h,inner(body,parts[0]),inner(side,panels[0]),inner(side,panels[1])].join(' ');
+    return validPrimary(reading)?reading:null;
+  }
+  return null;
+}
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
+  if(origin&&pathname!==undefined&&requiredPublicExtractorVersion(origin+pathname)) {
+    const reading=whiskyEnDetailBody(html,pathname);
+    return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
+  }
   const miaiBlog=origin==='https://miai.antonbase.com'&&allowMain&&(pathname===undefined?/<div\b[^>]*\bclass\s*=\s*["'](?:prose|share-section|related-posts)["']/i.test(html):/^\/blog\/[^/]+\/?$/.test(pathname));
   const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,(match,name:string)=>miaiBlog&&name.toLowerCase()==='svg'?miaiDiagramLabels(match):' ');
   const headerResult=stripGlobalHeaders(safe);
@@ -436,6 +525,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
     const visible=inventory.filter(u=>articleRoute(u)!=='utility');
+    const expectedExtractorByKey=new Map(visible.map(u=>[canonicalKey(u),requiredPublicExtractorVersion(u)]));
+    const needsExtractorReview=(v:Visit)=>{const version=expectedExtractorByKey.get(v.key);return !!version&&v.bodyExtractorVersion!==version;};
     const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
     const finish=(result:EditorialTriage)=>options.queueRouting?
       prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
@@ -444,7 +535,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
     // Restore previously evicted queue entries from the retained per-URL score ledger.
     const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
-    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk});}
+    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{})});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
@@ -453,8 +544,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
     // Make previously successful unversioned rows available to the same bounded
     // rotation. Do not bypass the existing 7-day retry for a recorded failure.
-    const rotationVisits=options.queueRouting?visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC?
-      {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v):visits;
+    const rotationVisits=visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&
+      ((options.queueRouting&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC)||needsExtractorReview(v))?
+      {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v);
     const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors);
     // A verified release may leave the bounded, portfolio-wide Task feed before
     // its page gets a post-release slot. Use already retained positive receipts,
@@ -478,8 +570,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
     const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
-      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
-      qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk});
+      // Version is attached only after a real render with a scored (or exact
+      // same-version reusable) body. Never backfill a historical card receipt.
+      const bodyExtractorVersion=requiredPublicExtractorVersion(url);
+      const extraction=bodyExtractorVersion&&scoreRubricVersion===CLEF_REPAIR_RUBRIC?{bodyExtractorVersion}:{};
+      remember(url,{fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk,claimRisk,scoredAt,...extraction,...(scoreRubricVersion?{scoreRubricVersion}:options.queueRouting?{unavailable:true,pendingScoreReason:'rubric_unconfirmed'} as const:{})});
+      qmap.set(canonicalKey(url),{url,excerptSha:s.excerptSha,observedAt:capturedAt,valueRisk,claimRisk,...extraction});
     };
     let reason:string|undefined,localStopCause:string|undefined, cursor=base.cursor;
     const routeCursors={...base.routeCursors!};
@@ -517,7 +613,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
-        const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
+        const expectedExtractor=requiredPublicExtractorVersion(u);
+        const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&(!expectedExtractor||old.bodyExtractorVersion===expectedExtractor);
         if(sameText&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&
           (!options.queueRouting||old.scoreRubricVersion===CLEF_REPAIR_RUBRIC)){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt,old.scoreRubricVersion);base.reused!++;continue;
