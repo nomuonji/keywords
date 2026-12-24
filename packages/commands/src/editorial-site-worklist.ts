@@ -41,7 +41,7 @@ function verifiedPendingEditReceipt(task:any,taskId:string,url:string,row:any,no
     if(h?.event!=='draft_editorial_pass_pending_release'||h.actor!==claim.actor||!validDate(h.at)||
       Date.parse(h.at)<Date.parse(claim.claimedAt)||Date.parse(h.at)>now||typeof h.detail!=='string')continue;
     let p:any;try{p=JSON.parse(h.detail);}catch{continue;}
-    if(!sameKeys(p,['schema','siteId','taskId','canonicalUrl','workerRun','claim','taskRevisionBefore','source','final','rubricVersion','clef']))continue;
+    if(!sameKeys(p,['schema','siteId','taskId','canonicalUrl','workerRun','claim','taskRevisionBefore','source','final','requestExcerptSha','rubricVersion','clef']))continue;
     const cc=p.claim,src=p.source,fin=p.final,clef=p.clef;
     if(p.schema!=='clef-edit-pass/v1'||p.siteId!==task.siteId||p.taskId!==taskId||p.canonicalUrl!==url||
       p.workerRun!==claim.runId||!sameKeys(cc,['actor','runId','claimedAt','expiresAt'])||
@@ -49,6 +49,7 @@ function verifiedPendingEditReceipt(task:any,taskId:string,url:string,row:any,no
       !Number.isSafeInteger(p.taskRevisionBefore)||p.taskRevisionBefore+1!==task.revision||
       !sameKeys(src,['observedAt','excerptSha'])||src.observedAt!==row.observedAt||src.excerptSha!==row.excerptSha||
       !sameKeys(fin,['fullSha','excerptSha'])||!sha256(fin.fullSha)||!sha256(fin.excerptSha)||
+      !sha256(p.requestExcerptSha)||p.requestExcerptSha!==fin.excerptSha||
       p.rubricVersion!==CLEF_REPAIR_RUBRIC||!isNativeRepairRubric(clef)||
       !Array.isArray(clef.results)||clef.results.length!==1)continue;
     const result=clef.results[0];
