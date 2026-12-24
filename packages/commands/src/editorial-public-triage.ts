@@ -260,10 +260,76 @@ function otonaReadingBody(article:string):string|null {
   if(!/<(?:p|h2|table|ul|ol)\b/i.test(body))return null;
   return headlines[0][1]+' '+body;
 }
-function publicBody(html:string,allowMain=true,origin?:string):{excerpt:string;fullSha:string}|null {
+// Miai's BlogPost has the H1/date in .title, the Markdown and FAQ in
+// the .prose slot, then automatic sharing and related cards. Do not include
+// changing card titles in another article's cache identity. Keep date and FAQ.
+function miaiReadingBody(article:string):string|null {
+  const containers=directDivs(article);
+  if(!containers)return null;
+  const prose=containers.filter(d=>d.classes.includes('prose'));
+  if(prose.length!==1)return null;
+  const inner=article.slice(prose[0].bodyStart,prose[0].bodyEnd),children=directDivs(inner);
+  if(!children)return null;
+  const titles=children.filter(d=>d.classes.includes('title'));
+  const shares=children.filter(d=>d.classes.includes('share-section'));
+  const recommendations=children.filter(d=>d.classes.includes('related-posts'));
+  if(titles.length!==1||shares.length!==1||recommendations.length>1||
+    titles[0].end>=shares[0].start||recommendations.some(d=>d.start<shares[0].end)||
+    inner.slice(0,titles[0].start).trim())return null;
+  const tail=inner.slice(shares[0].end,recommendations[0]?.start??inner.length)
+    + (recommendations[0]?inner.slice(recommendations[0].end):'');
+  // Any content after the share boundary outside the known related card is
+  // unexpected; don't silently drop it.
+  if(tail.trim())return null;
+  const header=inner.slice(titles[0].bodyStart,titles[0].bodyEnd);
+  const headings=Array.from(header.matchAll(/<h1\b[^>]*>[\s\S]*?<\/h1\s*>/gi));
+  const headerDivs=directDivs(header);
+  if(headings.length!==1||!headerDivs||headerDivs.filter(d=>d.classes.includes('date')).length!==1||
+    !/<time\b/i.test(header))return null;
+  const body=inner.slice(titles[0].end,shares[0].start);
+  if(!/<(?:p|h2|table|ul|ol)\b/i.test(body))return null;
+  return header+' '+body;
+}
+// Known Miai Markdown diagrams are inline SVG role=img with literal text
+// labels. Preserve only these visible labels, never SVG attributes or markup.
+// If unexpected SVG content or visibility rules appear, keep the existing
+// SVG removal behavior rather than guessing at what is visible.
+function miaiDiagramLabels(svg:string):string {
+  const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const allowed=new Set(['svg','rect','path','text','g','line','circle','polyline','polygon','ellipse']);
+  const labels:string[]=[];
+  const stack:string[]=[];
+  let textStart=-1,match:RegExpExecArray|null,root=false;
+  while((match=tags.exec(svg))!==null){
+    const name=match[1].toLowerCase(),tag=match[0],closing=/^<\//.test(tag);
+    if(!allowed.has(name))return ' ';
+    if(closing){
+      if(stack.pop()!==name)return ' ';
+      if(name==='text'){
+        const label=svg.slice(textStart,match.index);
+        if(textStart<0||label.includes('<'))return ' ';
+        labels.push(label);textStart=-1;
+      }
+      continue;
+    }
+    if(textStart>=0)return ' ';
+    const attrs=Array.from(tag.slice(match[1].length+1).matchAll(/\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g));
+    if(attrs.some(a=>/^(?:display|visibility|opacity|style|hidden|aria-hidden|class|id|clip-path|mask)$/i.test(a[1])))return ' ';
+    if(!root){
+      if(name!=='svg'||!attrs.some(a=>a[1].toLowerCase()==='role'&&(a[2]??a[3]??a[4])==='img'))return ' ';
+      root=true;
+    }
+    if(/\/\s*>$/.test(tag)){if(name==='text')return ' ';continue;}
+    stack.push(name);
+    if(name==='text')textStart=tags.lastIndex;
+  }
+  return root&&stack.length===0&&textStart===-1?' '+labels.join(' ')+' ':' ';
+}
+function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
-  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const miaiBlog=origin==='https://miai.antonbase.com'&&allowMain&&(pathname===undefined?/<div\b[^>]*\bclass\s*=\s*["'](?:prose|share-section|related-posts)["']/i.test(html):/^\/blog\/[^/]+\/?$/.test(pathname));
+  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,(match,name:string)=>miaiBlog&&name.toLowerCase()==='svg'?miaiDiagramLabels(match):' ');
   const headerResult=stripGlobalHeaders(safe);
   if(headerResult.malformed)return null;
   const clean=headerResult.html;
@@ -282,6 +348,13 @@ function publicBody(html:string,allowMain=true,origin?:string):{excerpt:string;f
       // Fail closed for this known article layout if its boundaries drift.
       return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
     }
+  }
+  if(miaiBlog){
+    if(articles.length!==1||!mainMatch)return null;
+    const {start,end}=extracted.ranges[0];
+    if(!mainMatch[1].includes(clean.slice(start,end)))return null;
+    const reading=miaiReadingBody(articles[0]);
+    return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
   let mainPrimary:string|undefined;
   if((allowMain||structured)&&mainMatch){
@@ -342,7 +415,7 @@ export function publicExcerpt(html:string,origin?:string){return publicBody(html
 // no reads, scoring or writes. The caller screens the final build for privacy.
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string){
   if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility')return null;
-  const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin);
+  const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname);
   return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
 }
 async function readBounded(res:Response) {
@@ -421,7 +494,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return null;
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
           if(!res.ok||!res.headers.get('content-type')?.includes('text/html')||/noindex/i.test(res.headers.get('x-robots-tag')??''))return null;
-          const body=publicBody(await readBounded(res),articleRoute(url)==='article',new URL(url).origin);
+          const body=publicBody(await readBounded(res),articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname);
           return body?{url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
         }catch{return null;}
       }));

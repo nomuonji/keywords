@@ -64,6 +64,77 @@ for(const f of otonaFixtures){
   assert.equal(finalDraftSample(url,otonaOrigin,current.replace('class="prose"','data-fake=\'class="prose"\' class="not-prose"')),null);
 }
 
+
+// Miai's actual immutable/current rendered article pairs: editable body and
+// date/FAQ identical; related-card title (changed by a different article) differs.
+const miaiOrigin='https://miai.antonbase.com';
+type MiaiFixture={url:string;html:string;expectedFull:string;expectedExcerpt:string};
+const miaiFixtures=JSON.parse(readFileSync(new URL('./fixtures/miai-article-shells.json',import.meta.url),'utf8')) as {
+  pairs:{slug:string;oldHtml:string;currentHtml:string;oldLegacyFull:string;currentLegacyFull:string;oldLegacyExcerpt:string;currentLegacyExcerpt:string;expectedFull:string;expectedExcerpt:string}[];
+  film:MiaiFixture;scene:MiaiFixture;
+};
+for(const f of miaiFixtures.pairs){
+  const url=miaiOrigin+'/blog/'+f.slug+'/';
+  const a=finalDraftSample(url,miaiOrigin,f.oldHtml),b=finalDraftSample(url,miaiOrigin,f.currentHtml);
+  assert.ok(a);assert.ok(b);assert.equal(a.fullSha,f.expectedFull);assert.equal(a.excerptSha,f.expectedExcerpt);
+  assert.deepEqual(b,a,'unchanged reading text must not be re-scored after recommendation changes');
+  assert.equal(publicExcerpt(f.currentHtml,miaiOrigin),b.excerpt);
+  assert.match(a.excerpt,/Aug 26, 2026 ／最終更新 Dec 17, 2026/);
+  assert.match(a.excerpt,/よくある質問/);
+  assert.doesNotMatch(a.excerpt,/この記事をシェアする|𝕏 f L 関連記事/);
+  assert.notEqual(f.oldLegacyFull,f.currentLegacyFull);
+  assert.notEqual(f.oldLegacyExcerpt,f.currentLegacyExcerpt);
+  // Exact old behavior retained on a different origin.
+  const ordinaryUrl=origin+'/blog/'+f.slug+'/';
+  assert.equal(finalDraftSample(ordinaryUrl,origin,f.oldHtml)?.fullSha,f.oldLegacyFull);
+  assert.equal(finalDraftSample(ordinaryUrl,origin,f.currentHtml)?.fullSha,f.currentLegacyFull);
+  assert.equal(finalDraftSample(ordinaryUrl,origin,f.oldHtml)?.excerptSha,f.oldLegacyExcerpt);
+  assert.equal(finalDraftSample(ordinaryUrl,origin,f.currentHtml)?.excerptSha,f.currentLegacyExcerpt);
+  // Genuine title, time, body, inline anchor, or FAQ edits change identity.
+  for(const changed of [
+    f.currentHtml.replace('</h1>','（追記）</h1>'),
+    f.currentHtml.replace('Dec 17, 2026','Dec 18, 2026'),
+    f.currentHtml.replace(/<p>/,'<p>追加された具体的な説明。'),
+    f.currentHtml.replace(/(<a href="https:[^"]+">)/,'$1資料の補足：'),
+    f.currentHtml.replace('</dd>','確認事項を追記。</dd>')
+  ]){
+    assert.notEqual(changed,f.currentHtml);
+    const c=finalDraftSample(url,miaiOrigin,changed);assert.ok(c);assert.notEqual(c.fullSha,b.fullSha);
+  }
+  assert.deepEqual(finalDraftSample(url,miaiOrigin,f.currentHtml.replace('この記事をシェアする','共有ボタンの表示変更')),b);
+  assert.equal(finalDraftSample(url,miaiOrigin,'<meta content="noindex,follow" name="robots">'+f.currentHtml),null);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.replace(/<p>/,'<p>reader@example.com ')),null);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.replace('class="share-section"','class="unknown-share"')),null);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.replace('class="prose"','data-fake=\'class="prose"\' class="not-prose"')),null);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.replace('<div class="prose"','<div class="prose"></div><div class="prose"')),null);
+  const share=f.currentHtml.indexOf('<div class="share-section"');
+  const related=f.currentHtml.indexOf('<div class="related-posts"');
+  assert.ok(share>0&&related>share);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.slice(0,related)+'<p>末尾の本文が移動した。</p>'+f.currentHtml.slice(related)),null);
+  const titleEnd=f.currentHtml.indexOf('</time> </span> </div> </div>')+'</time> </span> </div> </div>'.length;
+  assert.ok(titleEnd>100&&titleEnd<share);
+  assert.equal(finalDraftSample(url,miaiOrigin,f.currentHtml.slice(0,titleEnd)+'<p>短い本文。</p>'+f.currentHtml.slice(share)),null);
+  assert.equal(finalDraftSample(url,'https://other.antonbase.com',f.currentHtml),null);
+}
+const film=miaiFixtures.film;
+const filmSample=finalDraftSample(film.url,miaiOrigin,film.html);
+assert.ok(filmSample);
+// Exact reproduction of the #66 source_text Clef record, no model calls.
+assert.equal(filmSample.fullSha,film.expectedFull);
+assert.equal(filmSample.excerptSha,film.expectedExcerpt);
+assert.match(filmSample.excerpt,/Ａ 人 Ｂ 通路 壁/);
+assert.notEqual(finalDraftSample(film.url,miaiOrigin,film.html.replace('>壁</text>','>右壁</text>'))?.fullSha,filmSample.fullSha);
+const privateDiagram=film.html.replace('>壁</text>','>reader@example.com</text>');
+assert.equal(finalDraftSample(film.url,miaiOrigin,privateDiagram),null);
+const malformedDiagram=film.html.replace('<rect width="330"', '<rect data-fake="<text>PRIVATE-ATTR</text>" width="330"');
+const noAttrSample=finalDraftSample(film.url,miaiOrigin,malformedDiagram);
+assert.deepEqual(noAttrSample,filmSample);assert.doesNotMatch(noAttrSample?.excerpt??'',/PRIVATE-ATTR/);
+const scene=miaiFixtures.scene;
+const sceneSample=finalDraftSample(scene.url,miaiOrigin,scene.html);
+assert.ok(sceneSample);assert.equal(sceneSample.fullSha,scene.expectedFull);assert.equal(sceneSample.excerptSha,scene.expectedExcerpt);
+assert.equal(publicExcerpt(scene.html,miaiOrigin),sceneSample.excerpt);
+console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identity, other origin and scene unchanged, noindex/private/short/malformed boundaries tested');
+
 const kaerimichiHeaderFixture =
   '<header class="site"><a>帰り道 masthead noise</a></header>' +
   '<main><nav class="scene-breadcrumb">site navigation noise</nav>' +
