@@ -103,7 +103,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
         !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
         !verification.has(t.deploymentVerification?.status)){quarantine();continue;}
-      if(t.status==='in_progress'&&t.deliveryHandoff?.state==='none'&&Array.isArray(t.history)){
+      if(t.status==='in_progress'&&t.deliveryHandoff?.state==='none'&&Array.isArray(t.history)&&
+        !hasRecordedSeoTaskRefusal(t)&&!['review_required','refused','handed_off'].includes(t.gitOperationCheckpoint?.phase)){
         for(const k of keys){
           if(!scoredKeys.has(k))continue;
           const row=raw.queue.find(q=>keyFor(q.url)===k);
