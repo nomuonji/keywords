@@ -78,7 +78,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const row={url,observedAt:seenAt,excerptSha:sha,valueRisk:.18,claimRisk:.32};
  const raw:any={status:'sampled',inventoryCount:1,capturedAt:capture,queue:[row],visits:[{key,at:seenAt,scoredAt:seenAt,fullSha:sha,excerptSha:sha,valueRisk:.18,claimRisk:.32,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:capture}}],queueRouting:{policyVersion:'clef-repair-v1',rubricVersion:'reader-value-v3',capturedAt:capture,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
  const task={siteId:site,status:'superseded',targetUrls:[url],history:[{event:'ready'}],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}};
- const doc=(o:any=task,n=1)=>({document:{name:'projects/p/databases/d/documents/seoTasks/'+n,fields:Object.fromEntries(Object.entries(o).map(([k,v])=>[k,field(v)]))},readTime:time});
+ const doc=(o:any=task,n:any=1)=>({document:{name:'projects/p/databases/d/documents/seoTasks/'+n,fields:Object.fromEntries(Object.entries(o).map(([k,v])=>[k,field(v)]))},readTime:time});
  let calls=0;
  const lookup=(response:any,triage=raw)=>siteEditorialWorklist(site,origin,triage,async q=>{
    calls++;assert.equal(q.structuredQuery.where.fieldFilter.value.stringValue,site);assert.equal(q.structuredQuery.limit,100);return response;
@@ -112,6 +112,37 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    fail(await lookup([doc()],{...raw,visits:[{...raw.visits[0],...defect}]}));
  }
  fail(await lookup([doc()],{...raw,queueRouting:{...raw.queueRouting,heldScoreKeys:[key],manualHoldKeys:[key],heldInScope:1}}));
+ // A same-version native Clef result may leave only the editing queue while its
+ // claimed task is still awaiting release. It never increments current public passes.
+ const claimedAt='2026-12-22T11:50:00Z',expiresAt='2026-12-22T13:00:00Z',reviewAt='2026-12-22T11:55:00Z';
+ const clef={mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+   primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.14,claimRisk:.22}]};
+ const proof={schema:'clef-edit-pass/v1',siteId:site,taskId:'99',canonicalUrl:url,workerRun:'run-pass',
+   claim:{actor:'agent-pass',runId:'run-pass',claimedAt,expiresAt},taskRevisionBefore:7,
+   source:{observedAt:seenAt,excerptSha:sha},final:{fullSha:'2'.repeat(64),excerptSha:'3'.repeat(64)},requestExcerptSha:'3'.repeat(64),
+   rubricVersion:'reader-value-v3',clef};
+ const passingTask={...task,status:'in_progress',revision:8,executionClaim:proof.claim,deliveryHandoff:{state:'none'},
+   history:[{event:'draft_editorial_pass_pending_release',actor:'agent-pass',at:reviewAt,detail:JSON.stringify(proof)}]};
+ const passed=await lookup([doc(passingTask,99)]);
+ assert.deepEqual(passed.passedAwaitingRelease,[{url,valueRisk:.14,claimRisk:.22}]);
+ assert.deepEqual(passed.activeReviewQueue,[]);
+ assert.equal(passed.counts.actionable,0);
+ assert.equal(passed.counts.clefPassCurrent,0,'an edit pass is not a public/current pass');
+ const invalidProofs=[
+   {...proof,source:{...proof.source,excerptSha:'f'.repeat(64)}},
+   {...proof,taskRevisionBefore:6},
+   {...proof,workerRun:'other-run'},
+   {...proof,clef:{...clef,results:[{valueRisk:.15001,claimRisk:.22}]}},
+ ];
+ for(const badProof of invalidProofs){
+   const bad={...passingTask,history:[{...passingTask.history[0],detail:JSON.stringify(badProof)}]};
+   assert.deepEqual((await lookup([doc(bad,99)])).passedAwaitingRelease,[],
+     'mismatched or failing evidence must not remove a row');
+ }
+ const arbitrary={...passingTask,history:[{...passingTask.history[0],detail:'completed / score was .14'}]};
+ assert.deepEqual((await lookup([doc(arbitrary,99)])).passedAwaitingRelease,[],
+   'arbitrary history prose is not a typed receipt');
+
  const before=calls;await lookup([],{...raw,queueRouting:{...raw.queueRouting,heldLookupComplete:true,releaseLookupComplete:true}});
  await lookup([],{...raw,queue:[]});assert.equal(calls,before);
  fail(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('offline')},now));
