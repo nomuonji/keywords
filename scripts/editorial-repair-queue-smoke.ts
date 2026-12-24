@@ -326,3 +326,81 @@ for(const bad of [
   assert.deepEqual(get(wrongRubric,later).counts,expected(0,2,0,0));
   console.log('Whisky EN legacy detail receipts wait for real corrected native score; hold, budget, cooldown and old rubric remain fail closed');
 }
+
+// A completed cohort may otherwise carry old card receipts through the normal
+// cooldown without fetching; neither an old pass nor an old failure is current.
+{
+  const whiskyOrigin='https://whisky-jp.antonbase.com';
+  const ua=whiskyOrigin+'/whisky/hakushu-12/',ub=whiskyOrigin+'/whisky/jameson/';
+  const urls=[ua,ub],keys=new Set(urls.map(canonicalKey)),cleared=new Set<string>();
+  const day=Date.parse('2026-12-23T21:59:40Z'),later=day+DAY,at=new Date(day).toISOString(),nextAt=new Date(later).toISOString();
+  const aFixture=readFileSync(new URL('./fixtures/whisky-jp-hakushu-12-main.html',import.meta.url),'utf8');
+  const bFixture=readFileSync(new URL('./fixtures/whisky-jp-jameson-main.html',import.meta.url),'utf8');
+  const actualBodies=new Map([[ua,aFixture],[ub,bFixture]]);
+  const newA=finalDraftSample(ua,whiskyOrigin,aFixture)!,newB=finalDraftSample(ub,whiskyOrigin,bFixture)!;
+  const oldHash='8415886a0ba9650bd2394678fb1e96e14a412a340e616c37fa6ab046dab6138a';
+  const mkRow=(u:string,i:number)=>({url:u,observedAt:at,excerptSha:oldHash,valueRisk:i===0?.10:.40,claimRisk:.20});
+  const old:EditorialTriage=prepareEditorialQueueEvidence({
+    status:'sampled',capturedAt:at,cursor:null,inventoryCount:2,attempted:2,scored:2,
+    queue:urls.map(mkRow),visits:urls.map((u,i)=>({key:canonicalKey(u),at,scoredAt:at,fullSha:oldHash,excerptSha:oldHash,
+      valueRisk:i===0?.10:.40,claimRisk:.20,scoreRubricVersion:CLEF_REPAIR_RUBRIC})),
+  },keys,cleared,undefined,flags,true,canonicalKey);
+  const skipped=prepareEditorialQueueEvidence({...old,status:'skipped',capturedAt:nextAt,attempted:0,scored:0,reason:'recently_checked_or_deferred'},keys,cleared,undefined,flags,true,canonicalKey,old);
+  assert.deepEqual(get(skipped,later).counts,expected(0,2,0,0));
+  assert.ok(get(skipped,later).recheckSample.every(x=>x.reason==='public_text_unverified'));
+  assert.equal(requiredPublicExtractorVersion(ua),'whisky-jp-detail-v1');
+  assert.equal(requiredPublicExtractorVersion(ub),'whisky-jp-detail-v1');
+  assert.equal(requiredPublicExtractorVersion(whiskyOrigin+'/article/japanese-whisky-vs-scotch/'),undefined);
+  assert.equal(requiredPublicExtractorVersion('https://whisky-en.antonbase.com/distillery/asaka/'),'whisky-en-detail-v1');
+  assert.equal(requiredPublicExtractorVersion('https://whisky-jp.antonbase.com/distillery/glenrothes/'),undefined);
+  let fetchCount=0,providerCount=0,returnOld=false,renderFails=false;
+  const mock:typeof fetch=async(input,init)=>{
+    if(init?.method==='POST'){
+      providerCount++;
+      const excerpts=JSON.parse(String(init.body)).excerpts as string[];
+      assert.ok(excerpts.every(e=>e===newA.excerpt||e===newB.excerpt));
+      const values=excerpts.map(e=>e.includes('白州12年')?.10:.40);
+      return reply(values,returnOld?{rubricVersion:'unverified-old'}:{});
+    }
+    fetchCount++;
+    const html=actualBodies.get(path(input));assert.ok(html);
+    return new Response(renderFails?'unavailable':html,{status:renderFails?503:200,headers:{'content-type':'text/html'}});
+  };
+  const runner=(time:number,config={freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only'})=>createEditorialTriage(config,mock,()=>new Date(time));
+  const noFree=await createEditorialTriage({},mock,()=>new Date(later))(whiskyOrigin,urls,old,{complete:true,queueRouting:flags});
+  assert.deepEqual(get(noFree,later).counts,expected(0,2,0,0));
+  assert.equal(fetchCount,0);assert.equal(providerCount,0);
+  const held=await runner(later)(whiskyOrigin,urls,old,{complete:true,blockedKeys:keys,queueRouting:flags});
+  assert.deepEqual(get(held,later).counts,expected(0,0,0,2));assert.equal(fetchCount,0);assert.equal(providerCount,0);
+  const noBudget=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only',budgetDay:'2026-12-23'},mock,()=>new Date(later))(whiskyOrigin,urls,old,{complete:true,limit:2,queueRouting:flags});
+  assert.deepEqual(get(noBudget,later).counts,expected(0,2,0,0));assert.equal(providerCount,0);assert.equal(noBudget.scored,0);
+  const beforeFresh=fetchCount;
+  const fresh=await runner(later)(whiskyOrigin,urls,old,{complete:true,limit:2,queueRouting:flags});
+  assert.equal(fetchCount-beforeFresh,2);assert.equal(providerCount,1);assert.equal(fresh.scored,2);assert.equal(fresh.reused,0);
+  assert.deepEqual(get(fresh,later).counts,expected(1,0,1,0));
+  for(const u of urls){
+    const receipt=fresh.visits!.find(v=>v.key===canonicalKey(u))!,row=fresh.queue.find(x=>x.url===u)!;
+    assert.equal(receipt.bodyExtractorVersion,'whisky-jp-detail-v1');assert.equal(row.bodyExtractorVersion,receipt.bodyExtractorVersion);
+    assert.equal(receipt.fullSha,u===ua?newA.fullSha:newB.fullSha);assert.equal(row.excerptSha,u===ua?newA.excerptSha:newB.excerptSha);
+  }
+  const beforeCooldown=fetchCount,postBefore=providerCount;
+  const cooldown=await runner(later+DAY)(whiskyOrigin,urls,fresh,{complete:true,queueRouting:flags});
+  assert.equal(fetchCount,beforeCooldown);assert.equal(providerCount,postBefore);assert.deepEqual(get(cooldown,later+DAY).counts,expected(1,0,1,0));
+  const noMarker={...fresh,queue:fresh.queue.map(({bodyExtractorVersion,...v})=>v),visits:fresh.visits!.map(({bodyExtractorVersion,...v})=>v)};
+  const sameBodyNoMarker=await runner(later+DAY)(whiskyOrigin,urls,noMarker,{complete:true,queueRouting:flags});
+  assert.equal(sameBodyNoMarker.reused,0);assert.equal(sameBodyNoMarker.scored,2);assert.equal(providerCount,postBefore+1);
+  assert.deepEqual(get({...fresh,queue:fresh.queue.map(q=>({...q,bodyExtractorVersion:'wrong'}))},later).counts,expected(0,2,0,0));
+  assert.deepEqual(get({...fresh,visits:fresh.visits!.map(v=>({...v,bodyExtractorVersion:'wrong'}))},later).counts,expected(0,2,0,0));
+  renderFails=true;
+  const providerBeforeFail=providerCount,failed=await runner(later)(whiskyOrigin,urls,old,{complete:true,queueRouting:flags});
+  assert.equal(providerCount,providerBeforeFail);assert.equal(failed.attempted,2);assert.deepEqual(get(failed,later).counts,expected(0,2,0,0));
+  const beforeRetry=fetchCount;renderFails=false;
+  const cooling=await runner(later+DAY)(whiskyOrigin,urls,failed,{complete:true,queueRouting:flags});
+  assert.equal(fetchCount,beforeRetry);assert.equal(cooling.attempted,0);assert.equal(providerCount,providerBeforeFail);
+  returnOld=true;
+  const wrongRubric=await runner(later)(whiskyOrigin,urls,old,{complete:true,queueRouting:flags});
+  assert.equal(wrongRubric.scored,0);assert.ok(wrongRubric.visits!.every(v=>!v.bodyExtractorVersion));
+  assert.ok(wrongRubric.queue.every(v=>!v.bodyExtractorVersion));
+  assert.deepEqual(get(wrongRubric,later).counts,expected(0,2,0,0));
+  console.log('Whisky JP legacy detail receipts wait for real corrected native score; hold, budget, cooldown and old rubric remain fail closed');
+}
