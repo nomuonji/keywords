@@ -9,7 +9,9 @@ export function adaptiveScanLimit(n:number,backlog:number){
   return Math.min(64,scanLimit(n)*4);
 }
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence};
+type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
+type RenderFetchResult={ok:true;url:string;excerpt:string;fullSha:string;excerptSha:string}|{ok:false;failure:RenderFailure};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -484,24 +486,35 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // A render miss or a reused page needs no inference. Fill vacant slots only
     // from this site's already selected URLs, never across origins or runs.
     const samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[],sinceReceipt:string[]=[];
+    const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
     for(let offset=0;offset<selected.length;){
       if(stopCause()){reason='run_budget_or_provider_stop';break;}
       const batch=selected.slice(offset,offset+MAX_PAGES-samples.length);
       offset+=batch.length;sinceReceipt.push(...batch);
       // bounded parallel public fetches, no auth headers, no redirects
-      const fetched=await Promise.all(batch.map(async url=>{
+      const fetched=await Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
         try{
-          if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return null;
+          if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return {ok:false,failure:'sensitive_path_excluded'};
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
-          if(!res.ok||!res.headers.get('content-type')?.includes('text/html')||/noindex/i.test(res.headers.get('x-robots-tag')??''))return null;
-          const body=publicBody(await readBounded(res),articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname);
-          return body?{url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
-        }catch{return null;}
+          if(!res.ok)return {ok:false,failure:res.status>=300&&res.status<400?'http_3xx':res.status>=400&&res.status<500?'http_4xx':res.status>=500&&res.status<600?'http_5xx':'http_other'};
+          if(!res.headers.get('content-type')?.includes('text/html'))return {ok:false,failure:'non_html'};
+          if(/noindex/i.test(res.headers.get('x-robots-tag')??''))return {ok:false,failure:'noindex'};
+          let html:string;
+          try{html=await readBounded(res);}catch(error){
+            const code=error instanceof Error?error.message:'';
+            return {ok:false,failure:code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error'};
+          }
+          const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname);
+          return body?{ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:{ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
+        }catch(error){
+          return {ok:false,failure:error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error'};
+        }
       }));
       base.attempted+=batch.length;
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
-        if(!s){
+        if(s.ok===false){
+          renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
         const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
@@ -577,6 +590,6 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const sorted=[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url));
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at));
     const done=base.scored+(base.reused??0);
-    return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...((localStopCause??stopCause())?{stopCause:localStopCause??stopCause()}:{}),...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
+    return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,queue:sorted,visits:latest,...(Object.keys(renderDiagnostics).length?{renderDiagnostics}:{ }),...((localStopCause??stopCause())?{stopCause:localStopCause??stopCause()}:{}),...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
   }
 }
