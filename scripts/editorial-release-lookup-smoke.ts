@@ -117,3 +117,109 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  fail(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('offline')},now));
  console.log('site-scoped editorial worklist: ok');
 }
+
+import { editorialCohortSites, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence, EDITORIAL_COHORT_LIMIT } from '../packages/commands/src/editorial-site-worklist.js';
+import { createEditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/commands/src/editorial-repair-queue.js';
+
+{
+ const roster=Array.from({length:26},(_,i)=>({id:'site-'+String(i).padStart(2,'0')}));
+ // Each site gets both a group and an independent, singleton turn. Even a
+ // permanently capped neighbor cannot prevent a smaller site's own turn.
+ const groups=new Set<string>(),solo=new Set<string>();
+ for(let day=0;day<52;day++){
+   const chosen=editorialCohortSites([...roster].reverse(),day);
+   assert.ok(chosen.length<=6);
+   for(const site of chosen)(day%2?solo:groups).add(site.id);
+ }
+ assert.equal(groups.size,26);assert.equal(solo.size,26);
+ const scope={id:'wiki-bungu',repository:'owner/bungu',productionUrl:'https://bungu.antonbase.com/'};
+ const job={id:'job-world',repository:'owner/job-world',productionUrl:'https://job.antonbase.com/'};
+ const other={id:'other-site',repository:'owner/other',productionUrl:'https://other.antonbase.com/'};
+ const scopes=[scope,job,other];
+ const body=editorialCohortQuery(scopes.map(s=>s.id));
+ assert.equal(body.structuredQuery.limit,VERIFIED_RELEASE_LOOKUP_LIMIT);
+ assert.equal(EDITORIAL_COHORT_LIMIT,200);
+ assert.deepEqual(body.structuredQuery.where.fieldFilter,{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:scopes.map(s=>({stringValue:s.id}))}}});
+ // No extra queries, no status filter: cancelled, active and verified rows
+ // must all share the exact snapshot; the existing mixed100 is still bounded.
+ assert.equal(body.structuredQuery.select.fields.length,8);
+ assert.throws(()=>editorialCohortQuery(['a','a']));
+ const at='2026-12-22T12:00:00Z',now=Date.parse(at);
+ const url=scope.productionUrl+'blog/pen-care/',refusal=scope.productionUrl+'blog/refused/',active=scope.productionUrl+'blog/active/';
+ const old=scope.productionUrl+'blog/old/',pending=scope.productionUrl+'blog/pending/';
+ const base=(target:string,site=scope)=>({siteId:site.id,repo:site.repository,status:'cancelled',targetUrls:[target],history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}});
+ const release=(target:string,checkedAt:string)=>({...base(target),...valid(checkedAt,target)});
+ const recent=release(url,'2026-12-21T12:00:00Z'),older=release(old,'2026-12-01T12:00:00Z');
+ const hold={...base(refusal),history:[{event:'permission_denied'}]};
+ const running={...base(active),status:'in_progress'};
+ const unverified={...base(pending),status:'completed'};
+ const legacy='https://job-world.pages.dev/jobs/kumihimo-braider',mapped=job.productionUrl+'jobs/kumihimo-braider';
+ const receiptAt='2026-12-20T12:00:00Z',rsha='a'.repeat(40),dsha='b'.repeat(40);
+ const alias={...base(legacy,job),status:'completed',resultCommitSha:rsha,deploymentVerification:{
+   status:'verified',checkedAt:receiptAt,productionUrl:job.productionUrl,deployedCommitSha:dsha,detail:'not authority',
+   legacyPagesAliasBinding:{version:1,mode:'identity_only',siteId:job.id,repository:job.repository,
+    resultCommitSha:rsha,deployedCommitSha:dsha,observedDeploymentSha:'c'.repeat(40),
+    productionUrl:job.productionUrl,checkedAt:receiptAt,observedAt:'2026-12-21T12:00:00Z',
+    aliasOrigin:'https://job-world.pages.dev',targets:[{sourceUrl:legacy,targetUrl:mapped}]}}};
+ const make=(t:any,id:number,readTime=at)=>({document:{name:'projects/p/databases/d/documents/seoTasks/'+id,
+   fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime});
+ const rows=[recent,older,hold,running,unverified,alias].map((row,i)=>make(row,i+1));
+ const e=readEditorialCohort(rows,scopes,now);
+ assert.equal(e.status,'sampled');assert.equal(e.documentCount,6);
+ const b=e.bySite.get(scope.id)!,j=e.bySite.get(job.id)!;
+ assert.ok(b.valid&&j.valid&&e.bySite.get(other.id)!.valid);
+ assert.deepEqual([...b.blocked].sort(),[refusal,active,pending].map(canonicalKey).sort());
+ assert.deepEqual([...b.manual],[canonicalKey(refusal)]);
+ assert.equal(b.releases.get(canonicalKey(url)),Date.parse(recent.deploymentVerification.checkedAt));
+ assert.equal(j.releases.size,0);assert.ok(j.blocked.has(canonicalKey(mapped)));
+ assert.equal(editorialMixedTaskEvidence(alias,job,now)?.releases.size,0);
+ assert.equal(editorialMixedTaskEvidence({...recent,repo:'wrong/repo'},scope,now),null);
+ assert.equal(editorialMixedTaskEvidence({...recent,targetUrls:['https://other.example/blog/pen/']},scope,now),null);
+ assert.equal(editorialMixedTaskEvidence({...recent,deploymentVerification:{...recent.deploymentVerification,productionUrl:'https://other.example/'}},scope,now),null);
+ const oldCheckpoint={...base(old)} as any;delete oldCheckpoint.gitOperationCheckpoint;
+ const oldKnown=readEditorialCohort([make(oldCheckpoint,10)],scopes,now).bySite.get(scope.id)!;
+ assert.ok(oldKnown.valid);assert.ok(oldKnown.blocked.has(canonicalKey(old)));assert.equal(oldKnown.releases.size,0);
+ const empty=readEditorialCohort([{readTime:at}],scopes,now);
+ assert.ok(empty.bySite.get(scope.id)?.valid);
+ const cap=readEditorialCohort(Array.from({length:200},(_,i)=>make(recent,i+1)),scopes,now);
+ assert.equal(cap.status,'capped');assert.equal(cap.bySite.size,0);
+ for(const invalid of [[],[rows[0],rows[0]],[rows[0],make({...recent,siteId:'unknown'},99)],[{...rows[0],skippedResults:1}],
+  [{...rows[0],done:true},rows[1]],[{...rows[0],readTime:'2026-12-22T11:00:00Z'}],
+  [{...rows[0],readTime:'2026-12-22T12:00:00.2Z'},rows[1]]]){
+   const bad=readEditorialCohort(invalid,scopes,now);assert.equal(bad.status,'unavailable');assert.equal(bad.bySite.size,0);
+ }
+ assert.equal(readEditorialCohort([rows[0],{...rows[1],readTime:'2026-12-22T12:00:00.1Z'}],scopes,now).status,'sampled');
+ for(const bad of [
+   {...alias,repo:'wrong/repo'},{...alias,deploymentVerification:{...alias.deploymentVerification,legacyPagesAliasBinding:null}},
+   {...alias,history:null},{...alias,status:'unrecognized'},{...alias,targetUrls:[]}
+ ]){
+   const partial=readEditorialCohort([rows[0],make(bad,99)],scopes,now);
+   assert.equal(partial.status,'sampled');assert.ok(partial.bySite.get(scope.id)?.valid);assert.equal(partial.bySite.get(job.id)?.valid,false);
+ }
+ // Recent release precedence actually restores a cooled-down URL to the
+ // existing audit. Unchanged text still reuses its score and older releases
+ // cannot cause an additional Clef call. Incomplete site flags never expose
+ // actionable rows, while exact cohort flags allow the true current failure.
+ let clock=Date.parse('2026-12-20T12:00:00Z'),calls=0;
+ const text='Compare opening times and the actual qualification requirements before choosing a course. The official terms determine who can book. '.repeat(10);
+ const triage=createEditorialTriage({tokenProvider:async()=> 'test-only',freeOnly:'confirmed-free'},async(input,init)=>{
+   if(init?.method==='POST'){calls++;return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:[{valueRisk:.25,claimRisk:.2}]});}
+   return new Response('<main><article><p>'+text+'</p></article></main>',{headers:{'content-type':'text/html'}});
+ },()=>new Date(clock));
+ const partialFlags={heldLookupComplete:false,releaseLookupComplete:false},completeFlags={heldLookupComplete:true,releaseLookupComplete:true};
+ const first=await triage(new URL(scope.productionUrl).origin,[url],undefined,{complete:true,queueRouting:partialFlags});
+ assert.equal(first.scored,1);assert.equal(calls,1);
+ clock=now;
+ const cooled=await triage(new URL(scope.productionUrl).origin,[url],first,{complete:true,queueRouting:partialFlags});
+ assert.equal(cooled.attempted,0);assert.equal(readEditorialRepairRouting(cooled,canonicalKey,clock).counts?.actionable,0);
+ const positive=editorialMixedTaskEvidence(recent,scope,now)!;
+ const restored=await triage(new URL(scope.productionUrl).origin,[url],first,{complete:true,recentVerifiedAt:positive.releases,queueRouting:completeFlags});
+ assert.equal(restored.recentReleasePriority,1);assert.equal(restored.reused,1);assert.equal(calls,1);
+ assert.equal(readEditorialRepairRouting(restored,canonicalKey,clock).counts?.actionable,1);
+ const outOfCohort=prepareEditorialQueueEvidence(restored,new Set([canonicalKey(url)]),new Set(),positive.releases,partialFlags,true,canonicalKey);
+ assert.equal(readEditorialRepairRouting(outOfCohort,canonicalKey,clock).counts?.actionable,0);
+ const nonRecent=await triage(new URL(scope.productionUrl).origin,[url],first,{complete:true,recentVerifiedAt:new Map([[canonicalKey(url),Date.parse(older.deploymentVerification.checkedAt)]]),queueRouting:completeFlags});
+ assert.equal(nonRecent.recentReleasePriority,0);assert.equal(nonRecent.attempted,0);assert.equal(calls,1);
+ console.log('daily site cohort: read bounds, fair rotation, exact release priority, hold/refusal/alias and partial evidence tested');
+}

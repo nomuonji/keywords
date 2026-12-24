@@ -26,6 +26,152 @@ function validField(x:any):boolean {
 const unavailable=()=>({status:'unavailable' as const,activeReviewQueue:[]});
 const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)&&Number.isFinite(Date.parse(s));
 
+
+const fields=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification'];
+type Scope={id:string;repository?:string;productionUrl:string};
+type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
+function scopedKey(url:unknown,origin:string):string {
+  if(typeof url!=='string')throw Error('bad target');
+  const u=new URL(url);
+  if(u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.hash||u.search)throw Error('target scope');
+  const key=canonicalKey(u.href);
+  if(!key)throw Error('bad canonical key');
+  return key;
+}
+function decodeTask(d:any):any {
+  if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name))throw Error('invalid task document');
+  if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
+    fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
+    !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
+  return Object.fromEntries(fields.filter(k=>Object.hasOwn(d.fields,k)).map(k=>[k,value(d.fields[k])]));
+}
+// Shared exact target and receipt validator. In a complete daily cohort require
+// the registered repository too; local legacy worklist keeps its conservative
+// known-target quarantine semantics.
+function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
+  const origin=new URL(site.productionUrl).origin;
+  if(t.siteId!==site.id||!Array.isArray(t.targetUrls)||!t.targetUrls.length||
+    (strictRepo&&(!site.repository||t.repo!==site.repository)))throw Error('task scope');
+  const alias=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
+    ? verifiedLegacyPagesTargets(t,site.id,site.repository??'',site.productionUrl,now):null;
+  const keys=t.targetUrls.map((url:string)=>scopedKey(alias?.targets.get(url)??url,origin));
+  const blocked=new Set<string>(),manual=new Set<string>(),releases=new Map<string,number>();
+  const identityOnly=new Set<string>();
+  if(alias?.mode==='identity_only')for(const target of alias.targets.values()){
+    const k=scopedKey(target,origin);identityOnly.add(k);blocked.add(k);
+  }
+  const quarantine=(valid=false):Evidence=>{
+    for(const k of keys)blocked.add(k);
+    return {keys,blocked,manual,releases,valid};
+  };
+  if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
+    !verification.has(t.deploymentVerification?.status))return quarantine();
+  // Older records legitimately omit this optional checkpoint. The existing
+  // worklist quarantines their known targets; do not let this documented shape
+  // make unrelated URLs permanently inaccessible. It yields no release proof.
+  if(t.gitOperationCheckpoint===undefined)return quarantine(true);
+  if(!(t.gitOperationCheckpoint===null||phases.has(t.gitOperationCheckpoint?.phase)))return quarantine();
+  const refusal=hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required';
+  if(refusal)for(const k of keys)manual.add(k);
+  if(active.has(t.status)||refusal||((t.status==='completed'||t.gitOperationCheckpoint?.phase==='handed_off')&&t.deploymentVerification.status!=='verified'))
+    for(const k of keys)blocked.add(k);
+  if(t.deploymentVerification.status==='verified'){
+    // Superseded legacy rows are known holds, never release evidence. Even a
+    // perfectly shaped historical receipt cannot establish present eligibility.
+    if(t.status==='superseded'){
+      try{validateVerifiedReleaseTasks([{...t,status:'completed'}],now);}catch{return quarantine();}
+      if(strictRepo){try{scopedKey(t.deploymentVerification.productionUrl,origin);}catch{return quarantine();}}
+      return quarantine(true);
+    }
+    try {
+      validateVerifiedReleaseTasks([t],now);
+      if(strictRepo)scopedKey(t.deploymentVerification.productionUrl,origin);
+    }catch{return quarantine();}
+    for(const k of keys)if(!identityOnly.has(k))releases.set(k,Date.parse(t.deploymentVerification.checkedAt));
+  }
+  return {keys,blocked,manual,releases,valid:true};
+}
+export const EDITORIAL_COHORT_LIMIT=200;
+// Stable rotation: cohorts cover the roster every ceil(N/6) group days;
+// interleaved singleton days ensure a large capped neighbor cannot starve a
+// smaller site forever. A site with >=200 of its own rows stays partial.
+export function editorialCohortSites<T extends {id:string}>(sites:T[],utcDay:number):T[] {
+  const sorted=[...sites].sort((a,b)=>a.id.localeCompare(b.id));
+  if(!sorted.length)return [];
+  const step=Math.floor(utcDay/2);
+  if(utcDay%2===1)return [sorted[step%sorted.length]];
+  const group=step%Math.ceil(sorted.length/6);
+  return sorted.slice(group*6,group*6+6);
+}
+export function editorialCohortQuery(siteIds:string[]) {
+  if(!siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length)throw Error('invalid cohort');
+  return {structuredQuery:{from:[{collectionId:'seoTasks'}],
+    where:{fieldFilter:{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:siteIds.map(stringValue=>({stringValue}))}}}},
+    select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_COHORT_LIMIT}};
+}
+function absorb(target:Evidence,source:Evidence){
+  for(const k of source.blocked)target.blocked.add(k);
+  for(const k of source.manual)target.manual.add(k);
+  for(const [k,at] of source.releases)target.releases.set(k,Math.max(target.releases.get(k)??0,at));
+  target.valid=target.valid&&source.valid;
+}
+const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
+// One all-status projection, no fallback reads. Any ambiguous envelope/scope
+// fails the whole cohort; a malformed known-site row invalidates that site.
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now){
+  const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
+  try{
+    const docs=extractVerifiedReleaseDocuments(response);
+    if(docs.length>=EDITORIAL_COHORT_LIMIT)return {status:'capped' as const,bySite,documentCount:docs.length};
+    const rows=response as any[],readTime=rows.at(-1)?.readTime;
+    // Firestore explicitly guarantees earlier documents are unchanged through
+    // a later monotonically increasing RunQuery readTime. Reject out-of-order,
+    // stale/future and premature-done streams, rather than invent completeness.
+    const timestamp=(x:unknown)=>{
+      if(!validDate(x)||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(x)||Date.parse(x)<readStartedAt-1000||Date.parse(x)>now+1000)throw Error('invalid query readTime');
+      const [whole,fraction='']=x.slice(0,-1).split('.');
+      return whole+'.'+fraction.padEnd(9,'0');
+    };
+    let previous='';
+    for(const [i,r] of rows.entries()){
+      const at=timestamp(r.readTime);
+      if(at<previous||(r.done===true&&i!==rows.length-1))throw Error('inconsistent cohort snapshot');
+      previous=at;
+    }
+    const ids=new Set<string>();let collection:string|undefined;
+    for(const site of sites){
+      const e=blank();
+      try{if(!site.repository||!site.id)throw Error('missing registry identity');scopedKey(site.productionUrl,new URL(site.productionUrl).origin);}catch{e.valid=false;}
+      bySite.set(site.id,e);
+    }
+    for(const d of docs as any[]){
+      // Require unique full document names across every site before trusting
+      // any negative coverage. Unknown site identity invalidates the cohort.
+      if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
+      ids.add(d.name);
+      const parent=d.name.slice(0,d.name.lastIndexOf('/'));
+      if(collection&&collection!==parent)throw Error('inconsistent task collection');
+      collection=parent;
+      const id=d.fields?.siteId?.stringValue;
+      const site=lookup.get(id);
+      if(!site||!validField(d.fields.siteId))throw Error('unknown cohort site');
+      const result=bySite.get(id)!;
+      try{absorb(result,taskEvidence(decodeTask(d),site,Math.min(Date.parse(readTime),now),true));}
+      catch{result.valid=false;}
+    }
+    return {status:'sampled' as const,bySite,documentCount:docs.length,readTime};
+  }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null};}
+}
+// The existing mixed feed is incomplete. Only exact positive receipts from
+// known sites may affect freshness; never count coverage or a release for an
+// identity-only binding. The caller retains recorded holds separately.
+export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):Evidence|null {
+  try{
+    const e=taskEvidence(t,site,now,true);
+    if(!e.valid)return null;
+    return e;
+  }catch{return null;}
+}
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
   fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string) {
@@ -35,15 +181,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable();
     if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue};
     if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable();
-    const origin=new URL(siteUrl).origin;
-    const keyFor=(s:unknown)=>{
-      if(typeof s!=='string')throw Error('bad target');
-      const u=new URL(s);
-      if(u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.hash||u.search)throw Error('target scope');
-      return canonicalKey(u.href);
-    };
+    const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
-    const fields=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification'];
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
       select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:CAP}});
     const docs=extractVerifiedReleaseDocuments(response);
@@ -54,44 +193,12 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
     for(const d of docs as any[]){
-      if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))return unavailable();
+      const t=decodeTask(d);
+      if(ids.has(d.name))return unavailable();
       ids.add(d.name);
-      if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
-        fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k])))return unavailable();
-      // Never infer the scope of an incomplete/legacy receipt. Only exact site and URL identities
-      // permit quarantining a row locally; malformed envelopes or unknown targets stop the site.
-      if(!['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))return unavailable();
-      const t:any=Object.fromEntries(fields.filter(k=>Object.hasOwn(d.fields,k)).map(k=>[k,value(d.fields[k])]));
-      if(t.siteId!==siteId||!Array.isArray(t.targetUrls)||!t.targetUrls.length)return unavailable();
-      // Off-origin historical HTML targets are admitted only with the exact
-      // structured proof supplied by the existing internal publication verifier.
-      // Unknown, unverified or legacy prose-only aliases still fail closed.
-      const aliasProof=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
-        ? verifiedLegacyPagesTargets(t,siteId,repository??'',siteUrl,Math.min(Date.parse(readTime),Date.now()))
-        : null;
-      const keys=t.targetUrls.map((url:string)=>keyFor(aliasProof?.targets.get(url)??url));
-      // Identity-only binding proves the current repository/host identity, not
-      // the old content or its release. Quarantine the entire mapped target:
-      // it must never inherit the old release timestamp or qualify as a pass.
-      const identityOnlyKeys=new Set<string>();
-      if(aliasProof?.mode==='identity_only')
-        for(const target of aliasProof.targets.values()){
-          const k=keyFor(target);identityOnlyKeys.add(k);if(scoredKeys.has(k))holds.add(k);
-        }
-      const quarantine=()=>{for(const k of keys)if(scoredKeys.has(k))holds.add(k);};
-      if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
-        !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
-        !verification.has(t.deploymentVerification?.status)){quarantine();continue;}
-      if(active.has(t.status)||hasRecordedSeoTaskRefusal(t)||t.gitOperationCheckpoint?.phase==='review_required'||
-        ((t.status==='completed'||t.gitOperationCheckpoint?.phase==='handed_off')&&t.deploymentVerification.status!=='verified'))
-        for(const k of keys)if(scoredKeys.has(k))holds.add(k);
-      if(t.deploymentVerification.status==='verified'){
-        // A superseded task can retain an earlier verified deployment. It is not a release
-        // receipt under the completed-only contract and must not disable unrelated targets.
-        try { validateVerifiedReleaseTasks([t],Math.min(Date.parse(readTime),Date.now())); }
-        catch { quarantine();continue; }
-        for(const k of keys)if(!identityOnlyKeys.has(k))releases.set(k,Math.max(releases.get(k)??0,Date.parse(t.deploymentVerification.checkedAt)));
-      }
+      const evidence=taskEvidence(t,{id:siteId,repository,productionUrl:siteUrl},Math.min(Date.parse(readTime),Date.now()),false);
+      for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
+      for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
     }
     const visits=raw.visits.map(v=>{
       const at=releases.get(v.key);if(!at||!v.routingObservation)return v;
