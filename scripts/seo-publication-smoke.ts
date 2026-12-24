@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
-import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -19,6 +19,17 @@ assert.equal(boundLegacyPagesOrigin([legacyProject,{...legacyProject,name:'dupli
 assert.equal(boundLegacyPagesOrigin([legacyProject],{...legacyProject,domains:['job.antonbase.com']},'nomuonji/job-world','https://job.antonbase.com/'),undefined);
 assert.equal(boundLegacyPagesOrigin([legacyProject],{...legacyProject,subdomain:'preview.job-world.pages.dev'},'nomuonji/job-world','https://job.antonbase.com/'),undefined);
 const oldTarget='https://job-world.pages.dev/jobs/kumihimo-braider';
+const aliasTask={id:'legacy-job',revision:3,siteId:'wiki-job-world',repo:'nomuonji/job-world',status:'completed',
+  targetUrls:[oldTarget],resultCommitSha:'a'.repeat(40),deploymentVerification:{status:'verified',
+    checkedAt:'2026-12-11T22:44:13.259Z',productionUrl:'https://job.antonbase.com/',deployedCommitSha:'b'.repeat(40)}};
+assert.equal(needsLegacyPagesBinding(aliasTask),true);
+assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask}),true);
+assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,revision:4}),false);
+assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,repo:'other/job-world'}),false);
+assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,deploymentVerification:{...aliasTask.deploymentVerification,deployedCommitSha:'c'.repeat(40)}}),false);
+assert.equal(needsLegacyPagesBinding({...aliasTask,deploymentVerification:{...aliasTask.deploymentVerification,legacyPagesAliasBinding:{}}}),false);
+assert.equal(needsLegacyPagesBinding({...aliasTask,acceptanceChecks:[{}]}),false);
+assert.equal(needsLegacyPagesBinding({...aliasTask,targetUrls:['https://other.example/jobs/kumihimo-braider']}),false);
 assert.equal(legacyPagesHtmlTarget(oldTarget,'https://job.antonbase.com/',alias,false)?.href,'https://job.antonbase.com/jobs/kumihimo-braider');
 for (const raw of [oldTarget+'?q=x',oldTarget+'#x','https://user@job-world.pages.dev/jobs/kumihimo-braider','https://preview.job-world.pages.dev/jobs/kumihimo-braider','https://unrelated.pages.dev/jobs/kumihimo-braider','http://job-world.pages.dev/jobs/kumihimo-braider','https://job-world.pages.dev/sitemap.xml','https://job-world.pages.dev//other.example/path']) {
   assert.equal(legacyPagesHtmlTarget(raw,'https://job.antonbase.com/',alias,false),null,raw);
@@ -326,7 +337,9 @@ try {
   globalThis.fetch=async input=>{requests.push(String(input));return htmlAt(String(input));};
   await assert.rejects(publicEvidence(oldPublicTask,'https://job.antonbase.com/'),/target_outside_registered_site/);
   assert.deepEqual(requests,[]);
-  assert.match(await publicEvidence(oldPublicTask,'https://job.antonbase.com/',alias),/bound legacy Pages HTML targets/);
+  const observedAliases: {sourceUrl:string;targetUrl:string}[]=[];
+  assert.match(await publicEvidence(oldPublicTask,'https://job.antonbase.com/',alias,observedAliases),/bound legacy Pages HTML targets/);
+  assert.deepEqual(observedAliases,[{sourceUrl:oldTarget,targetUrl:'https://job.antonbase.com/jobs/kumihimo-braider'}]);
   assert.deepEqual(requests,['https://job.antonbase.com/jobs/kumihimo-braider']);
   requests.length=0;
   await assert.rejects(publicEvidence({...oldPublicTask,acceptanceChecks:[{url:oldTarget,containsText:'required text',internalLinks:[]}]},'https://job.antonbase.com/',alias),/target_outside_registered_site/);

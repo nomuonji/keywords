@@ -2,6 +2,7 @@ import { value } from '../../db/src/firestore.js';
 import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
+import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 
 const CAP=100;
@@ -27,7 +28,7 @@ const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2
 
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
-  fetchRows:(body:any)=>Promise<unknown>, now=Date.now()) {
+  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string) {
   try {
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
     if(!e||!base.counts||!e.inventoryComplete||!Array.isArray(e.manualHoldKeys)||
@@ -42,7 +43,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       return canonicalKey(u.href);
     };
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
-    const fields=['siteId','status','targetUrls','history','gitOperationCheckpoint','deploymentVerification'];
+    const fields=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification'];
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
       select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:CAP}});
     const docs=extractVerifiedReleaseDocuments(response);
@@ -62,7 +63,13 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(!['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))return unavailable();
       const t:any=Object.fromEntries(fields.filter(k=>Object.hasOwn(d.fields,k)).map(k=>[k,value(d.fields[k])]));
       if(t.siteId!==siteId||!Array.isArray(t.targetUrls)||!t.targetUrls.length)return unavailable();
-      const keys=t.targetUrls.map(keyFor);
+      // Off-origin historical HTML targets are admitted only with the exact
+      // structured proof supplied by the existing internal publication verifier.
+      // Unknown, unverified or legacy prose-only aliases still fail closed.
+      const aliasMap=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
+        ? verifiedLegacyPagesTargets(t,siteId,repository??'',siteUrl,Math.min(Date.parse(readTime),Date.now()))
+        : new Map<string,string>();
+      const keys=t.targetUrls.map((url:string)=>keyFor(aliasMap.get(url)??url));
       const quarantine=()=>{for(const k of keys)if(scoredKeys.has(k))holds.add(k);};
       if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
         !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
