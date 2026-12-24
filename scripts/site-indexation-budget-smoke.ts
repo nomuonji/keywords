@@ -15,8 +15,30 @@ function envNumber(key: string) {
 const cron = workflow.match(/- cron: '17 ([0-9,]+) \* \* \*'/);
 assert.ok(cron, 'inspection schedule must specify UTC hour slots');
 const hours = cron[1].split(',').map(Number).sort((a, b) => a - b);
-assert.deepEqual(hours, [1, 7, 13, 19], 'four 6-hourly sweeps avoid daily measurement');
+assert.deepEqual(hours, [1, 9, 13, 19], 'four scheduled sweeps, with the second after Pacific midnight quota reset');
 assert.match(scheduler, /const RUN_INTERVAL_HOURS = 6;/);
+assert.deepEqual(hours.map(hour => Math.floor(hour / 6)), [0, 1, 2, 3], 'each existing rotation slot must remain represented');
+
+// Preserve separation from the actual nominal daily measurement schedule.
+const measurement = readFileSync('.github/workflows/site-measurement.yml', 'utf8').match(/- cron: '(\d+) (\d+) \* \* \*'/);
+assert.ok(measurement, 'daily measurement cron must be known');
+assert.deepEqual([Number(measurement[1]), Number(measurement[2])], [23, 17]);
+const measurementMinutes = 17 * 60 + 23;
+assert.ok(hours.every(hour => {
+  const gap = Math.abs(hour * 60 + 17 - measurementMinutes);
+  return Math.min(gap, 1440 - gap) >= 114;
+}), 'retain existing minimum 114-minute separation from 02:23 JST measurement');
+
+// The scheduler YAML itself must not trigger an extra inspection; genuine code
+// changes on main still request normal reconciliation, and dispatch is unchanged.
+const pushBlock = workflow.match(/^  push:\n([\s\S]*?)(?=^  [a-z_]+:)/m);
+assert.ok(pushBlock, 'existing push reconciliation must remain configured');
+assert.match(pushBlock[1], /^    branches: \[main\]$/m);
+const pushPaths = [...pushBlock[1].matchAll(/^      - '([^']+)'$/gm)].map(match => match[1]);
+assert.deepEqual(pushPaths, ['scripts/site-indexation-sweep.ts', 'scripts/site-indexation-policy.ts'],
+  'only existing execution/policy code changes trigger immediate reconciliation');
+assert.ok(!pushPaths.includes('.github/workflows/site-indexation.yml'), 'schedule-only edits must not trigger an extra sweep');
+assert.match(workflow, /^  workflow_dispatch:$/m);
 
 const perRun = envNumber('SITE_INDEXATION_PROPERTY_RUN_BUDGET');
 const global = envNumber('SITE_INDEXATION_GLOBAL_RUN_BUDGET');
