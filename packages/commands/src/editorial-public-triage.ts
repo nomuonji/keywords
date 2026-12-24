@@ -10,6 +10,7 @@ export function adaptiveScanLimit(n:number,backlog:number){
 }
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
+type RenderFetchResult={ok:true;url:string;excerpt:string;fullSha:string;excerptSha:string}|{ok:false;failure:RenderFailure};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
@@ -491,30 +492,29 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       const batch=selected.slice(offset,offset+MAX_PAGES-samples.length);
       offset+=batch.length;sinceReceipt.push(...batch);
       // bounded parallel public fetches, no auth headers, no redirects
-      const fetched=await Promise.all(batch.map(async url=>{
+      const fetched=await Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
         try{
-          if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return {failure:'sensitive_path_excluded' as const};
+          if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return {ok:false,failure:'sensitive_path_excluded'};
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
-          if(!res.ok)return {failure:(res.status>=300&&res.status<400?'http_3xx':res.status>=400&&res.status<500?'http_4xx':res.status>=500&&res.status<600?'http_5xx':'http_other') as RenderFailure};
-          if(!res.headers.get('content-type')?.includes('text/html'))return {failure:'non_html' as const};
-          if(/noindex/i.test(res.headers.get('x-robots-tag')??''))return {failure:'noindex' as const};
+          if(!res.ok)return {ok:false,failure:res.status>=300&&res.status<400?'http_3xx':res.status>=400&&res.status<500?'http_4xx':res.status>=500&&res.status<600?'http_5xx':'http_other'};
+          if(!res.headers.get('content-type')?.includes('text/html'))return {ok:false,failure:'non_html'};
+          if(/noindex/i.test(res.headers.get('x-robots-tag')??''))return {ok:false,failure:'noindex'};
           let html:string;
           try{html=await readBounded(res);}catch(error){
             const code=error instanceof Error?error.message:'';
-            return {failure:(code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error') as RenderFailure};
+            return {ok:false,failure:code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error'};
           }
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname);
-          return body?{url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:{failure:'extractor_unavailable_or_insufficient_visible_text' as const};
+          return body?{ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:{ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
         }catch(error){
-          return {failure:(error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error') as RenderFailure};
+          return {ok:false,failure:error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error'};
         }
       }));
       base.attempted+=batch.length;
       for(let i=0;i<batch.length;i++){
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
-        const failure=s?.failure;
-        if(!s||typeof failure==='string'){
-          if(typeof failure==='string')renderDiagnostics[failure]=(renderDiagnostics[failure]??0)+1;
+        if(!s.ok){
+          renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
         const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha;
