@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-24",
-  "generatedAt": "2026-12-23T23:53:12.545Z",
+  "date": "2026-12-25",
+  "generatedAt": "2026-12-24T23:49:10.287Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 293
+    "historicObservations": 300
   },
   "warnings": [
     {
-      "genreId": "210900",
+      "genreId": "210904",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,19 +26,19 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "304564",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "101114",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "100002",
+      "genreId": "101972",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "100000",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "101115",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "101114",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -18942,6 +18942,485 @@
         "previousDate": "2026-12-23",
         "sameItemCount": 4,
         "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "216131",
+      "rootName": "バッグ・小物・ブランド雑貨",
+      "genreId": "568194",
+      "genreName": "セット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "auc-risecreation:10005045",
+          "rank": 1
+        },
+        {
+          "itemCode": "exception5251:10000020",
+          "rank": 2
+        },
+        {
+          "itemCode": "auc-risecreation:10004939",
+          "rank": 3
+        },
+        {
+          "itemCode": "eunicedress:10001849",
+          "rank": 4
+        },
+        {
+          "itemCode": "marieanne-8:10000570",
+          "rank": 5
+        },
+        {
+          "itemCode": "relief10:10001625",
+          "rank": 6
+        },
+        {
+          "itemCode": "ichifujiec:10000148",
+          "rank": 7
+        },
+        {
+          "itemCode": "kkbussan:10000243",
+          "rank": 8
+        },
+        {
+          "itemCode": "feiler:10034821",
+          "rank": 9
+        },
+        {
+          "itemCode": "newryork:10007023",
+          "rank": 10
+        },
+        {
+          "itemCode": "zchion:10000362",
+          "rank": 11
+        },
+        {
+          "itemCode": "dholicstyle:10088394",
+          "rank": 12
+        },
+        {
+          "itemCode": "ojagadesign:10005039",
+          "rank": 13
+        },
+        {
+          "itemCode": "purelifeshop:10000034",
+          "rank": 14
+        },
+        {
+          "itemCode": "smile88:10067330",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "565004",
+      "rootName": "光回線・モバイル通信",
+      "genreId": "200143",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bot-shop:10000018",
+          "rank": 1
+        },
+        {
+          "itemCode": "mixiofficial:10000035",
+          "rank": 2
+        },
+        {
+          "itemCode": "mixiofficial:10000050",
+          "rank": 4
+        },
+        {
+          "itemCode": "mixiofficial:10000040",
+          "rank": 5
+        },
+        {
+          "itemCode": "auhome:10000003",
+          "rank": 6
+        },
+        {
+          "itemCode": "auhome:10000040",
+          "rank": 7
+        },
+        {
+          "itemCode": "bot-shop:10000021",
+          "rank": 8
+        },
+        {
+          "itemCode": "bot-shop:10000023",
+          "rank": 9
+        },
+        {
+          "itemCode": "bot-shop:10000024",
+          "rank": 10
+        },
+        {
+          "itemCode": "bot-shop:10000019",
+          "rank": 11
+        },
+        {
+          "itemCode": "topsrs:10000929",
+          "rank": 12
+        },
+        {
+          "itemCode": "topsrs:10000899",
+          "rank": 13
+        },
+        {
+          "itemCode": "azumakousei:10003322",
+          "rank": 14
+        },
+        {
+          "itemCode": "topsrs:10000898",
+          "rank": 15
+        },
+        {
+          "itemCode": "topsrs:10000964",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-05",
+        "sameItemCount": 6,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "101164",
+      "rootName": "ホビー",
+      "genreId": "101165",
+      "genreName": "コレクション",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "auc-fukumishouji:10029566",
+          "rank": 1
+        },
+        {
+          "itemCode": "aromacoffee:10059401",
+          "rank": 2
+        },
+        {
+          "itemCode": "auc-fukumishouji:10029629",
+          "rank": 3
+        },
+        {
+          "itemCode": "rakuten-esports-shop:10000241",
+          "rank": 4
+        },
+        {
+          "itemCode": "auc-fukumishouji:10029618",
+          "rank": 5
+        },
+        {
+          "itemCode": "auc-fukumishouji:10029545",
+          "rank": 6
+        },
+        {
+          "itemCode": "auc-fukumishouji:10029613",
+          "rank": 7
+        },
+        {
+          "itemCode": "gacha-samurai:10015719",
+          "rank": 8
+        },
+        {
+          "itemCode": "rakuten-esports-shop:10000242",
+          "rank": 9
+        },
+        {
+          "itemCode": "hobbygarage:10004187",
+          "rank": 10
+        },
+        {
+          "itemCode": "exicoast02:10008030",
+          "rank": 11
+        },
+        {
+          "itemCode": "book:22197738",
+          "rank": 12
+        },
+        {
+          "itemCode": "gacha-samurai:10015720",
+          "rank": 13
+        },
+        {
+          "itemCode": "auc-fukumishouji:10029614",
+          "rank": 15
+        },
+        {
+          "itemCode": "book:22189453",
+          "rank": 16
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "566382",
+      "rootName": "おもちゃ",
+      "genreId": "213732",
+      "genreName": "花火",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "hanabi-firework:10000002",
+          "rank": 1
+        },
+        {
+          "itemCode": "choiyaru:10010120",
+          "rank": 2
+        },
+        {
+          "itemCode": "hanabi:10000280",
+          "rank": 3
+        },
+        {
+          "itemCode": "yushoudo:10000456",
+          "rank": 4
+        },
+        {
+          "itemCode": "morisige:10001792",
+          "rank": 5
+        },
+        {
+          "itemCode": "the-perfect-sports:10000333",
+          "rank": 6
+        },
+        {
+          "itemCode": "toy-manoa:10017722",
+          "rank": 7
+        },
+        {
+          "itemCode": "frogbox:10000007",
+          "rank": 8
+        },
+        {
+          "itemCode": "yushoudo:10000378",
+          "rank": 9
+        },
+        {
+          "itemCode": "yushoudo:10002669",
+          "rank": 10
+        },
+        {
+          "itemCode": "festival-plaza:10037705",
+          "rank": 11
+        },
+        {
+          "itemCode": "hanabi-firework:10000020",
+          "rank": 12
+        },
+        {
+          "itemCode": "marusou:10004936",
+          "rank": 13
+        },
+        {
+          "itemCode": "yushoudo:10002485",
+          "rank": 14
+        },
+        {
+          "itemCode": "yushoudo:10000931",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "101205",
+      "rootName": "テレビゲーム",
+      "genreId": "206062",
+      "genreName": "プレイステーション・ポータブル",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "daichugame:10007024",
+          "rank": 1
+        },
+        {
+          "itemCode": "centerwave:10000001",
+          "rank": 2
+        },
+        {
+          "itemCode": "mobileshop1:10013134",
+          "rank": 3
+        },
+        {
+          "itemCode": "wonderrex:10636523",
+          "rank": 4
+        },
+        {
+          "itemCode": "iimoreuse:10008558",
+          "rank": 5
+        },
+        {
+          "itemCode": "crossroad:10076285",
+          "rank": 6
+        },
+        {
+          "itemCode": "rowajapan:10000017",
+          "rank": 7
+        },
+        {
+          "itemCode": "pawasapo:10001554",
+          "rank": 8
+        },
+        {
+          "itemCode": "crossroad:10076282",
+          "rank": 9
+        },
+        {
+          "itemCode": "shotr-:10000085",
+          "rank": 10
+        },
+        {
+          "itemCode": "excellar:13679094",
+          "rank": 11
+        },
+        {
+          "itemCode": "kaitoriheroes:10000820",
+          "rank": 12
+        },
+        {
+          "itemCode": "kaitoriheroes:10001043",
+          "rank": 13
+        },
+        {
+          "itemCode": "bookoffonline:12695223",
+          "rank": 14
+        },
+        {
+          "itemCode": "iimoreuse:10023785",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 1
+        },
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 2
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 3
+        },
+        {
+          "itemCode": "kounotorinodvd:10009115",
+          "rank": 4
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 5
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 6
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 7
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 8
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 9
+        },
+        {
+          "itemCode": "kounotorinodvd:10009081",
+          "rank": 10
+        },
+        {
+          "itemCode": "chohou:10000092",
+          "rank": 11
+        },
+        {
+          "itemCode": "rcmdse:17012232",
+          "rank": 12
+        },
+        {
+          "itemCode": "growthstore:10000481",
+          "rank": 13
+        },
+        {
+          "itemCode": "chohou:10000093",
+          "rank": 14
+        },
+        {
+          "itemCode": "denitselect:10004411",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-24",
+        "sameItemCount": 6,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-25",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 17 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-shopsmart:10058967",
+          "rank": 1
+        },
+        {
+          "itemCode": "k-uniform-original:10004350",
+          "rank": 2
+        },
+        {
+          "itemCode": "irodori-gift:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 4
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-24",
+        "sameItemCount": 4,
+        "denominator": 4
       }
     }
   ]
