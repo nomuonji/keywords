@@ -47,6 +47,19 @@ export function createWorkflowTokenProvider(fetcher:typeof fetch=fetch,env=proce
     cached=json.value;until=clock()+120000;return cached;
   };
 }
+export function editorialRequiresLocalReview(origin:string):boolean {
+  const hostname=new URL(origin).hostname;
+  return /(?:^|\.)chon-mage\.com$/.test(hostname)||hostname==='learning-os.youfree731.workers.dev';
+}
+// This only narrows the daily task-evidence cohort, not the measurement roster.
+// Keep malformed registry origins in scope; the existing evidence validator
+// must reject uncertain identity instead of treating it as a local-only site.
+export function editorialNativeCohortSites<T extends {productionUrl:string}>(sites:T[]):T[] {
+  return sites.filter(site=>{
+    try{return !editorialRequiresLocalReview(new URL(site.productionUrl).origin);}
+    catch{return true;}
+  });
+}
 export function publicArticleUrl(raw:string,origin:string):string|null {
   try {
     const u=new URL(raw);
@@ -592,7 +605,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
-    if(/(?:^|\.)chon-mage\.com$/.test(new URL(origin).hostname)||new URL(origin).hostname==='learning-os.youfree731.workers.dev')return finish({...base,reason:'local_or_sanitized_review_required'});
+    if(editorialRequiresLocalReview(origin))return finish({...base,reason:'local_or_sanitized_review_required'});
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
     // Make previously successful unversioned rows available to the same bounded

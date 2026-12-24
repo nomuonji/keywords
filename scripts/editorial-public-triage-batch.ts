@@ -4,7 +4,7 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
@@ -101,7 +101,8 @@ try{
 // Replace the capped all-history release query with exactly one bounded,
 // all-status siteId IN query. The same rows prove both holds and releases;
 // the global active lookup remains unchanged. Out-of-cohort sites are partial.
-const cohort=editorialCohortSites(sites,Math.floor(Date.now()/86400000));
+const nativeCohortSites=editorialNativeCohortSites(sites);
+const cohort=editorialCohortSites(nativeCohortSites,Math.floor(Date.now()/86400000));
 let cohortStatus:'sampled'|'capped'|'unavailable'='unavailable',cohortCount:number|null=null;
 try{
   if(cohort.length){
@@ -117,6 +118,7 @@ try{
 }catch{/* no additional read/index/retry; never infer negative coverage */}
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortSites:cohort.map(s=>s.id),
+  cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
   recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
