@@ -20,14 +20,16 @@ function https(value:unknown): URL {
 export function verifiedLegacyPagesTargets(task: {
   siteId?:unknown; repo?:unknown; status?:unknown; targetUrls?:unknown; resultCommitSha?:unknown;
   deploymentVerification?:any;
-}, siteId:string, repository:string, productionUrl:string, now=Date.now()): Map<string,string> {
+}, siteId:string, repository:string, productionUrl:string, now=Date.now()): {mode:'release_verified'|'identity_only';targets:Map<string,string>} {
   validateVerifiedReleaseTasks([task],now);
   const v=task.deploymentVerification, raw=v.legacyPagesAliasBinding;
-  const keys=['version','siteId','repository','resultCommitSha','deployedCommitSha','productionUrl','checkedAt','observedAt','aliasOrigin','targets'];
+  const keys=['version','mode','siteId','repository','resultCommitSha','deployedCommitSha','observedDeploymentSha','productionUrl','checkedAt','observedAt','aliasOrigin','targets'];
   if(!exactKeys(raw,keys)||raw.version!==1||!repository||task.repo!==repository||raw.repository!==repository
     ||task.siteId!==siteId||raw.siteId!==siteId
     ||!fullSha(task.resultCommitSha)||raw.resultCommitSha!==task.resultCommitSha
     ||!fullSha(v.deployedCommitSha)||raw.deployedCommitSha!==v.deployedCommitSha
+    ||!fullSha(raw.observedDeploymentSha)||(raw.mode!=='release_verified'&&raw.mode!=='identity_only')
+    ||(raw.mode==='release_verified' ? raw.observedDeploymentSha!==v.deployedCommitSha : raw.observedDeploymentSha===v.deployedCommitSha)
     ||raw.productionUrl!==productionUrl||v.productionUrl!==productionUrl||raw.checkedAt!==v.checkedAt
     ||typeof raw.observedAt!=='string'||!Number.isFinite(Date.parse(raw.observedAt))
     ||Date.parse(raw.observedAt)<Date.parse(v.checkedAt)||Date.parse(raw.observedAt)>now)
@@ -50,7 +52,7 @@ export function verifiedLegacyPagesTargets(task: {
   }
   const foreign=targets.filter(t=>new URL(t).origin!==origin);
   if(foreign.length!==out.size||foreign.some(t=>!out.has(t)))throw Error('unproved alias target');
-  return out;
+  return {mode:raw.mode,targets:out};
 }
 
 export type LegacyPagesAliasBinding = SeoTaskLegacyPagesAliasBinding;

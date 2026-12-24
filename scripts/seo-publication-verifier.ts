@@ -339,10 +339,40 @@ async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = fals
     console.log(`${task.id}: no successful production deployment with matching/descendant SHA; pending.`);
     return 'pending';
   }
-  if(enrichAlias&&(deployed.sha!==task.deploymentVerification.deployedCommitSha
-      ||site.productionUrl!==task.deploymentVerification.productionUrl||!deployed.legacyPagesOrigin)){
-    console.log(`${task.id}: existing verified release/alias no longer exact; preserving historical receipt.`);
+  if(enrichAlias&&(site.productionUrl!==task.deploymentVerification.productionUrl||!deployed.legacyPagesOrigin)){
+    console.log(`${task.id}: existing production origin/alias no longer exact; preserving historical receipt.`);
     return 'skipped';
+  }
+  // On explicit exact dispatch only, a newer canonical deployment can prove
+  // the current Cloudflare project/repository/alias identity, NOT the old
+  // article or release. Keep the old verification unchanged and mark the
+  // matched paths as identity-only so the reader holds them conservatively.
+  if(enrichAlias&&deployed.sha!==task.deploymentVerification.deployedCommitSha){
+    const origin=new URL(site.productionUrl).origin;
+    const targets:{sourceUrl:string;targetUrl:string}[]=[];
+    for(const raw of task.targetUrls){
+      if(new URL(raw).origin===origin)continue;
+      const mapped=legacyPagesHtmlTarget(raw,site.productionUrl,deployed.legacyPagesOrigin,false);
+      if(!mapped||mapped.origin!==origin||mapped.pathname!==new URL(raw).pathname)return 'skipped';
+      targets.push({sourceUrl:raw,targetUrl:mapped.href});
+    }
+    if(!targets.length||!task.resultCommitSha)return 'skipped';
+    const current=await seoTaskGet({id:task.id});
+    if(!aliasEnrichmentStillCurrent(task,current))return 'skipped';
+    const old=task.deploymentVerification;
+    const binding:LegacyPagesAliasBinding={version:1,mode:'identity_only',siteId:task.siteId,
+      repository:task.repo,resultCommitSha:task.resultCommitSha,deployedCommitSha:old.deployedCommitSha!,
+      observedDeploymentSha:deployed.sha,productionUrl:site.productionUrl,checkedAt:old.checkedAt!,
+      observedAt:new Date().toISOString(),aliasOrigin:deployed.legacyPagesOrigin!,targets};
+    const unchangedVerification={status:old.status,checkedAt:old.checkedAt,productionUrl:old.productionUrl,
+      deployedCommitSha:old.deployedCommitSha,detail:old.detail};
+    try{
+      verifiedLegacyPagesTargets({...task,deploymentVerification:{...unchangedVerification,legacyPagesAliasBinding:binding}},
+        task.siteId,task.repo,site.productionUrl);
+    }catch{return 'skipped';}
+    await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification:unchangedVerification},binding);
+    console.log(`${task.id}: verified alias identity only; preserving old release and holding mapped target(s).`);
+    return 'verified';
   }
   let detail: string;
   const observedAliases: {sourceUrl:string;targetUrl:string}[] = [];
@@ -392,8 +422,8 @@ async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = fals
   let binding: LegacyPagesAliasBinding|undefined;
   if(observedAliases.length&&deployed.legacyPagesOrigin&&task.resultCommitSha){
     const candidate: LegacyPagesAliasBinding={
-      version:1,siteId:task.siteId,repository:task.repo,resultCommitSha:task.resultCommitSha,
-      deployedCommitSha:deployed.sha,productionUrl:site.productionUrl,checkedAt,observedAt,
+      version:1,mode:'release_verified',siteId:task.siteId,repository:task.repo,resultCommitSha:task.resultCommitSha,
+      deployedCommitSha:deployed.sha,observedDeploymentSha:deployed.sha,productionUrl:site.productionUrl,checkedAt,observedAt,
       aliasOrigin:deployed.legacyPagesOrigin,targets:observedAliases
     };
     try{

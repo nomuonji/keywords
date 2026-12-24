@@ -6,6 +6,7 @@ import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds, manualHoldCoverageComplete } from '../packages/commands/src/editorial-task-holds.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
@@ -36,17 +37,33 @@ do{
 if(pageToken)throw Error('site_registry_page_limit');
 const sites=registrySites;
 const blocked=new Map<string,Set<string>>(), manualHolds=new Map<string,Set<string>>();
+const aliasIncomplete=new Set<string>(),sitesById=new Map(sites.map(site=>[site.id,site]));
 const holdTaskTargets=(map:Map<string,Set<string>>,t:{siteId:string;targetUrls:string[]})=>{
   const set=map.get(t.siteId)??new Set<string>();
   for(const u of t.targetUrls){const key=canonicalKey(u);if(key)set.add(key);}
   map.set(t.siteId,set);
 };
+// Reuse the already-read task rows only. A binding with identity-only proof
+// is a canonical hold, not a release timestamp. Unknown alias scope makes
+// that site's routing incomplete; it must not silently clear a hold.
+function taskAliasProof(t:Parameters<typeof verifiedLegacyPagesTargets>[0]&{siteId:string;targetUrls:string[];repo?:unknown}){
+  const site=sitesById.get(t.siteId);
+  if(!site)return null;
+  try{
+    const origin=new URL(site.productionUrl).origin;
+    if(!t.targetUrls.some(url=>new URL(url).origin!==origin))return null;
+    const proof=verifiedLegacyPagesTargets(t,site.id,site.repository,site.productionUrl);
+    if(proof.mode==='identity_only')holdTaskTargets(blocked,{siteId:t.siteId,targetUrls:[...proof.targets.values()]});
+    return proof;
+  }catch{aliasIncomplete.add(t.siteId);return null;}
+}
 let taskLookup='complete';
 // Read the existing active queue once for the entire portfolio, not per page/site.
 for(const status of ['proposed','ready','issued','in_progress'] as const){
   try{
     // No other Task query is added: use the full result of the existing capped status query.
-    const tasks=await seoTaskEditorialHoldsRead(status);for(const t of tasks)holdTaskTargets(blocked,t);addRecordedSeoTaskHolds(manualHolds,tasks,canonicalKey);
+    const tasks=await seoTaskEditorialHoldsRead(status);for(const t of tasks){holdTaskTargets(blocked,t);taskAliasProof(t);}
+    addRecordedSeoTaskHolds(manualHolds,tasks,canonicalKey);
   }catch{taskLookup='partial';}
 }
 // Keep the prior bounded mixed-status feed only for stable refusal/review holds;
@@ -56,7 +73,10 @@ let holdFeedCount=0;
 try{
   const holdFeed=await seoTaskList({limit:100});
   holdFeedCount=holdFeed.items.length;
-  addRecordedSeoTaskHolds(manualHolds,holdFeed.items,canonicalKey);
+  addRecordedSeoTaskHolds(manualHolds,holdFeed.items.map(t=>{
+    const proof=taskAliasProof(t);
+    return proof?{...t,targetUrls:t.targetUrls.map(u=>proof.targets.get(u)??u)}:t;
+  }),canonicalKey);
 }catch{holdFeedCount=100;}
 // One bounded, separately filtered Task query identifies only authoritative
 // verified production releases. It does not determine refusal-hold completeness.
@@ -65,12 +85,17 @@ let releaseLookup:'complete'|'capped'|'unavailable'='complete',releaseLookupReas
 try{
   const now=Date.now(),feed=await seoTaskVerifiedReleaseList();
   for(const t of feed.items){
+    const proof=taskAliasProof(t);
+    if(proof)addRecordedSeoTaskHolds(manualHolds,[{...t,targetUrls:t.targetUrls.map(u=>proof.targets.get(u)??u)}],canonicalKey);
     const at=Date.parse(t.deploymentVerification.checkedAt!);
     // Keep exact release evidence for the full current-score window. The
     // separate priority function still limits preferential revisits to 14 days.
     if(now-at>30*86400000)continue;
     const map=recentVerified.get(t.siteId)??new Map<string,number>();
-    for(const u of t.targetUrls){const key=canonicalKey(u);if(key)map.set(key,Math.max(map.get(key)??0,at));}
+    for(const u of t.targetUrls){
+      if(proof?.mode==='identity_only'&&proof.targets.has(u))continue;
+      const key=canonicalKey(proof?.targets.get(u)??u);if(key)map.set(key,Math.max(map.get(key)??0,at));
+    }
     recentVerified.set(t.siteId,map);
   }
 }catch(error){
@@ -105,7 +130,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       }
       let result:EditorialTriage;
       result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:{
-        heldLookupComplete:manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),
+        heldLookupComplete:!aliasIncomplete.has(site.id)&&manualHoldCoverageComplete(taskLookup==='complete',holdFeedCount),
         releaseLookupComplete:releaseLookup==='complete',manuallyHeldKeys:manualHolds.get(site.id),
       }});
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}

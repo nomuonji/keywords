@@ -66,10 +66,18 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       // Off-origin historical HTML targets are admitted only with the exact
       // structured proof supplied by the existing internal publication verifier.
       // Unknown, unverified or legacy prose-only aliases still fail closed.
-      const aliasMap=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
+      const aliasProof=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
         ? verifiedLegacyPagesTargets(t,siteId,repository??'',siteUrl,Math.min(Date.parse(readTime),Date.now()))
-        : new Map<string,string>();
-      const keys=t.targetUrls.map((url:string)=>keyFor(aliasMap.get(url)??url));
+        : null;
+      const keys=t.targetUrls.map((url:string)=>keyFor(aliasProof?.targets.get(url)??url));
+      // Identity-only binding proves the current repository/host identity, not
+      // the old content or its release. Quarantine the entire mapped target:
+      // it must never inherit the old release timestamp or qualify as a pass.
+      const identityOnlyKeys=new Set<string>();
+      if(aliasProof?.mode==='identity_only')
+        for(const target of aliasProof.targets.values()){
+          const k=keyFor(target);identityOnlyKeys.add(k);if(scoredKeys.has(k))holds.add(k);
+        }
       const quarantine=()=>{for(const k of keys)if(scoredKeys.has(k))holds.add(k);};
       if(!states.has(t.status)||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string'||!h.event.trim())||
         !(t.gitOperationCheckpoint===null&&Object.hasOwn(d.fields.gitOperationCheckpoint,'nullValue')||phases.has(t.gitOperationCheckpoint?.phase))||
@@ -82,7 +90,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
         // receipt under the completed-only contract and must not disable unrelated targets.
         try { validateVerifiedReleaseTasks([t],Math.min(Date.parse(readTime),Date.now())); }
         catch { quarantine();continue; }
-        for(const k of keys)releases.set(k,Math.max(releases.get(k)??0,Date.parse(t.deploymentVerification.checkedAt)));
+        for(const k of keys)if(!identityOnlyKeys.has(k))releases.set(k,Math.max(releases.get(k)??0,Date.parse(t.deploymentVerification.checkedAt)));
       }
     }
     const visits=raw.visits.map(v=>{

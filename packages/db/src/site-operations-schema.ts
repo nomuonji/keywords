@@ -195,10 +195,13 @@ export type SeoTaskDeploymentVerificationStatus = 'pending' | 'verified' | 'fail
 /** Internal publication-verifier proof. Not accepted by the public Task update schema. */
 export type SeoTaskLegacyPagesAliasBinding = {
   version: 1;
+  mode: 'release_verified' | 'identity_only';
   siteId: string;
   repository: string;
   resultCommitSha: string;
   deployedCommitSha: string;
+  /** Canonical production SHA actually observed when proving the alias. */
+  observedDeploymentSha: string;
   productionUrl: string;
   checkedAt: string;
   /** Actual binding observation; may be later than an unchanged release receipt. */

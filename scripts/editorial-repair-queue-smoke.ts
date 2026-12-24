@@ -202,8 +202,8 @@ const raw=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:a
 const task={siteId,repo:repository,status:'completed',targetUrls:[old],resultCommitSha:sha1,
   history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'verified',checkedAt:seenAt,
     productionUrl:siteOrigin,deployedCommitSha:sha2,detail:'not an authority',
-    legacyPagesAliasBinding:{version:1,siteId,repository,resultCommitSha:sha1,deployedCommitSha:sha2,
-      productionUrl:siteOrigin,checkedAt:seenAt,observedAt:bindingAt,aliasOrigin:'https://job-world.pages.dev',
+    legacyPagesAliasBinding:{version:1,mode:'release_verified',siteId,repository,resultCommitSha:sha1,deployedCommitSha:sha2,
+      observedDeploymentSha:sha2,productionUrl:siteOrigin,checkedAt:seenAt,observedAt:bindingAt,aliasOrigin:'https://job-world.pages.dev',
       targets:[{sourceUrl:old,targetUrl:mapped}]}}};
 const readAt=new Date(clock+1000).toISOString();
 const fetchFixture=(value:any)=>async()=>[{document:{name:'projects/test/databases/(default)/documents/seoTasks/legacy-job',
@@ -216,6 +216,13 @@ const heldAlias=await siteEditorialWorklist(siteId,siteOrigin,raw,
 assert.equal(heldAlias.status,'site_tasks_verified');
 assert.deepEqual(heldAlias.activeReviewQueue.map(q=>q.url),[other]);
 const receipt=task.deploymentVerification, proof=receipt.legacyPagesAliasBinding;
+const identityOnly={...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,
+  mode:'identity_only',observedDeploymentSha:'c'.repeat(40)}}};
+const scoped=await siteEditorialWorklist(siteId,siteOrigin,raw,fetchFixture(identityOnly),clock+1000,repository);
+assert.equal(scoped.status,'site_tasks_verified');
+assert.deepEqual(scoped.activeReviewQueue.map(q=>q.url),[other]);
+assert.equal(identityOnly.deploymentVerification.checkedAt,receipt.checkedAt);
+assert.equal(identityOnly.deploymentVerification.deployedCommitSha,receipt.deployedCommitSha);
 for(const bad of [
   {...task,repo:'wrong/repository'},
   {...task,status:'in_progress'},
@@ -223,6 +230,8 @@ for(const bad of [
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:null,detail:'bound legacy Pages HTML targets: '+old+' -> '+mapped}},
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,repository:'wrong/repository'}}},
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,deployedCommitSha:'c'.repeat(40)}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,observedDeploymentSha:'c'.repeat(40)}}},
+  {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,mode:'identity_only'}}},
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:old,targetUrl:other}]}}},
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:'https://other.pages.dev/jobs/kumihimo-braider',targetUrl:mapped}]}}},
   {...task,deploymentVerification:{...receipt,legacyPagesAliasBinding:{...proof,targets:[{sourceUrl:old,targetUrl:'https://other.example/jobs/kumihimo-braider'}]}}},
