@@ -324,7 +324,7 @@ async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
   }
 }
 
-type PublicationResult = 'verified' | 'pending' | 'failed' | 'skipped';
+type PublicationResult = 'verified' | 'identity_only' | 'pending' | 'failed' | 'skipped';
 async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = false): Promise<PublicationResult> {
   if (task.status !== 'completed' || (task.deploymentVerification.status === 'verified' && !(enrichAlias&&needsLegacyPagesBinding(task)))) return 'skipped';
   // Enrichment is confined to the explicitly requested immutable previous release.
@@ -372,7 +372,7 @@ async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = fals
     }catch{return 'skipped';}
     await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification:unchangedVerification},binding);
     console.log(`${task.id}: verified alias identity only; preserving old release and holding mapped target(s).`);
-    return 'verified';
+    return 'identity_only';
   }
   let detail: string;
   const observedAliases: {sourceUrl:string;targetUrl:string}[] = [];
@@ -495,7 +495,8 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if (task.deploymentVerification.status !== 'verified') await verify(task, true);
   else if(needsLegacyPagesBinding(task)){
     const outcome=await verify(task,true,true);
-    if(outcome!=='verified')console.warn('Legacy Pages binding not enriched; existing verified receipt unchanged.');
+    if(outcome==='identity_only')console.log('Alias identity-only binding recorded; no current publication verification claimed.');
+    else if(outcome!=='verified')console.warn('Legacy Pages binding not enriched; existing verified receipt unchanged.');
   }
   const current = await seoTaskGet({ id });
   const site = await siteRegistryGet({ id: current.siteId });
@@ -504,7 +505,9 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
       || !await hasCompleteVerifiedReceipt(id, current, site, initialIdentity.siteId, current.siteId)) {
     throw Error('Selected SEO Task has an incomplete, changed, or mismatched verified publication receipt');
   }
-  console.log('Selected SEO Task has verified production evidence.');
+  if(current.deploymentVerification.legacyPagesAliasBinding?.mode==='identity_only')
+    console.log('Selected Task retains its prior verified production receipt. Mapped legacy targets are held; current publication was not re-verified.');
+  else console.log('Selected SEO Task has verified production evidence.');
 } else if (token) {
   if (!cloudflareAccountId || !cloudflareApiToken) {
     console.error('::error::Publication verifier is missing CLOUDFLARE_ACCOUNT_ID and/or CLOUDFLARE_API_TOKEN in the keywords Actions environment. Most sites publish via Cloudflare Pages; configure the repository variable and read-only repository secret to enable provider-specific production proof. GitHub deployments alone are not sufficient for these sites.');

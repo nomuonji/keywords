@@ -211,6 +211,17 @@ const fetchFixture=(value:any)=>async()=>[{document:{name:'projects/test/databas
 const admitted=await siteEditorialWorklist(siteId,siteOrigin,raw,fetchFixture(task),clock+1000,repository);
 assert.equal(admitted.status,'site_tasks_verified');
 assert.deepEqual(admitted.activeReviewQueue.map(q=>q.url).sort(),[mapped,other].sort());
+// Daily triage writes blockedKeys to heldScoreKeys independently of manual
+// holds. No release date is admitted for identity-only mapped targets.
+const { prepareEditorialQueueEvidence }=await import('../packages/commands/src/editorial-repair-queue.js');
+const daily=prepareEditorialQueueEvidence(raw,new Set([canonicalKey(mapped),canonicalKey(other)]),
+  new Set([canonicalKey(mapped)]),new Map(),{heldLookupComplete:true,releaseLookupComplete:true},
+  true,canonicalKey);
+assert.deepEqual(daily.queueRouting!.heldScoreKeys,[canonicalKey(mapped)]);
+assert.deepEqual(daily.queueRouting!.manualHoldKeys,[]);
+assert.equal(daily.visits!.find(v=>v.key===canonicalKey(mapped))?.routingObservation?.lastKnownReleaseAt,undefined);
+assert.deepEqual(readEditorialRepairRouting(daily,canonicalKey,clock+1000).counts,expected(1,0,0,1));
+assert.deepEqual(readEditorialRepairRouting(daily,canonicalKey,clock+1000).activeReviewQueue.map(q=>q.url),[other]);
 const heldAlias=await siteEditorialWorklist(siteId,siteOrigin,raw,
   fetchFixture({...task,history:[{event:'worker_operation_refused'}]}),clock+1000,repository);
 assert.equal(heldAlias.status,'site_tasks_verified');
