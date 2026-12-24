@@ -3,12 +3,63 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.ts';
+import {centralCheckpointAdmissionError} from '../packages/commands/src/seo-handoff-admission.ts';
 const mark='Direct-Repo-Batch: v1\n', startTag=mark+'Fresh direct receipt plan: v1\n';
 const full=s=>typeof s==='string' && /^[0-9a-f]{40}$/.test(s);
 const insist=(condition,field)=>{if(!condition)throw Error('Do not submit: '+field)};
 const same=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((x,i)=>x===b[i]);
 const equalScope=(a,b)=>same([...a].sort(),[...b].sort());
 const requiredNote=s=>typeof s==='string'&&s.trim()===s&&s.length>0&&s.length<=1800;
+// Stable ownership/write/handoff events in the existing Task/controller contracts.
+// Ordinary planner, editorial or preflight-only history is not a started write.
+const priorDeliveryEvents=new Set([
+  'worker_claimed','worker_claim_refreshed','worker_reclaimed','worker_reclaimed_checkpoint_review_required',
+  'git_operation_started','git_checkpoint_started','git_checkpoint_handoff_intent',
+  'git_started','git_handoff_intent','git_operation_handoff_intent',
+  'delivery_push_pending','delivery_branch_push_pending','delivery_handoff_ready',
+  'delivery_push_reconciled','delivery_pr_opened','delivery_merged',
+  'direct_repository_batch_pr_open','direct_repository_batch_merged'
+]);
+const invalidGitPath=p=>p.startsWith('/')||p.includes('\\')||p.includes('\0')||
+  p.split('/').some(part=>!part||part==='.'||part==='..');
+// Diagnosis only, for NEW intake before claim or article/build work. It cannot
+// authorize a lane, create claim/checkpoint args, or repair a denied operation.
+export function preflightFreshDelivery({task:t,observed:o}) {
+  const blocked=reason=>({status:'blocked',reason});
+  if(!t||!o||o.authorizedRunnerObserved!==true||o.noPriorDenialOrUncertainWrite!==true)
+    return blocked('actual authorized runner and no prior denial/uncertain write must be observed');
+  if(!['ready','issued'].includes(t.status)||t.executionClaim!==null||t.deliveryHandoff?.state!=='none'||
+      t.gitOperationCheckpoint!==null||t.recoveryRequired||!Array.isArray(t.history)||t.history.some(e=>typeof e?.event!=='string'||!e.event.trim())||
+      hasRecordedSeoTaskRefusal(t)||t.history.some(e=>priorDeliveryEvents.has(e.event)||/refus|denied|safety_write_rejected|authorization_denied/i.test(e.event)))
+    return blocked('not fresh intake: preserve and reconcile existing owner, checkpoint, handoff or refusal');
+  if(!/^[a-zA-Z0-9_-]{1,100}$/.test(t.id??'')||!Number.isSafeInteger(t.revision)||t.revision<=0||
+      typeof t.repo!=='string'||!t.repo.includes('/'))return blocked('observed task identity/revision required');
+  if(!['direct','central'].includes(o.lane)||!['prepared','verified_branch'].includes(o.transport)||
+      typeof o.actualActor!=='string'||o.actualActor.trim()!==o.actualActor||!o.actualActor||o.actualActor.length>120||!full(o.baseSha)||
+      !Array.isArray(o.paths)||o.paths.length<1||o.paths.length>50||new Set(o.paths).size!==o.paths.length||
+      !o.paths.every(p=>typeof p==='string'&&p.trim()===p&&p.length>=1&&p.length<=240))
+    return blocked('selected lane/transport, actual actor, observed base and exact paths required');
+  if(o.paths.some(invalidGitPath))return blocked('Unsafe changed path: relative Git path required');
+  if(o.ownershipScopeInspected!==true||!Array.isArray(o.knownOwnedPaths)||
+      !o.knownOwnedPaths.every(p=>typeof p==='string'&&p.length>0&&!invalidGitPath(p)))
+    return blocked('existing owner/PR and shared source scope inspection required; unknown is not unowned');
+  if(o.paths.some(path=>o.knownOwnedPaths.includes(path)))
+    return blocked('known conflicting source path: preserve existing owner and reconcile normally');
+  if(o.selectedLaneCapabilitiesObserved!==true||o.requiredValidationPlanObserved!==true)
+    return blocked('selected lane capabilities and required validation plan not established');
+  if(o.lane==='central'){
+    // This exact existing server validator is intentionally reused, not relaxed.
+    // Passing an actor label is NOT trusted authorization. Do not change the
+    // actual actor or lane to obtain an admission result after a denial.
+    const error=centralCheckpointAdmissionError({phase:'started',baseSha:o.baseSha,headSha:null,
+      paths:o.paths,detail:'offline central preflight only'},o.actualActor);
+    if(error)return blocked(error);
+  } else if(t.repo==='nomuonji/moteru-lab'){
+    return blocked('site-specific direct lane restriction');
+  }
+  return {status:'shape_preflight_ok',lane:o.lane,note:'Not authorization. Claim and actual checks/readbacks remain required in the selected existing lane.'};
+}
+
 // "observed" is attested by the executing worker from external readbacks, not derived by this helper.
 export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()}) {
   insist(t && o && o.authorizedFreshDirectTask===true && o.noPriorDenialOrUncertainWrite===true,'fresh authorized scope; stop after any denial/uncertain result');
@@ -59,6 +110,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const input=JSON.parse(readFileSync(0,'utf8'));
     if ('now' in input) throw Error('use actual time');
-    console.log(JSON.stringify(prepareDirectReceipt(input)));
+    console.log(JSON.stringify(input.stage==='preflight'?preflightFreshDelivery(input):prepareDirectReceipt(input)));
   } catch(e) { console.error(e.message); process.exitCode=1; }
 }
