@@ -114,3 +114,31 @@ assert.throws(()=>buildEditorialPortfolioReceipt({runId:'paused-not-observed',st
 
 
 console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListReads,patrolReceipt:receiptReads,dailyReceiptWriteRead:writeReads,dailyReceiptWrite:writeCalls},reductionPercent:96,writeCadence:'one compact receipt after one daily run',partial:'unknown not zero',stale:'explicit',oldRubric:'unavailable'}));
+
+
+// Additive read-only diagnostic, legacy receipts do not acquire invented zero
+// fields; invalid split or coverage is unavailable. No change in aggregate
+// completeness or one GET + one CAS PATCH cadence.
+{
+  const split={unscoredInObservedInventory:1,historicalNativeAboveThreshold:2,historicalNativeAtOrBelowThreshold:1,unknownOrIncompatible:1};
+  const flags={inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false};
+  const diagnostic=buildEditorialPortfolioReceipt({runId:'diagnostic',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',
+    roster:[roster[0]],observations:[{siteId:roster[0].id,status:'partial',capturedAt:'2026-12-22T19:00:00.000Z',coverage:'partial',counts:{actionable:0,recheck:5,clefPassCurrent:0,held:1},recheckEvidence:split,evidenceCoverage:flags}]});
+  assert.equal(diagnostic.totals,null);
+  assert.deepEqual(diagnostic.sites[0].recheckEvidence,split);
+  assert.deepEqual(diagnostic.sites[0].evidenceCoverage,flags);
+  assert.equal(receipt.sites[0].recheckEvidence,undefined);
+  assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:receipt}}),now)).status,'complete');
+  let reads=0,writes=0;
+  const read=await readEditorialPortfolioReceipt(async()=>{reads++;return {fields:{portfolioReceipt:diagnostic}}},now);
+  assert.equal(read.status,'partial');assert.equal(reads,1);
+  reads=0;await persistEditorialPortfolioReceipt(diagnostic,
+    async()=>{reads++;return {updateTime:'a'}},async(_path,_version,next)=>{writes++;return {updateTime:'b',receipt:next}});
+  assert.equal(reads,1);assert.equal(writes,1);
+  for(const changed of [
+    {...diagnostic,sites:[{...diagnostic.sites[0],recheckEvidence:{...split,historicalNativeAboveThreshold:9}}]},
+    {...diagnostic,sites:[{...diagnostic.sites[0],evidenceCoverage:null}]},
+    {...diagnostic,sites:[{...diagnostic.sites[0],coverage:'sampled'}]},
+  ]) assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:changed}}),now)).status,'unavailable');
+  console.log('Editorial compact diagnostic: legacy compatible; invalid evidence fails closed; no extra reads/writes');
+}

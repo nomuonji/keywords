@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, type RecheckEvidence, type RoutingEvidenceCoverage } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
@@ -15,6 +15,9 @@ export type EditorialPortfolioSiteObservation = {
   capturedAt: string | null;
   coverage: 'sampled' | 'partial' | 'unavailable';
   counts: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+  // Absent on legacy receipts; unknown rather than zero. This is only an observed-score split.
+  recheckEvidence?: RecheckEvidence;
+  evidenceCoverage?: RoutingEvidenceCoverage;
 };
 export type EditorialPortfolioReceipt = {
   schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
@@ -45,6 +48,17 @@ const validCount = (n: unknown): n is number => typeof n === 'number' && Number.
 const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9-][A-Za-z0-9_-]{0,99}$/.test(id) && !id.startsWith('_');
 
+function validRoutingEvidence(recheck:unknown,coverage:unknown,counts:unknown,classifiedCoverage:unknown):boolean {
+  if(!isRecord(recheck)||!isRecord(coverage)||!isRecord(counts))return false;
+  const keys=['unscoredInObservedInventory','historicalNativeAboveThreshold','historicalNativeAtOrBelowThreshold','unknownOrIncompatible'];
+  const flagKeys=['inventoryComplete','heldLookupComplete','releaseLookupComplete'];
+  if(Object.keys(recheck).length!==keys.length||!keys.every(k=>validCount(recheck[k]))||Object.keys(coverage).length!==flagKeys.length||!flagKeys.every(k=>typeof coverage[k]==='boolean'))return false;
+  const total=keys.reduce((n,k)=>n+Number(recheck[k]),0);
+  if(!validCount(total)||!validCount(counts.recheck)||!validCount(counts.held)||total!==counts.recheck)return false;
+  const expectedCoverage=counts.recheck>0||counts.held>0||!coverage.inventoryComplete||!coverage.heldLookupComplete||!coverage.releaseLookupComplete?'partial':'sampled';
+  return classifiedCoverage===expectedCoverage;
+}
+
 export function buildEditorialPortfolioReceipt(input: {
   runId: string; startedAt: string; completedAt: string;
   roster: Array<{ id: string; status: string; repository?: string | null; productionUrl?: string | null }>;
@@ -73,7 +87,10 @@ export function buildEditorialPortfolioReceipt(input: {
     const counts = o.counts && Object.values(o.counts).every(validCount) ? o.counts : null;
     const timestamp = validTime(o.capturedAt) ? o.capturedAt : null;
     const status = o.status === 'sampled' && o.coverage === 'sampled' && counts && timestamp ? 'sampled' as const : o.status === 'failed' ? 'failed' as const : 'partial' as const;
-    return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts };
+    const hasRoutingEvidence=o.recheckEvidence!==undefined||o.evidenceCoverage!==undefined;
+    if(hasRoutingEvidence&&!validRoutingEvidence(o.recheckEvidence,o.evidenceCoverage,counts,o.coverage))throw Error('invalid_routing_evidence');
+    return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts,
+      ...(status!=='failed'&&hasRoutingEvidence?{recheckEvidence:o.recheckEvidence,evidenceCoverage:o.evidenceCoverage}:{}) };
   });
   const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
   const activeSites=sites.filter(s=>s.siteStatus==='active');
@@ -138,6 +155,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
     if (site.counts !== null && (!isRecord(site.counts) || !validCount(site.counts.actionable) || !validCount(site.counts.recheck) ||
         !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
     if ((site.status === 'failed' || site.status === 'excluded') && site.counts !== null) return false;
+    if((Object.hasOwn(site,'recheckEvidence')||Object.hasOwn(site,'evidenceCoverage'))&&!validRoutingEvidence(site.recheckEvidence,site.evidenceCoverage,site.counts,site.coverage))return false;
     if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
     if (site.siteStatus === 'active' && site.status === 'excluded') return false;
     if (site.status === 'sampled' && site.counts === null) return false;

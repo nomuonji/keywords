@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt } from '../packages/commands/src/editorial-portfolio-receipt.js';
+import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
@@ -24,7 +24,7 @@ const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
 });
 if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
 const runId=randomUUID(), runStartedAt=new Date().toISOString();
-const receiptObservations: Array<{siteId:string;status:'sampled'|'partial'|'failed';capturedAt:string|null;coverage:'sampled'|'partial'|'unavailable';counts:{actionable:number;recheck:number;clefPassCurrent:number;held:number}|null}> = [];
+const receiptObservations: EditorialPortfolioSiteObservation[] = [];
 const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
@@ -164,7 +164,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
-      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts});
+      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{})});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,scoreRequestAttemptsByCardinality:result.scoreRequestAttemptsByCardinality??[0,0,0,0],releasePrioritySingletonAttempts:result.releasePrioritySingletonAttempts??0,releasePrioritySingletonScored:result.releasePrioritySingletonScored??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,renderDiagnostics:result.renderDiagnostics??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }

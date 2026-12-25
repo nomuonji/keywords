@@ -214,7 +214,6 @@ assert.equal(admitted.status,'site_tasks_verified');
 assert.deepEqual(admitted.activeReviewQueue.map(q=>q.url).sort(),[mapped,other].sort());
 // Daily triage writes blockedKeys to heldScoreKeys independently of manual
 // holds. No release date is admitted for identity-only mapped targets.
-const { prepareEditorialQueueEvidence }=await import('../packages/commands/src/editorial-repair-queue.js');
 const daily=prepareEditorialQueueEvidence(raw,new Set([canonicalKey(mapped),canonicalKey(other)]),
   new Set([canonicalKey(mapped)]),new Map(),{heldLookupComplete:true,releaseLookupComplete:true},
   true,canonicalKey);
@@ -456,4 +455,59 @@ for(const bad of [
   const wrong=await runner(later)(origin,[url],old,{complete:true,queueRouting:flags});
   assert.equal(wrong.scored,0);assert.ok(wrong.visits?.every(v=>!v.bodyExtractorVersion));
   console.log('Library dossier marker: true new native observation required, no old hash reuse, holds/cooldown/free gates unchanged');
+}
+
+
+// Reporting only: scope already computed by the existing worklist query.
+// The base snapshot remains partial and never turns historical scores into
+// current pass/fail. No additional query is made by the counts projection.
+{
+  const siteOrigin='https://books.antonbase.com', id='books', repository='owner/books';
+  const time=Date.now()-1000, capturedAt=new Date(time).toISOString();
+  const urls=['a','b','c','d','e','f'].map(x=>siteOrigin+'/library/'+x+'/');
+  const sha='a'.repeat(64), marker='library-editorial-v1';
+  const mk=(url:string,valueRisk:number,bodyExtractorVersion?:string)=>({url,observedAt:capturedAt,excerptSha:sha,valueRisk,claimRisk:.1,...(bodyExtractorVersion?{bodyExtractorVersion}:{})});
+  const queue=[mk(urls[0],.25,marker),mk(urls[1],.35,marker),mk(urls[2],.15,marker),mk(urls[3],.3),mk(urls[4],.4,marker)];
+  const raw:EditorialTriage={status:'sampled',capturedAt,cursor:null,inventoryCount:6,attempted:5,scored:5,queue,
+    visits:queue.map(q=>({key:canonicalKey(q.url),at:capturedAt,scoredAt:capturedAt,fullSha:sha,excerptSha:sha,valueRisk:q.valueRisk,claimRisk:q.claimRisk,scoreRubricVersion:CLEF_REPAIR_RUBRIC,...(q.bodyExtractorVersion?{bodyExtractorVersion:q.bodyExtractorVersion}:{}),routingObservation:{inventorySeenAt:capturedAt}})),
+    queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:CLEF_REPAIR_RUBRIC,capturedAt,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:1,heldInScope:1,heldScoreKeys:[canonicalKey(urls[4])],manualHoldKeys:[]}};
+  const base=readEditorialRepairRouting(raw,canonicalKey,time);
+  assert.deepEqual(base.counts,expected(0,5,0,1));
+  assert.deepEqual(base.recheckEvidence,{unscoredInObservedInventory:1,historicalNativeAboveThreshold:2,historicalNativeAtOrBelowThreshold:1,unknownOrIncompatible:1});
+  assert.deepEqual(base.evidenceCoverage,{inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false});
+  const task={siteId:id,repo:repository,status:'in_progress',targetUrls:[urls[1]],history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}};
+  let reads=0;
+  const readAt=new Date(time+500).toISOString();
+  const fetchFixture=async()=>{reads++;return [{document:{name:'projects/test/databases/(default)/documents/seoTasks/one',fields:Object.fromEntries(Object.entries(task).map(([key,item])=>[key,field(item)]))},readTime:readAt}]};
+  const scoped=await siteEditorialWorklist(id,siteOrigin,raw,fetchFixture,time+500,repository);
+  assert.equal(reads,1);
+  if(scoped.status!=='site_tasks_verified')throw Error('expected_scoped_worklist');
+  assert.equal(scoped.sourceCapturedAt,capturedAt);assert.equal(scoped.taskReadTime,readAt);
+  assert.equal(scoped.activeReviewQueue.length,1);
+  assert.equal(scoped.scopedRepairQueue.observation,'tracked_rows_as_of_source_capture_not_live_inventory');
+  assert.deepEqual(scoped.scopedRepairQueue.counts,expected(1,2,1,2));
+  assert.deepEqual(scoped.scopedRepairQueue.recheckEvidence,{unscoredInObservedInventory:1,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:1});
+  assert.deepEqual(scoped.scopedRepairQueue.evidenceCoverage,{inventoryComplete:true,heldLookupComplete:true,releaseLookupComplete:true});
+  assert.deepEqual(readEditorialRepairRouting(raw,canonicalKey,time).counts,expected(0,5,0,1));
+  const completeScope={...raw,queueRouting:{...raw.queueRouting!,heldLookupComplete:true,releaseLookupComplete:true}};
+  reads=0;const digest=await siteEditorialWorklist(id,siteOrigin,completeScope,fetchFixture,time,repository);
+  assert.equal(reads,0);if(digest.status!=='digest')throw Error('expected_digest_worklist');
+  assert.deepEqual(digest.scopedRepairQueue.counts,readEditorialRepairRouting(completeScope,canonicalKey,time).counts);
+  const missing=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[{readTime:readAt}],time+500,repository);
+  assert.equal(missing.status,'unavailable');assert.equal(missing.scopedRepairQueue,null);
+  for(const changed of [
+    {...raw,visits:[...raw.visits!,raw.visits![0]]},
+    {...raw,visits:raw.visits!.map((v,i)=>i===0?{...v,unavailable:true}:v)},
+    {...raw,visits:raw.visits!.map((v,i)=>i===0?{...v,scoreRubricVersion:'old'}:v)},
+    {...raw,visits:raw.visits!.map((v,i)=>i===0?{...v,excerptSha:'b'.repeat(64)}:v)},
+  ]){
+    const observed=readEditorialRepairRouting(changed,canonicalKey,time);
+    assert.deepEqual(observed.counts,base.counts);
+    assert.equal(observed.recheckEvidence?.historicalNativeAboveThreshold,1);
+    assert.equal(observed.recheckEvidence?.unknownOrIncompatible,2);
+    assert.equal(Object.values(observed.recheckEvidence!).reduce((sum,n)=>sum+n,0),observed.counts?.recheck);
+  }
+  const duplicate=readEditorialRepairRouting({...raw,queue:[...raw.queue,raw.queue[0]]},canonicalKey,time);
+  assert.equal(duplicate.counts,null);assert.equal(duplicate.recheckEvidence,null);assert.equal(duplicate.evidenceCoverage,null);
+  console.log('Editorial reporting: base unknown/partial preserved, existing scoped counts returned; no extra query');
 }

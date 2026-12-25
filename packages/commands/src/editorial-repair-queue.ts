@@ -40,11 +40,16 @@ export type QueueRoutingEvidence = {
 };
 type Reason = 'not_in_observed_inventory' | 'hold_lookup_incomplete' | 'rubric_unconfirmed' | 'public_text_unverified' | 'render_unavailable' | 'content_changed' | 'release_after_observation' | 'release_lookup_incomplete';
 export type QueueCounts = { actionable: number; recheck: number; clefPassCurrent: number; held: number };
+export type RecheckEvidence = { unscoredInObservedInventory: number; historicalNativeAboveThreshold: number; historicalNativeAtOrBelowThreshold: number; unknownOrIncompatible: number };
+export type RoutingEvidenceCoverage = { inventoryComplete: boolean; heldLookupComplete: boolean; releaseLookupComplete: boolean };
 type Routing = {
   policyVersion: typeof CLEF_REPAIR_POLICY; rubricVersion: typeof CLEF_REPAIR_RUBRIC; valueRiskMax: number;
   coverage: 'sampled' | 'partial' | 'unavailable';
   capturedAt: string | null; counts: QueueCounts | null; activeReviewQueue: ReviewCandidate[];
   recheckSample: {url:string; reason:Reason}[];
+  // Informational only, never a current pass/fail or an editorial authorization.
+  recheckEvidence: RecheckEvidence | null;
+  evidenceCoverage: RoutingEvidenceCoverage | null;
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -97,7 +102,7 @@ const nonnegativeInt = (n: unknown) => typeof n === 'number' && Number.isSafeInt
 
 export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyForUrl, now = Date.now()): Routing {
   const head = { policyVersion: CLEF_REPAIR_POLICY, rubricVersion: CLEF_REPAIR_RUBRIC, valueRiskMax: CLEF_REPAIR_MAX_VALUE_RISK } as const;
-  const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[]};
+  const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[], recheckEvidence:null, evidenceCoverage:null};
   const e = raw.queueRouting, captured = Date.parse(raw.capturedAt);
   if (!e || !hasCompatibleRepairEvidence(e.policyVersion) || e.rubricVersion !== CLEF_REPAIR_RUBRIC ||
       e.capturedAt !== raw.capturedAt || !Number.isFinite(captured) || now < captured || now - captured > 2*DAY ||
@@ -107,9 +112,11 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       e.heldScoreKeys.some(k => typeof k !== 'string' || !keyShape.test(k)) || new Set(e.heldScoreKeys).size !== e.heldScoreKeys.length ||
       !Array.isArray(raw.queue) || !Array.isArray(raw.visits) || raw.inventoryCount === 0) return unknown;
   const held = new Set(e.heldScoreKeys);
-  const visits = new Map(raw.visits.map(v => [v.key, v]));
+  const visits = new Map<string,NonNullable<EditorialTriage['visits']>[number]>(), duplicateVisitKeys=new Set<string>();
+  for(const visit of raw.visits){if(visits.has(visit.key))duplicateVisitKeys.add(visit.key);visits.set(visit.key,visit);}
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
   let recheck = e.unscoredInInventory, clefPassCurrent = 0;
+  const recheckEvidence: RecheckEvidence = {unscoredInObservedInventory:e.unscoredInInventory,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:0};
   for (const q of raw.queue) {
     const key = keyForUrl(q.url);
     if (!key || seen.has(key)) return unknown;
@@ -135,6 +142,16 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     else if (visited !== captured && (raw.status === 'failed' || raw.reason && raw.reason !== 'recently_checked_or_deferred')) reason = 'public_text_unverified';
     if (reason) {
       recheck++;
+      // Validate stored native score identity separately from current scope, release and inventory.
+      // A missing/mismatched marker or receipt is UNKNOWN, never a historic equivalent score.
+      const historicalNative = !duplicateVisitKeys.has(key) && !v?.unavailable && v?.scoreRubricVersion === CLEF_REPAIR_RUBRIC &&
+        (!requiredExtractorVersion || q.bodyExtractorVersion === requiredExtractorVersion && v?.bodyExtractorVersion === requiredExtractorVersion) &&
+        Number.isFinite(visited) && Number.isFinite(scored) && scored <= visited && visited <= captured &&
+        hash.test(v.fullSha ?? '') && hash.test(v.excerptSha ?? '') && q.observedAt === v.at && q.excerptSha === v.excerptSha &&
+        unitRisk(q.valueRisk) && unitRisk(q.claimRisk) && q.valueRisk === v.valueRisk && q.claimRisk === v.claimRisk;
+      if(!historicalNative) recheckEvidence.unknownOrIncompatible++;
+      else if(q.valueRisk > CLEF_REPAIR_MAX_VALUE_RISK) recheckEvidence.historicalNativeAboveThreshold++;
+      else recheckEvidence.historicalNativeAtOrBelowThreshold++;
       if (recheckSample.length < 24) recheckSample.push({url:q.url,reason});
     } else if (q.valueRisk <= CLEF_REPAIR_MAX_VALUE_RISK) clefPassCurrent++;
     else activeReviewQueue.push(q);
@@ -145,6 +162,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     ...head, capturedAt: e.capturedAt,
     coverage: recheck > 0 || e.heldInScope > 0 || !e.inventoryComplete || !e.heldLookupComplete || !e.releaseLookupComplete ? 'partial' : 'sampled',
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
-    activeReviewQueue, recheckSample,
+    activeReviewQueue, recheckSample, recheckEvidence,
+    evidenceCoverage:{inventoryComplete:e.inventoryComplete,heldLookupComplete:e.heldLookupComplete,releaseLookupComplete:e.releaseLookupComplete},
   };
 }
