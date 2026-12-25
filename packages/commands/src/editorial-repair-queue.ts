@@ -12,6 +12,7 @@ export const CLEF_REPAIR_MAX_VALUE_RISK = 0.15;
 export function requiredPublicExtractorVersion(url:string):string|undefined {
   try{
     const u=new URL(url);
+    if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';
     if(u.origin==='https://whisky-jp.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/whisky\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-jp-detail-v1';
     if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';
   }catch{}

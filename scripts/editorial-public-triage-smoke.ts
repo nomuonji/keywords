@@ -700,3 +700,72 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   }
   console.log('Whisky JP real detail fixtures: isolated card changes, kept source/disclosure, scope, malformed, noindex and sensitive rejection');
 }
+
+
+// Library dossier: the fixture mirrors the renderer's semantic metadata
+// boundary (not a special-case numerical redaction). All values are synthetic.
+{
+  const bookOrigin='https://books.antonbase.com',url=bookOrigin+'/library/editorial-fixture/';
+  const html=readFileSync(new URL('./fixtures/library-dossier-shell.html',import.meta.url),'utf8');
+  const check=(h:string,u=url,o=bookOrigin)=>finalDraftSample(u,o,h);
+  const first=check(html);assert.ok(first);
+  assert.doesNotMatch(first.excerpt,/9780000000000|架空の参照版|参照した版|ISBN/);
+  for(const kept of ['架空の書籍を読む','広告に関する注意書き','どんな本？','既存の安全とネタバレ通知','130ページ','章別の読解案内','資料との対応','出典と調査範囲'])
+     assert.ok(first.excerpt.includes(kept),kept);
+  for(const changed of [
+    html.replace('9780000000000</dd>','1111111111111111</dd>'),
+    html.replace('架空の参照版</dd>','password: synthetic-fixture@example.invalid</dd>'),
+    html.replace('<dt>ISBN</dt>','<dt>代表巻ISBN</dt>'),
+    html.replace('</dd></div></dl>','</dd></div><div><dt>原題</dt><dd>Fictional work</dd></div></dl>')
+  ]) {
+    assert.notEqual(changed,html);assert.deepEqual(check(changed),first);
+  }
+  for(const rejected of [
+    html.replace('広告に関する注意書き','password: synthetic-fixture'),
+    html.replace('章別の読解案内','連絡先 synthetic-fixture@example.invalid'),
+    html.replace('主要な問い','123456789012345'),
+    html.replace('架空の書籍を読む','電話番号：123456789'),
+    html.replace('部分的な章の根拠','ISBN 9780000000000'),
+    html.replace('class="library-book-facts"','class="unknown-metadata"'),
+    html.replace('class="library-book-heading"','class="unknown-heading"'),
+    html.replace('class="library-reading-body"','class="unknown-layout"'),
+    html.replace('<div class="library-reading-body">','<div>unexpected reading layout sibling</div><div class="library-reading-body">'),
+    html.replace('<dt>ISBN</dt>','<dt>編集本文</dt>'),
+    html.replace('<dd>架空の参照版</dd>','<dd><p>未知の読解本文</p></dd>'),
+    html.replace('<dd>架空の参照版</dd>','<dd>架空の参照版<aside>unexpected editorial text</aside></dd>'),
+    html.replace('<dd>架空の参照版</dd>','<dd>架空の参照版<!-- unexpected content --></dd>'),
+    html.replace('<dd>架空の参照版</dd>','<dd>'+('unexpected editorial text '.repeat(100))+'</dd>'),
+    html.replace('</dl>','</dl><dl class="library-book-facts"><div><dt>ISBN</dt><dd>9780000000000</dd></div></dl>'),
+    html.replace('<h1>架空の書籍を読む</h1>','<h1>架空の書籍を読む</h1><h1>Another title</h1>'),
+    html.replace('</main>','<article>another article</article></main>'),
+    html.replace('</main>','<p>another main reading block</p></main>'),
+
+    html.replace('</head>','<link href="https://example.invalid" rel="canonical"></head>'),
+    html.replace('</head>',"<link rel='canonical' href='https://example.invalid'></head>"),
+    html.replace('</head>','<link rel="canonical alternate" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link REL="CANONICAL" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link rel="canonic&#97;l" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link rel=canonical href=https://example.invalid></head>'),
+    html.replace('</head>','<link rel="alternate" REL="canonical" href="https://example.invalid"></head>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class=library-book-facts><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="library-book-fact&#115;"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><DL CLASS="LIBRARY-BOOK-FACTS"><dt>未知</dt><dd>本文</dd></DL>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="ordinary library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><div class="library-book-facts">未知の本文</div>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><div class="&#108;ibrary-book-facts">未知の本文</div>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="ordinary" CLASS="library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<link rel="canonical" href="'+url+'"/>','<link href="'+url+'" rel="canonical"/>'),
+    html.replace('</head>','<meta name="robots" content="noindex"></head>'),
+    html.replace('rel="canonical" href="'+url+'"','rel="canonical" href="'+bookOrigin+'/library/another/"')
+  ]) {
+    assert.notEqual(rejected,html);assert.equal(check(rejected),null);
+  }
+  assert.equal(check(html,url.replace(/\/$/,'')),null);
+  assert.equal(check(html,bookOrigin+'/books/editorial-fixture/'),null);
+  const other='https://example.antonbase.com';
+  assert.equal(check(html.replaceAll(bookOrigin,other),other+'/library/editorial-fixture/',other),null);
+  const bodyChanged=html.replace('130ページ','131ページ');
+  assert.notEqual(check(bodyChanged)?.fullSha,first.fullSha);
+  console.log('Library dossier metadata excluded as one uniform semantic block; all reading content and privacy/shape/origin defenses preserved');
+}
