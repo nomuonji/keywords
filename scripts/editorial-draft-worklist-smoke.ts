@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
-import { currentEditingSample, editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
+import { currentEditingSample, currentDispatchSamples, editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
 const origin='https://fixture.antonbase.com',url=origin+'/articles/example/';
 const html='<article>'+('具体的な作業手順を紹介します。'.repeat(115))+'</article>';
 const sample=finalDraftSample(url,origin,html)!;
@@ -162,3 +162,124 @@ console.log('Current task/claim input: absent, expired, refused, different owner
   assert.equal(splitEditorialWorklist([row],v.siteId,new Map([[libraryUrl,{...rec,currentSample:ss,review:spoof}]])).counts.passedAwaitingRelease,0);
   console.log('Library dossier editing requires actual rendered HTML and exact fresh source marker, not hand-trimmed text');
 }
+
+ // A saved exact same-version editorial pass does not become bad writing when
+ // its lease expires. Keep the old dispatch/release gate and add a diagnostic.
+ {
+ const now=Date.now();
+ const claimedAt=new Date(now-180000).toISOString(),expiredAt=new Date(now-60000).toISOString(),renewedAt=new Date(now+600000).toISOString();
+ // Simulate the same authorized run before expiry; preserve its real receipt.
+ const initial={...currentTask,revision:4,completedAt:null,resultCommitSha:null,gitOperationCheckpoint:null,
+   deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},
+   deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null},
+   executionClaim:{...currentTask.executionClaim,claimedAt,expiresAt:renewedAt}};
+ const init={...draft,currentTask:initial,expectedTaskRevision:4};
+ const initialSample=currentEditingSample(init)!;assert.ok(initialSample);
+ const saved=editingWorkReceipt({...srcInput,sample:initialSample,request:{nonSensitive:true,excerpts:[initialSample.excerpt]}})!;assert.ok(saved);
+ // Fixture clock passes the recorded expiry, without changing the lease itself.
+ const originalNow=Date.now;
+ try {
+  Date.now=()=>now+601000;
+  const expired={...init,currentTask:{...initial,revision:5},expectedTaskRevision:5};
+  const ex=currentDispatchSamples(expired);
+  assert.equal(currentEditingSample(expired),null);assert.equal(ex.currentSample,null);
+  assert.ok(ex.expiredLeaseSample);assert.equal(ex.expiredLeaseSample.assignment?.expiresAt,renewedAt);
+  assert.equal(editingWorkReceipt({...srcInput,sample:ex.expiredLeaseSample!,request:{nonSensitive:true,excerpts:[initialSample.excerpt]}}),null);
+  const route=(entry:any=expired,review:any=saved,recordOverride:any={},rowOverride:any=row)=>{
+   const x={...currentDispatchSamples(entry),current:entry.version,review,state:'awaiting_release' as const,...recordOverride};
+   return splitEditorialWorklist([rowOverride],version.siteId,new Map([[url,x]]));
+  };
+  const held=route();
+  assert.deepEqual(held.counts,{needsRewrite:1,passedAwaitingRelease:0});
+  assert.deepEqual(held.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
+  assert.deepEqual(held.editorialDisposition.passedAwaitingLeaseRecovery,[row]);
+  // Same-run normal renewal, same claimedAt and receipt. No new score.
+  const live={...expired,currentTask:{...expired.currentTask,revision:6,executionClaim:{...initial.executionClaim,expiresAt:new Date(now+1200000).toISOString()}},expectedTaskRevision:6};
+  const resumed=route(live);assert.deepEqual(resumed.counts,{needsRewrite:0,passedAwaitingRelease:1});
+  assert.deepEqual(resumed.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:0,passedAwaitingRelease:1});
+  // All task targets must be canonical local public URLs, even other members
+  // of the same fixed batch. Valid distinct same-origin targets still work.
+  const otherUrl=version.origin+'/other-public-article/';
+  const multi=route({...expired,currentTask:{...expired.currentTask,targetUrls:[url,otherUrl]}});
+  assert.deepEqual(multi.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
+  // Percent-encoded aliases of the same decoded path are ambiguous.
+  // A single valid encoded path, and distinct decoded paths, remain eligible.
+  for(const targets of [[url,version.origin+'/articles/%6fther/'],[url,version.origin+'/articles/%E3%81%82/']]){
+    const valid=route({...expired,currentTask:{...expired.currentTask,targetUrls:targets}});
+    assert.equal(valid.editorialDisposition.counts.passedAwaitingLeaseRecovery,1);
+  }
+  const encodedUrl=version.origin+'/articles/%E3%81%82/';
+  const encodedVersion={...version,canonicalUrl:encodedUrl};
+  const encodedInput={...init,version:encodedVersion,sourceProof:{...sourceProof,version:encodedVersion},currentTask:{...initial,targetUrls:[encodedUrl]}};
+  Date.now=()=>now;
+  const encodedSample=currentEditingSample(encodedInput)!;
+  assert.ok(encodedSample);
+  const encodedReceipt=editingWorkReceipt({...srcInput,version:encodedVersion,sample:encodedSample,request:{nonSensitive:true,excerpts:[encodedSample.excerpt]}})!;
+  assert.ok(encodedReceipt);
+  Date.now=()=>now+601000;
+  const encodedDispatch=currentDispatchSamples(encodedInput);
+  const encodedRoute=splitEditorialWorklist([{...row,url:encodedUrl}],version.siteId,new Map([[encodedUrl,{...encodedDispatch,state:'awaiting_release' as const,current:encodedVersion,review:encodedReceipt}]]));
+  assert.deepEqual(encodedRoute.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
+  const patches:any[]=[
+   {history:[{event:'authorization_denied'}]}, {gitOperationCheckpoint:{phase:'started',runId:version.workerRun}},
+   {gitOperationCheckpoint:undefined}, {deliveryHandoff:{...initial.deliveryHandoff,state:'push_pending'}},
+   {deliveryHandoff:{...initial.deliveryHandoff,headSha:'a'.repeat(40)}}, {completedAt:'2026-12-25T00:00:00Z'},
+   {resultCommitSha:'b'.repeat(40)}, {deploymentVerification:{status:'verified',checkedAt:'2026-12-25T00:00:00Z',deployedCommitSha:'c'.repeat(40)}},
+   {deploymentVerification:undefined}, {targetUrls:[]}, 
+   {targetUrls:[url,'https://other.antonbase.com/other-public-article/']},
+   {targetUrls:[url,url]}, {targetUrls:[url,url.replace(/\/$/,'')]},
+   {targetUrls:[url,version.origin+'/articles/%65xample/']},
+   {targetUrls:[url,version.origin+'/articles/%65xample']},
+   {targetUrls:[url,version.origin+'/articles/%E3%81%82/',version.origin+'/articles/%e3%81%82/']},
+   {targetUrls:[url,version.origin+'/articles/%E3%81/']},
+   {targetUrls:[url,'http://'+new URL(otherUrl).host+'/other-public-article/']},
+   {targetUrls:[url,otherUrl+'?x=1']}, {targetUrls:[url,otherUrl+'#fragment']},
+   {targetUrls:[url,'not-a-url']}, {targetUrls:[url,null]}, {targetUrls:[url,version.origin+'/x/../other-public-article/']}, {siteId:'other'}, {id:'other'}, {status:'cancelled'}, {revision:6},
+   {executionClaim:{...initial.executionClaim,actor:'other'}}, {executionClaim:{...initial.executionClaim,runId:'other'}},
+   {executionClaim:{...initial.executionClaim,expiresAt:'invalid'}}, {executionClaim:{...initial.executionClaim,expiresAt:new Date(now-200000).toISOString()}},
+   {executionClaim:{...initial.executionClaim,expiresAt:expiredAt}}
+  ];
+  const fail=(r:any)=>{assert.deepEqual(r.counts,{needsRewrite:1,passedAwaitingRelease:0});assert.deepEqual(r.editorialDisposition.counts,{needsRewriteOrReview:1,passedAwaitingLeaseRecovery:0,passedAwaitingRelease:0})};
+  for(const patch of patches)fail(route({...expired,currentTask:{...expired.currentTask,...patch}}));
+  for(const change of [{workerActor:'another'},{expectedTaskRevision:4},{version:{...version,revision:'b'.repeat(40)}},{finalText:plain+' changed'}, {basis:'rendered_html'}])fail(route({...expired,...change}));
+  for(const change of [{valueRisk:.1501},{claimRisk:NaN},{rawTextSha:'0'.repeat(64)},{fullSha:'0'.repeat(64)},{excerptSha:'0'.repeat(64)},{source:{...source,excerptSha:'0'.repeat(64)}},{workerRun:'other'},{assignment:{...saved.assignment,claimedAt:'2000-01-01T00:00:00Z'}},{assignment:{...saved.assignment,taskRevision:6}},{assignment:{...saved.assignment,expiresAt:'invalid'}}])fail(route(expired,{...saved,...change}));
+  fail(route(expired,null));fail(route(expired,saved,{state:'withdrawn'}));fail(route(expired,saved,{}, {...row,observedAt:'2026-12-24T00:00:00Z'}));
+  fail(route(expired,saved,{expiredLeaseSample:{...ex.expiredLeaseSample}}));
+  fail(route(expired,saved,{}, {...row,bodyExtractorVersion:'optional-new'}));
+  fail(route(expired,{...saved,source:{...source,bodyExtractorVersion:'optional-old'}}));
+  const optRow={...row,bodyExtractorVersion:'optional-v1'};
+  const optReceipt={...saved,source:{...source,bodyExtractorVersion:'optional-v1'}};
+  assert.equal(route(expired,optReceipt,{},optRow).editorialDisposition.counts.passedAwaitingLeaseRecovery,1);
+  fail(route(expired,optReceipt,{}, {...optRow,bodyExtractorVersion:'optional-v2'}));
+  fail(route(expired,{...saved,source:{...source,bodyExtractorVersion:null}}, {}, {...row,bodyExtractorVersion:null}));
+  const duplicate=splitEditorialWorklist([row,{...row}],version.siteId,new Map([[url,{...ex,state:'awaiting_release' as const,current:version,review:saved}]]));
+  assert.deepEqual(duplicate.counts,{needsRewrite:2,passedAwaitingRelease:0});
+  assert.deepEqual(duplicate.editorialDisposition.counts,{needsRewriteOrReview:2,passedAwaitingLeaseRecovery:0,passedAwaitingRelease:0});
+  // Existing active-lease release behavior is not altered by the diagnostic.
+  const dupeLive=splitEditorialWorklist([row,{...row}],version.siteId,new Map([[url,{...currentDispatchSamples(live),state:'awaiting_release' as const,current:version,review:saved}]]));
+  assert.deepEqual(dupeLive.counts,{needsRewrite:0,passedAwaitingRelease:2});
+  assert.equal(dupeLive.editorialDisposition.counts.passedAwaitingRelease,2);
+  // Equal URL but different observation must not be silently removed by the diagnostic.
+  const otherRow={...row,observedAt:'2026-12-24T00:00:00Z'};
+  const mixed=splitEditorialWorklist([row,otherRow],version.siteId,new Map([[url,{...ex,state:'awaiting_release' as const,current:version,review:saved}]]));
+  assert.deepEqual(mixed.counts,{needsRewrite:2,passedAwaitingRelease:0});
+  assert.deepEqual(mixed.editorialDisposition.counts,{needsRewriteOrReview:1,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
+  assert.deepEqual(mixed.editorialDisposition.needsRewriteOrReview,[otherRow]);
+  const markerOrigin='https://whisky-jp.antonbase.com',markerURL=markerOrigin+'/whisky/jameson/';
+  const markerVersion={...version,canonicalUrl:markerURL,origin:markerOrigin};
+  const markerEntry={...expired,version:markerVersion,sourceProof:{...sourceProof,version:markerVersion},currentTask:{...expired.currentTask,targetUrls:[markerURL]}};
+  const markerEvidence=currentDispatchSamples(markerEntry);
+  const markerSource={...source,bodyExtractorVersion:'whisky-jp-detail-v1'};
+  const markerReview={...saved,...markerVersion,source:markerSource};
+  const markerRow={...row,url:markerURL,...markerSource};
+  const markRoute=(r:any,p:any)=>splitEditorialWorklist([r],version.siteId,new Map([[markerURL,{...markerEvidence,state:'awaiting_release' as const,current:markerVersion,review:p}]]));
+  assert.equal(markRoute(markerRow,markerReview).editorialDisposition.counts.passedAwaitingLeaseRecovery,1);
+  assert.equal(markRoute({...markerRow,bodyExtractorVersion:undefined},markerReview).editorialDisposition.counts.passedAwaitingLeaseRecovery,0);
+  assert.equal(markRoute(markerRow,{...markerReview,source:{...markerSource,bodyExtractorVersion:'wrong'}}).editorialDisposition.counts.passedAwaitingLeaseRecovery,0);
+  const libraryOrigin='https://books.antonbase.com',libraryURL=libraryOrigin+'/library/editorial-fixture/';
+  const libraryVersion={...version,canonicalUrl:libraryURL,origin:libraryOrigin};
+  const libraryEntry={...expired,version:libraryVersion,sourceProof:{...sourceProof,version:libraryVersion},currentTask:{...expired.currentTask,targetUrls:[libraryURL]}};
+  assert.equal(currentDispatchSamples(libraryEntry).expiredLeaseSample,null);
+ } finally {Date.now=originalNow;}
+ console.log('Expired exact editorial pass: no record/release authorization, legacy counts unchanged, explicit renewal diagnostic, same-run renewal and strict stale/refusal/ownership negatives passed.');
+ }
