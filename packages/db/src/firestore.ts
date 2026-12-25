@@ -285,11 +285,23 @@ export async function firestore(path: string, init?: RequestInit) {
 
 /** Private editorial GET/worklist only: one same signal covers OAuth, Firestore, body and backoff. */
 export async function firestoreEditorialScopeRead(path:string,init:RequestInit|undefined,signal:AbortSignal) {
-  const body=parseBody(init),q=body?.structuredQuery;
-  const filter=q?.where?.fieldFilter;
+  const body=parseBody(init),q=body?.structuredQuery,filter=q?.where?.fieldFilter;
+  const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
+    Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+  const safeInit=!init||Object.keys(init).every(k=>k==='method'||k==='body');
   const digest=/^\/seoPlanningDigests\/[a-zA-Z0-9_-]{1,100}$/.test(path)&&(!init?.method||init.method==='GET')&&init?.body===undefined;
-  const tasks=path===':runQuery'&&init?.method==='POST'&&body&&Object.keys(body).length===1&&q?.from?.length===1&&q.from[0]?.collectionId==='seoTasks'&&!q.from[0]?.allDescendants&&filter?.field?.fieldPath==='siteId'&&filter?.op==='EQUAL'&&typeof filter?.value?.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(filter.value.stringValue)&&Number.isSafeInteger(q?.limit)&&q.limit>0&&q.limit<=100;
-  if(!digest&&!tasks)throw Error('not_editorial_scope_read');
+  // Only the existing equality-scoped capped query shape. An offset can bill
+  // skipped documents despite limit=100; do not admit additional query knobs.
+  const projection=q?.select===undefined||exact(q.select,['fields'])&&Array.isArray(q.select.fields)&&
+    q.select.fields.length>0&&q.select.fields.length<=10&&q.select.fields.every((f:any)=>exact(f,['fieldPath'])&&typeof f.fieldPath==='string');
+  const tasks=path===':runQuery'&&init?.method==='POST'&&exact(body,['structuredQuery'])&&
+    exact(q,q?.select===undefined?['from','where','limit']:['from','where','select','limit'])&&projection&&
+    Array.isArray(q.from)&&q.from.length===1&&exact(q.from[0],['collectionId'])&&q.from[0].collectionId==='seoTasks'&&
+    exact(q.where,['fieldFilter'])&&exact(filter,['field','op','value'])&&exact(filter.field,['fieldPath'])&&
+    filter.field.fieldPath==='siteId'&&filter.op==='EQUAL'&&exact(filter.value,['stringValue'])&&
+    typeof filter.value.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(filter.value.stringValue)&&
+    Number.isSafeInteger(q.limit)&&q.limit>0&&q.limit<=100;
+  if(!safeInit||!digest&&!tasks)throw Error('not_editorial_scope_read');
   try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal);signal.throwIfAborted();return result;}
   catch(error){if(error instanceof FirestoreError&&error.status===429)throw error;signal.throwIfAborted();throw error;}
 }

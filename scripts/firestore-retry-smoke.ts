@@ -181,6 +181,16 @@ try {
    reset('wrong');
    await assert.rejects(firestoreEditorialScopeRead(path,{method:'PATCH',body:'{}'},controller.signal),/not_editorial_scope_read/);
    await assert.rejects(firestoreEditorialScopeRead(':commit',{method:'POST',body:'{}'},controller.signal),/not_editorial_scope_read/);
+   await assert.rejects(firestoreEditorialScopeRead(path,{headers:{authorization:'not-allowed'}},controller.signal),/not_editorial_scope_read/);
+   const q0=JSON.parse(query.body).structuredQuery;
+   for(const bad of [
+     {...q0,offset:10000},{...q0,startAt:{values:[]}},{...q0,endAt:{values:[]}},{...q0,orderBy:[]},{...q0,limit:101},
+     {...q0,from:[{collectionId:'articles'}]},{...q0,from:[{collectionId:'seoTasks',allDescendants:true}]},
+     {...q0,where:{...q0.where,compositeFilter:{}}},{...q0,where:{fieldFilter:{...q0.where.fieldFilter,op:'NOT_EQUAL'}}},
+     {...q0,where:{fieldFilter:{...q0.where.fieldFilter,value:{stringValue:siteId,integerValue:'1'}}}},
+     {...q0,select:{fields:Array.from({length:11},()=>({fieldPath:'siteId'}))}},
+   ]) await assert.rejects(firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:bad})},controller.signal),/not_editorial_scope_read/);
+   await assert.rejects(firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:q0,newTransaction:{}})},controller.signal),/not_editorial_scope_read/);
    assert.equal(observed.length,0);
    reset('expired');timeout();await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),isTimeout);assert.equal(observed.length,0);
    for(const name of ['daily','dailyRace']){
