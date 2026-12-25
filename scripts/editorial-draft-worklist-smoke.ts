@@ -202,6 +202,24 @@ console.log('Current task/claim input: absent, expired, refused, different owner
   const otherUrl=version.origin+'/other-public-article/';
   const multi=route({...expired,currentTask:{...expired.currentTask,targetUrls:[url,otherUrl]}});
   assert.deepEqual(multi.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
+  // Percent-encoded aliases of the same decoded path are ambiguous.
+  // A single valid encoded path, and distinct decoded paths, remain eligible.
+  for(const targets of [[url,version.origin+'/articles/%6fther/'],[url,version.origin+'/articles/%E3%81%82/']]){
+    const valid=route({...expired,currentTask:{...expired.currentTask,targetUrls:targets}});
+    assert.equal(valid.editorialDisposition.counts.passedAwaitingLeaseRecovery,1);
+  }
+  const encodedUrl=version.origin+'/articles/%E3%81%82/';
+  const encodedVersion={...version,canonicalUrl:encodedUrl};
+  const encodedInput={...init,version:encodedVersion,sourceProof:{...sourceProof,version:encodedVersion},currentTask:{...initial,targetUrls:[encodedUrl]}};
+  Date.now=()=>now;
+  const encodedSample=currentEditingSample(encodedInput)!;
+  assert.ok(encodedSample);
+  const encodedReceipt=editingWorkReceipt({...srcInput,version:encodedVersion,sample:encodedSample,request:{nonSensitive:true,excerpts:[encodedSample.excerpt]}})!;
+  assert.ok(encodedReceipt);
+  Date.now=()=>now+601000;
+  const encodedDispatch=currentDispatchSamples(encodedInput);
+  const encodedRoute=splitEditorialWorklist([{...row,url:encodedUrl}],version.siteId,new Map([[encodedUrl,{...encodedDispatch,state:'awaiting_release' as const,current:encodedVersion,review:encodedReceipt}]]));
+  assert.deepEqual(encodedRoute.editorialDisposition.counts,{needsRewriteOrReview:0,passedAwaitingLeaseRecovery:1,passedAwaitingRelease:0});
   const patches:any[]=[
    {history:[{event:'authorization_denied'}]}, {gitOperationCheckpoint:{phase:'started',runId:version.workerRun}},
    {gitOperationCheckpoint:undefined}, {deliveryHandoff:{...initial.deliveryHandoff,state:'push_pending'}},
@@ -210,6 +228,10 @@ console.log('Current task/claim input: absent, expired, refused, different owner
    {deploymentVerification:undefined}, {targetUrls:[]}, 
    {targetUrls:[url,'https://other.antonbase.com/other-public-article/']},
    {targetUrls:[url,url]}, {targetUrls:[url,url.replace(/\/$/,'')]},
+   {targetUrls:[url,version.origin+'/articles/%65xample/']},
+   {targetUrls:[url,version.origin+'/articles/%65xample']},
+   {targetUrls:[url,version.origin+'/articles/%E3%81%82/',version.origin+'/articles/%e3%81%82/']},
+   {targetUrls:[url,version.origin+'/articles/%E3%81/']},
    {targetUrls:[url,'http://'+new URL(otherUrl).host+'/other-public-article/']},
    {targetUrls:[url,otherUrl+'?x=1']}, {targetUrls:[url,otherUrl+'#fragment']},
    {targetUrls:[url,'not-a-url']}, {targetUrls:[url,null]}, {targetUrls:[url,version.origin+'/x/../other-public-article/']}, {siteId:'other'}, {id:'other'}, {status:'cancelled'}, {revision:6},

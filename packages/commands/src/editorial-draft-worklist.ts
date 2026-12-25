@@ -32,12 +32,18 @@ function activeSourceAssignment(input:any,expiredOnly=false):Assignment|null {
     ||t.deploymentVerification?.deployedCommitSha!==null
     ||['headSha','baseSha','prNumber','prUrl','branch','handedOffAt'].some(k=>t.deliveryHandoff?.[k]!==null)))return null;
  if(expiredOnly){
-   const seen=new Set<string>();
+   const seen=new Set<string>(),seenDecodedPaths=new Set<string>();
    for(const target of t.targetUrls){
      if(typeof target!=='string'||publicArticleUrl(target,v.origin)!==target)return null;
      const key=canonicalKey(target);
-     if(!key||seen.has(key))return null;
+     // Keep the ordinary URL identity check, but do not count two
+     // different spellings of the same decoded path as distinct targets.
+     let decodedPath:string;
+     try {decodedPath=decodeURIComponent(new URL(target).pathname).replace(/\/+$/,'');}
+     catch{return null;}
+     if(!key||seen.has(key)||seenDecodedPaths.has(decodedPath))return null;
      seen.add(key);
+     seenDecodedPaths.add(decodedPath);
    }
  }
  return {actor:c.actor,claimedAt:c.claimedAt,expiresAt:c.expiresAt,taskRevision:t.revision};
