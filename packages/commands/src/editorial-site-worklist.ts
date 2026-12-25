@@ -28,7 +28,8 @@ type SiteWorklistUnavailableReason =
   |'invalid_envelope'|'empty'|'cap'|'readtime_invalid'|'readtime_not_uniform'
   |'readtime_monotonic_distinct'|'readtime_nonmonotonic'|'duplicate_doc'
   |'invalid_task_encoding'|'repair_invalid';
-const unavailable=(reason:SiteWorklistUnavailableReason)=>({status:'unavailable' as const,activeReviewQueue:[],reason});
+const unavailable=(reason:SiteWorklistUnavailableReason)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null});
+const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
 function distinctReadTimes(rows:any[]):SiteWorklistUnavailableReason {
@@ -240,7 +241,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
     if(!e||!base.counts||!e.inventoryComplete||!Array.isArray(e.manualHoldKeys)||
       e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable(reason);
-    if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue};
+    if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue,scopedRepairQueue:countsView(base)};
     if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable('no_failing_rows');
     reason='scope_or_alias';
     const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
@@ -277,6 +278,6 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length}};
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
     if(!r.counts)return unavailable(reason);
-    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:r.activeReviewQueue};
+    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:r.activeReviewQueue,scopedRepairQueue:countsView(r)};
   }catch{return unavailable(reason);}
 }

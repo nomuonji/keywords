@@ -119,7 +119,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  // Diagnostic only: no eligibility or query-budget changes, no raw identities
  // or error text in unavailable responses. Check every diagnostic branch.
  const assertUnavailable=(result:any,reason:string)=>{
-   assert.deepEqual(result,{status:'unavailable',activeReviewQueue:[],reason});
+   assert.deepEqual(result,{status:'unavailable',activeReviewQueue:[],reason,scopedRepairQueue:null});
  };
  const oldSnapshot=JSON.stringify(raw);
  const readAt=(d:any,readTime:string)=>({...d,readTime});
@@ -141,7 +141,11 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const overflow={...raw,queueRouting:{...raw.queueRouting,heldInScope:Number.MAX_SAFE_INTEGER}};
  assertUnavailable(await lookup([doc({...task,status:'in_progress'})],overflow),'repair_invalid');
  assert.equal(JSON.stringify(raw),oldSnapshot);
- assert.deepEqual(await lookup([doc()]),{status:'site_tasks_verified',sourceCapturedAt:capture,taskReadTime:time,activeReviewQueue:[row]});
+ assert.deepEqual(await lookup([doc()]),{status:'site_tasks_verified',sourceCapturedAt:capture,taskReadTime:time,activeReviewQueue:[row],
+   scopedRepairQueue:{observation:'tracked_rows_as_of_source_capture_not_live_inventory',policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',valueRiskMax:.15,capturedAt:capture,coverage:'sampled',
+     counts:{actionable:1,recheck:0,clefPassCurrent:0,held:0},
+     recheckEvidence:{unscoredInObservedInventory:0,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:0},
+     evidenceCoverage:{inventoryComplete:true,heldLookupComplete:true,releaseLookupComplete:true}}});
 
 
  // A real terminal cancellation shape had a wholly foreign wrong target
