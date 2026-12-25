@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-25",
-  "generatedAt": "2026-12-24T23:49:10.287Z",
+  "date": "2026-12-26",
+  "generatedAt": "2026-12-25T23:36:08.734Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,19 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 300
+    "historicObservations": 307
   },
   "warnings": [
     {
-      "genreId": "210904",
+      "genreId": "304564",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "101114",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "210900",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,19 +34,11 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "101972",
+      "genreId": "100004",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "100000",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "101115",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "101114",
       "reason": "Rakuten upstream HTTP 400"
     }
   ],
@@ -19421,6 +19421,485 @@
         "previousDate": "2026-12-24",
         "sameItemCount": 4,
         "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "551169",
+      "rootName": "医薬品・コンタクト・介護",
+      "genreId": "208264",
+      "genreName": "衛生日用品・衛生医療品",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "cicibella-sports:10000118",
+          "rank": 1
+        },
+        {
+          "itemCode": "cicib:10002043",
+          "rank": 2
+        },
+        {
+          "itemCode": "weiwei:10023332",
+          "rank": 3
+        },
+        {
+          "itemCode": "alice-zk:10003649",
+          "rank": 4
+        },
+        {
+          "itemCode": "kurashikenkou:10202466",
+          "rank": 5
+        },
+        {
+          "itemCode": "maryplus:10000706",
+          "rank": 6
+        },
+        {
+          "itemCode": "labelbank:10000091",
+          "rank": 7
+        },
+        {
+          "itemCode": "cicibella-sports:10000801",
+          "rank": 8
+        },
+        {
+          "itemCode": "irisplaza-r:10135167",
+          "rank": 9
+        },
+        {
+          "itemCode": "alice-zk:10003165",
+          "rank": 10
+        },
+        {
+          "itemCode": "matsuyoshi-web:10057506",
+          "rank": 11
+        },
+        {
+          "itemCode": "rakuten24:11139304",
+          "rank": 12
+        },
+        {
+          "itemCode": "kurashikenkou:10206736",
+          "rank": 13
+        },
+        {
+          "itemCode": "labelbank:10000092",
+          "rank": 14
+        },
+        {
+          "itemCode": "cicib:10003757",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "100227",
+      "rootName": "食品",
+      "genreId": "110472",
+      "genreName": "米・雑穀",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "yama-oatmeal-institute:10000024",
+          "rank": 1
+        },
+        {
+          "itemCode": "irisplaza-r:10170526",
+          "rank": 2
+        },
+        {
+          "itemCode": "irisplaza-r:10000903",
+          "rank": 3
+        },
+        {
+          "itemCode": "jcrops:10008581",
+          "rank": 4
+        },
+        {
+          "itemCode": "irisplaza-r:10097861",
+          "rank": 5
+        },
+        {
+          "itemCode": "jcrops:10000347",
+          "rank": 6
+        },
+        {
+          "itemCode": "kawasaki-beikoku:10000016",
+          "rank": 7
+        },
+        {
+          "itemCode": "okomenokanedai:10000002",
+          "rank": 8
+        },
+        {
+          "itemCode": "ojikaya:10000867",
+          "rank": 9
+        },
+        {
+          "itemCode": "kyusyukome:10000047",
+          "rank": 10
+        },
+        {
+          "itemCode": "jcrops:10001511",
+          "rank": 11
+        },
+        {
+          "itemCode": "yokogoshi:10000946",
+          "rank": 12
+        },
+        {
+          "itemCode": "rs-takeo:10000132",
+          "rank": 13
+        },
+        {
+          "itemCode": "kumamoto-food:10003339",
+          "rank": 14
+        },
+        {
+          "itemCode": "hseason:10000260",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "100316",
+      "rootName": "水・ソフトドリンク",
+      "genreId": "502134",
+      "genreName": "ココア・チョコレートドリンク",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "pururunhime:10001158",
+          "rank": 1
+        },
+        {
+          "itemCode": "pururunhime:10001157",
+          "rank": 2
+        },
+        {
+          "itemCode": "mk-mart2:10000893",
+          "rank": 3
+        },
+        {
+          "itemCode": "soukaidrink:10028277",
+          "rank": 4
+        },
+        {
+          "itemCode": "rakuten24:11375842",
+          "rank": 5
+        },
+        {
+          "itemCode": "24exp:10002086",
+          "rank": 6
+        },
+        {
+          "itemCode": "nakae:10037597",
+          "rank": 7
+        },
+        {
+          "itemCode": "roombania:10000732",
+          "rank": 8
+        },
+        {
+          "itemCode": "thinkrich:10263504",
+          "rank": 9
+        },
+        {
+          "itemCode": "green-morning:10003000",
+          "rank": 10
+        },
+        {
+          "itemCode": "green-morning:10002394",
+          "rank": 11
+        },
+        {
+          "itemCode": "ajinomoto:10000514",
+          "rank": 12
+        },
+        {
+          "itemCode": "rakutensokuhaimart:10028116",
+          "rank": 13
+        },
+        {
+          "itemCode": "sg-line:10003468",
+          "rank": 14
+        },
+        {
+          "itemCode": "dolce-gusto:10000271",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "558929",
+      "rootName": "腕時計",
+      "genreId": "112747",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "gryps-:10019104",
+          "rank": 1
+        },
+        {
+          "itemCode": "iget:10045142",
+          "rank": 2
+        },
+        {
+          "itemCode": "gryps-:10019335",
+          "rank": 4
+        },
+        {
+          "itemCode": "tokei-zakka-you-marche:10003865",
+          "rank": 5
+        },
+        {
+          "itemCode": "jumblestore:39128153",
+          "rank": 6
+        },
+        {
+          "itemCode": "timelovers:10039955",
+          "rank": 7
+        },
+        {
+          "itemCode": "iget:10044364",
+          "rank": 8
+        },
+        {
+          "itemCode": "shop-north-star:10000397",
+          "rank": 9
+        },
+        {
+          "itemCode": "procontact:10000009",
+          "rank": 10
+        },
+        {
+          "itemCode": "jumblestore:39217876",
+          "rank": 11
+        },
+        {
+          "itemCode": "rakutensokuhaimart:10046776",
+          "rank": 12
+        },
+        {
+          "itemCode": "ces-store:10001151",
+          "rank": 13
+        },
+        {
+          "itemCode": "jumblestore:38822232",
+          "rank": 14
+        },
+        {
+          "itemCode": "jumblestore:38838108",
+          "rank": 15
+        },
+        {
+          "itemCode": "rollwood:10001308",
+          "rank": 16
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "510901",
+      "rootName": "日本酒・焼酎",
+      "genreId": "100337",
+      "genreName": "日本酒",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "izumise:10002021",
+          "rank": 1
+        },
+        {
+          "itemCode": "syuraku-shop:10004228",
+          "rank": 2
+        },
+        {
+          "itemCode": "shunsake:10000370",
+          "rank": 3
+        },
+        {
+          "itemCode": "syuraku-shop:10004227",
+          "rank": 4
+        },
+        {
+          "itemCode": "echigo:10002642",
+          "rank": 5
+        },
+        {
+          "itemCode": "izumise:10004258",
+          "rank": 6
+        },
+        {
+          "itemCode": "izumise:10000403",
+          "rank": 7
+        },
+        {
+          "itemCode": "ono-sake:10000059",
+          "rank": 8
+        },
+        {
+          "itemCode": "sakemuseum:10023690",
+          "rank": 9
+        },
+        {
+          "itemCode": "fukumitsuya-shop:10000084",
+          "rank": 10
+        },
+        {
+          "itemCode": "sake-kadoya:10001341",
+          "rank": 11
+        },
+        {
+          "itemCode": "kanazawa-saketen:10001073",
+          "rank": 12
+        },
+        {
+          "itemCode": "belluna-gourmet:10023388",
+          "rank": 13
+        },
+        {
+          "itemCode": "craftbeer:10003317",
+          "rank": 14
+        },
+        {
+          "itemCode": "sake-mie:10000055",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-10-20",
+        "sameItemCount": 5,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 17 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-shopsmart:10058967",
+          "rank": 1
+        },
+        {
+          "itemCode": "k-uniform-original:10004350",
+          "rank": 2
+        },
+        {
+          "itemCode": "irodori-gift:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 4
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-25",
+        "sameItemCount": 4,
+        "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-26",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Fri, 25 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "superdeal:10005737",
+          "rank": 1
+        },
+        {
+          "itemCode": "chohou:10000093",
+          "rank": 2
+        },
+        {
+          "itemCode": "kounotorinodvd:10009115",
+          "rank": 3
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 4
+        },
+        {
+          "itemCode": "growthstore:10000472",
+          "rank": 5
+        },
+        {
+          "itemCode": "premoa:11247752",
+          "rank": 6
+        },
+        {
+          "itemCode": "rcmdse:17012232",
+          "rank": 7
+        },
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 8
+        },
+        {
+          "itemCode": "growthstore:10000482",
+          "rank": 9
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 10
+        },
+        {
+          "itemCode": "denitselect:10004399",
+          "rank": 11
+        },
+        {
+          "itemCode": "victoryslife:10011381",
+          "rank": 12
+        },
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 13
+        },
+        {
+          "itemCode": "hauteproduit:10198535",
+          "rank": 14
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-25",
+        "sameItemCount": 8,
+        "denominator": 15
       }
     }
   ]
