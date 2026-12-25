@@ -717,7 +717,16 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         priorityReleases.set(v.key,Math.max(priorityReleases.get(v.key)??0,r));
       }
     }
-    const {selected,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,priorityReleases,at,limit);
+    const {selected:prioritized,priorityKeys}=prioritizeRecentReleases(eligible,selection.selected,visits,priorityReleases,at,limit);
+    // The prefix may displace the tail of the original ordinary selection,
+    // including every reserved unknown-route slot. Rotate the residual
+    // ordinary budget itself (same eligible inventory, cooldown and cursors)
+    // so continuous verified releases cannot starve that lane.
+    const selected=priorityKeys.size?[
+      ...prioritized.filter(u=>priorityKeys.has(canonicalKey(u))),
+      ...selectEligible(eligible.filter(u=>!priorityKeys.has(canonicalKey(u))),base.cursor,
+        rotationVisits,at,limit-priorityKeys.size,base.routeCursors).selected,
+    ]:selection.selected;
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
     if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'});

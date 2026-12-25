@@ -420,6 +420,72 @@ console.log('Editorial triage: recent verified release priority, quota, hash reu
  console.log('Verified release priority singleton payload, ordinary packing, exact reuse/hold, malformed reply, quota and 64 request cap verified');
 }
 
+// Continuous recent-release traffic must not truncate all unknown-route
+// ordinary capacity. A changed extractor needs a real normal observation,
+// not reuse of the same text under an old or absent marker.
+{
+ const bookOrigin='https://books.antonbase.com', firstDay=Date.parse('2026-12-25T18:00:00Z'), dayMs=86400000;
+ const shell=readFileSync(new URL('./fixtures/library-dossier-shell.html',import.meta.url),'utf8');
+ const library=(slug:string)=>bookOrigin+'/library/'+slug+'/';
+ const lib=Array.from({length:36},(_,i)=>library('ordinary-'+String(i+1).padStart(2,'0')));
+ const article=Array.from({length:600},(_,i)=>bookOrigin+'/books/due-'+String(i+1).padStart(3,'0')+'/');
+ const released=Array.from({length:160},(_,i)=>bookOrigin+'/books/released-'+String(i+1).padStart(3,'0')+'/');
+ const blocked=library('blocked'), failed=library('failed'), current=library('current-marker');
+ const all=[...article,...lib,...released,blocked,failed,current];
+ const html=(u:string)=>shell.replaceAll(library('editorial-fixture'),u);
+ const SAMPLE_RUBRIC='reader-value-v3';
+ const row=(u:string,t:number,marker?:string)=>{
+   const s=u.includes('/library/')?finalDraftSample(u,bookOrigin,html(u)):null;
+   return {key:canonicalKey(u),at:new Date(t).toISOString(),fullSha:s?.fullSha??'a'.repeat(64),
+     excerptSha:s?.excerptSha??'b'.repeat(64),valueRisk:.3,claimRisk:.2,
+     scoredAt:new Date(t-1000).toISOString(),scoreRubricVersion:SAMPLE_RUBRIC,...(marker?{bodyExtractorVersion:marker}:{})};
+ };
+ let previous: Parameters<ReturnType<typeof createEditorialTriage>>[2]={
+   capturedAt:new Date(firstDay-dayMs).toISOString(),status:'partial',cursor:null,inventoryCount:all.length,
+   attempted:0,scored:0,queue:[],visits:[
+    ...article.map(u=>row(u,firstDay-31*dayMs)),
+    ...lib.map(u=>row(u,firstDay-dayMs)), ...released.map(u=>row(u,firstDay-dayMs)),
+    row(blocked,firstDay-dayMs),
+    {...row(failed,firstDay-dayMs),unavailable:true,pendingScoreReason:'render_unavailable'},
+    row(current,firstDay-dayMs,'library-editorial-v1'),
+   ],
+ };
+ const routing={heldLookupComplete:true,releaseLookupComplete:true}, cumulative=new Set<string>();
+ for(let d=0;d<5;d++){
+   const now=new Date(firstDay+d*dayMs),visits:string[]=[],cardinality:number[]=[];
+   const priorityUrls=released.slice(d*32,d*32+32);
+   const recent=new Map(priorityUrls.map(u=>[canonicalKey(u),now.getTime()-1000]));
+   const scan=createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'fixture-only',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+     const u=String(input);
+     if(u.startsWith(bookOrigin)){
+       visits.push(u);
+       return new Response(u.includes('/library/')?html(u):'<article>'+sample+'</article>',{headers:{'content-type':'text/html'}});
+     }
+     const b=JSON.parse(String(init?.body));assert.equal(b.nonSensitive,true);
+     cardinality.push(b.excerpts.length);assert.ok(b.excerpts.every((s:string)=>!s.includes('9780000000000')));
+     return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+       primaryRisk:'valueRisk',rubricVersion:SAMPLE_RUBRIC,results:b.excerpts.map(()=>({valueRisk:.25,claimRisk:.2})),
+       inputTokens:500*b.excerpts.length,estimatedNeurons:1.7275*b.excerpts.length});
+   },()=>now);
+   const res=await scan(bookOrigin,all,previous,{recentVerifiedAt:recent,blockedKeys:new Set([canonicalKey(blocked)]),queueRouting:routing});
+   assert.equal(res.batchLimit,64);assert.equal(res.attempted,64);assert.equal(res.scored,64);assert.equal(res.stopCause,undefined);
+   assert.equal(new Set(visits).size,visits.length);assert.deepEqual(visits.slice(0,32),priorityUrls);
+   assert.deepEqual(cardinality,[...Array(32).fill(1),...Array(8).fill(4)]);
+   assert.equal(res.releasePrioritySingletonScored,32);assert.equal(res.taskSuppressed,1);
+   assert.ok(!visits.includes(blocked)&&!visits.includes(failed)&&!visits.includes(current));
+   const newLib=visits.filter(u=>lib.includes(u));
+   assert.equal(newLib.length,d===4?4:8);
+   for(const u of newLib)cumulative.add(u);
+   assert.equal(cumulative.size,Math.min(36,(d+1)*8));
+   assert.equal(res.visits?.filter(v=>v.bodyExtractorVersion==='library-editorial-v1'&&lib.some(u=>canonicalKey(u)===v.key)).length,cumulative.size);
+   assert.equal(res.routeCursors?.unknown,newLib.at(-1));
+   assert.ok(!priorityUrls.includes(res.routeCursors?.article??''));
+   previous=res;
+ }
+ assert.equal(cumulative.size,36);
+ console.log('Continuous release priority preserves ordinary unknown-lane rotation, marker freshness, cooldown, holds and request shape');
+}
+
 console.log('Editorial triage: article routing, active-task suppression, rotation, cooldown, unchanged hash reuse, incomplete inventory and provider circuit tested');
 
 let oidcCalls=0;
