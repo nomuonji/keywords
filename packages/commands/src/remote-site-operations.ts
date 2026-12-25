@@ -222,8 +222,8 @@ export const seoTaskCreateShape = {
   evaluation: seoTaskEvaluationShape.optional(),
   research: z.object({ sessionId: entityId, candidateId: entityId, candidateRevision: z.number().int().positive() }).strict().optional(),
   dedupeKey: z.string().trim().min(1).max(300),
-  allocationBucket: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).nullable().optional(),
-  estimatedEffortUnits: z.number().int().min(1).max(40).nullable().optional(),
+  allocationBucket: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/).nullable().optional().describe('Explicit ID of an active allocation bucket in the current portfolio policy. Required when estimatedEffortUnits is non-null or the policy disallows unallocated tasks. Never invent a bucket.'),
+  estimatedEffortUnits: z.number().int().min(1).max(40).nullable().optional().describe('Optional effort estimate; a non-null value requires an explicit active allocationBucket and must not exceed the current policy per-task effort cap. Omit or use null when not estimating.'),
   createdBy: z.string().trim().min(1).max(120).default('chatgpt_scheduler')
 };
 const seoTaskCreateSchema = z.object(seoTaskCreateShape).strict();

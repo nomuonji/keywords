@@ -82,7 +82,7 @@ Managerが行う仕事:
 - managed siteのSearch実績・source readiness・技術状態・既存ready/in_progress・実装receiptを横断観測し、policy.objectiveに照らして候補を比較する。
 - allocation.bucketsの方針と`seo_portfolio_allocation_status`の見積り投入量を参照し、弱い配分を機械的に放置せず、政策に応じて集中・探索・保守・品質改善を選ぶ。指定比率を満たすための架空タスクは作らない。
 - `risk`にある新規task数・同一repoへの集中上限・1タスクの最大見積り単位を守る。大規模でも独立して検証できる有用な施策なら実施する。検索需要や収益を捏造しない。
-- `seo_task_create`には実装根拠に加え、政策bucket（`allocationBucket`）と実行キャパシティ見積り（`estimatedEffortUnits`）をつける。適用政策revisionはサーバー側で記録される。旧タスクはunallocatedと表示し、虚偽のbucket配分を割り当てない。
+- `seo_task_create`には実装根拠に加え、政策bucket（`allocationBucket`）と実行キャパシティ見積り（`estimatedEffortUnits`）をつける。適用政策revisionはサーバー側で記録される。旧タスクはunallocatedと表示し、虚偽のbucket配分を割り当てない。 APIでは見積り (`estimatedEffortUnits`) がnullでない場合、現行政策の有効な `allocationBucket` が必須であり、現行政策の1タスク最大見積り単位を守る。政策が `unallocatedAllowed` を許容する場合に限り、未配分のTaskは両項目を省略するかnullにできる。政策が配分を必須とする場合、見積りが未定でもbucketは必須。IDや見積りを作り話で補わない。
 - evaluationを再評価の目安として使う。Googleのクロールや順位改善に期限の保証はない。真のSearch成果はGSC/GA4/公開実績で別途判断。
 - `constraints.incidentGrowthIntake`でincident別の新規growth可否を判断し、API gateを回避しない。重大な方向転換と一括noindex・site停止は従来の人間承認を維持する。
 

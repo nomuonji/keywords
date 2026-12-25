@@ -140,6 +140,8 @@ try {
     dedupeKey: 'site-a:revise:article-a:claim-correction', createdBy: 'site-operations-smoke'
   });
   assert.equal(readyTask.status, 'ready');
+  assert.equal(readyTask.allocationBucket, null, 'valid unallocated task remains permitted by policy');
+  assert.equal(readyTask.estimatedEffortUnits, null);
   assert.equal(readyTask.issueUrl, null);
   assert.equal(readyTask.issueNumber, null);
   assert.equal(readyTask.evaluation?.evaluatorId, 'content_incremental_value');
@@ -1066,6 +1068,21 @@ try {
     expectedRevision: 0, policy: revisedDefinition, decisionReason: 'Stale update must fail',
     updatedBy: 'site-operations-smoke'
   }), /revision conflict/);
+  // The published metadata below documents the same existing rejection;
+  // a missing or null allocation bucket must not silently accept an estimate.
+  const invalidAllocation = {
+    id: 'policy-estimate-without-bucket', siteId: 'site-a',
+    targetUrls: ['https://example.com/unallocated-estimate'], repo: 'nomuonji/site-a',
+    taskType: 'revise', title: 'Unallocated effort fixture',
+    rationale: 'Synthetic fixture for the existing allocation validation.',
+    evidence: ['Synthetic policy validation'], dedupeKey: 'site-a:policy-estimate-without-bucket',
+    estimatedEffortUnits: 3
+  };
+  const beforeInvalidAllocation = sequence;
+  await assert.rejects(seoTaskCreate(invalidAllocation), /Estimated effort requires an explicit allocationBucket/);
+  await assert.rejects(seoTaskCreate({...invalidAllocation, allocationBucket: null}), /Estimated effort requires an explicit allocationBucket/);
+  assert.equal(sequence, beforeInvalidAllocation, 'invalid effort without bucket must not write a Task');
+  assert.equal(docs.has(`${root}seoTasks/${invalidAllocation.id}`), false);
   const changingScope = await seoTaskCreate({
     id: 'policy-dynamic-technical-task', siteId: 'site-a',
     targetUrls: ['https://example.com/rebalanced'], repo: 'nomuonji/site-a',
@@ -1076,6 +1093,7 @@ try {
   });
   assert.equal(changingScope.policyRevisionAtCreation, 1);
   assert.equal(changingScope.allocationBucket, 'structural');
+  assert.equal(changingScope.estimatedEffortUnits, 3);
   const scansBeforeAllocation = seoTaskCollectionScans;
   const activeAllocation = await seoPortfolioAllocationStatus({});
   assert.equal(activeAllocation.taskCountScope, 'active_only');
@@ -1189,7 +1207,14 @@ try {
    assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_portfolio_receipt_get'));
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_save'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_list'));
-  assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_task_create'));
+  const createTaskTool = listing.tools.find((tool: any) => tool.name === 'seo_task_create');
+  assert.ok(createTaskTool);
+  assert.match(createTaskTool.description, /Non-null estimatedEffortUnits requires an explicit active allocationBucket/);
+  assert.match(createTaskTool.description, /only if the active policy allows unallocated tasks/);
+  assert.match(JSON.stringify(createTaskTool.inputSchema.properties.allocationBucket), /Required when estimatedEffortUnits is non-null/);
+  assert.match(JSON.stringify(createTaskTool.inputSchema.properties.estimatedEffortUnits), /requires an explicit active allocationBucket/);
+  assert.ok(!createTaskTool.inputSchema.required?.includes('allocationBucket'));
+  assert.ok(!createTaskTool.inputSchema.required?.includes('estimatedEffortUnits'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_task_claim'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_task_heartbeat'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_task_update'));
