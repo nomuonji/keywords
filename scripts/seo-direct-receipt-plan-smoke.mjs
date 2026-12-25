@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {prepareDirectReceipt as make,preflightFreshDelivery,planFreshIntakeGroups} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt as make,preflightFreshDelivery,planFreshIntakeGroups,planFreshIntakeGroupsFromCli} from './seo-direct-receipt-plan.mjs';
 const now='2026-01-01T01:00:00Z',claimRunId='test-fresh-run',sha=c=>c.repeat(40);
 const t={id:'fixture',repo:'fixture/site',revision:2,status:'in_progress',deliveryHandoff:{state:'none'},
   executionClaim:{actor:'seo_worker',runId:claimRunId,expiresAt:'2026-01-01T02:00:00Z'},gitOperationCheckpoint:null,gitOperationCheckpointRequired:true,history:[]};
@@ -105,6 +105,12 @@ console.log('offline fresh delivery diagnosis: 3 historical literal aliases pass
  const g=(candidates,patch={})=>planFreshIntakeGroups({observed:{...observed,candidates,...patch}});
  const kaeri=[row('reply'),row('consent','isolated'),row('planning'),row('abstract-conversation','isolated')];
  const a=g(kaeri);assert.equal(a.status,'proposal_only');
+ const valid={...observed,candidates:kaeri};
+ assert.deepEqual(planFreshIntakeGroupsFromCli({stage:'plan_groups',observed:valid}),a);
+ for(const bad of [null,undefined,false,[],{},'invalid',{observed:null},{observed:valid,stage:'plan_groups'},{observed:valid,task:{status:'in_progress'}},{observed:valid,claimRunId:'old-run'},{observed:valid,score:.1},{observed:valid,now:null},{observed:valid,extra:undefined},{observed:valid,[Symbol('extra')]:1},Object.assign(Object.create({task:{status:'in_progress'}}),{observed:valid})])
+   assert.equal(planFreshIntakeGroups(bad).status,'blocked');
+ for(const bad of [null,undefined,[],{},'invalid',{observed:valid},{stage:'preflight',observed:valid},{stage:'plan_groups',observed:valid,task:{status:'in_progress'},claimRunId:'old-run'},{stage:'plan_groups',observed:valid,receipt:{}},{stage:'plan_groups',observed:valid,score:.1},{stage:'plan_groups',observed:valid,now:null},{stage:'plan_groups',observed:valid,extra:undefined}])
+   assert.equal(planFreshIntakeGroupsFromCli(bad).status,'blocked');
  assert.deepEqual(a.groups.map(x=>x.targetUrls),[[u('reply'),u('planning')],[u('consent')],[u('abstract-conversation')]]);
  // Outcome of the previously observed 2/4 pass pattern, considered only
  // after grouping. The helper never accepts nor processes formal scores.
@@ -130,6 +136,27 @@ console.log('offline fresh delivery diagnosis: 3 historical literal aliases pass
  assert.equal(g(coherent).groups.length,1);
  const different=g([row('plain'),row('complex-other','ordinary',['other.md'],{compatibility:'other-renderer'})]);assert.equal(different.groups.length,2);
  const interleaved=g([row('plain'),row('other','ordinary',['other.md'],{compatibility:'other-renderer'}),row('plain-2')]);assert.deepEqual(interleaved.groups.map(x=>x.targetUrls),[[u('plain'),u('plain-2')],[u('other')]]);
+ // Existing owners may own either side of a path-prefix collision.
+ assert.equal(g([row('A','ordinary',['src/folder/file.md'])],{knownOwnedPaths:['src/folder']}).held[0].reason,'owned_scope');
+ assert.equal(g([row('A','ordinary',['src/folder'])],{knownOwnedPaths:['src/folder/file.md']}).held[0].reason,'owned_scope');
+ assert.equal(g([row('A','ordinary',['src/folder/file.md'])],{knownOwnedPaths:['src/folderish']}).groups.length,1);
+ assert.equal(g([row('A','ordinary',['src/folder']),row('B','isolated',['src/folder/file.md'])]).status,'blocked');
+ assert.equal(g([row('A','ordinary',['src/folder/file.md','src/folder'])]).status,'blocked');
+ // Encoded unreserved characters and hex case only normalize the conflict key.
+ const encodedA={...row('encoded-A'),url:origin+'/%41/'};
+ assert.equal(g([row('A'),encodedA]).status,'blocked');
+ assert.equal(g([encodedA],{knownOwnedUrls:[u('A')]}).held[0].reason,'owned_scope');
+ assert.equal(g([row('A')],{knownOwnedUrls:[encodedA.url]}).held[0].reason,'owned_scope');
+ assert.deepEqual(g([encodedA]).groups[0].targetUrls,[encodedA.url]);
+ const jpUpper={...row('jp-upper'),url:origin+'/%E3%81%82/'},jpLower={...row('jp-lower'),url:origin+'/%e3%81%82/'};
+ assert.equal(g([jpUpper,jpLower]).status,'blocked');
+ assert.equal(g([jpLower],{knownOwnedUrls:[jpUpper.url]}).held[0].reason,'owned_scope');
+ for(const path of ['/a%2Fb/','/a%2fb/','/a%5Cb/','/a%5cb/','/a%252Fb/','/a%25b/','/a%ZZ/','/a%/']){
+   assert.equal(g([{...row('invalid-url'),url:origin+path}]).status,'blocked');
+   assert.equal(g([row('A')],{knownOwnedUrls:[origin+path]}).status,'blocked');
+ }
+ assert.equal(g([row('A')],{knownOwnedPaths:Array(1)}).status,'blocked');
+ assert.equal(g([row('A')],{knownOwnedUrls:Array(1)}).status,'blocked');
  const oversized=Array.from({length:2},(_,i)=>row('over-'+i,'ordinary',['bridge.json',...Array.from({length:26},(_,j)=>i+'-'+j+'.md')]));assert.equal(g(oversized).held[0].reason,'scope_exceeds_existing_contract');
  for(const bad of [
    [],[row('A'),{...row('B'),url:u('A').replace(/\/$/,'')}],

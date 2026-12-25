@@ -23,6 +23,8 @@ The diagnostic also blocks explicit prior ownership / write / handoff event rece
 
 A worker may prepare roughly ten candidate article changes for one repository in the same ordinary research pass. Do not put all of them in a fixed ticket merely to reach a count. Once a candidate's real current observation, source and rollback/acceptance boundary are known, use the existing offline script with `stage:"plan_groups"` **before any new Task or claim**. It performs no I/O and does not grant authorization. Do not read another Task list or score a draft just to fill this input.
 
+The CLI accepts only `stage:"plan_groups"` and `observed`; the imported helper accepts only `observed`. Existing Task/claim/receipt/score fields in the input are refused, not ignored. Git file/directory prefix conflicts between candidate paths are refused; an existing owner's matching or ancestor/descendant path holds that dependent group. URL conflict detection normalizes unreserved percent encoding and hex case without changing the actual target URL; encoded separators, encoded percent and malformed escaping are refused.
+
 Input `observed` contains `siteId`, `repository`, exact HTTPS `origin`, actual `baseSha`, `ownershipScopeInspected:true` and `currentInventoryObserved:true` only when established from the worker's already obtained evidence; also `knownOwnedPaths` and `knownOwnedUrls` from existing owners, and 1–20 `candidates`. Each candidate has:
 
 - `url`: exact canonical current eligible target; `paths`: all affected source paths. `scopeConfirmed:true` requires actual independent source/renderer/acceptance scope, not just a URL guess.

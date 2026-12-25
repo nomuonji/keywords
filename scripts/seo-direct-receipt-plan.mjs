@@ -65,14 +65,30 @@ export function preflightFreshDelivery({task:t,observed:o}) {
 // claims and scores are not inputs and cannot be re-scoped by this function.
 // The worker supplies observed source/acceptance boundaries from its own
 // already-read inventory, main and ownership information.
-export function planFreshIntakeGroups({observed:o}={}) {
-  const blocked=reason=>({status:'blocked',reason});
-  const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const groupingBlocked=reason=>({status:'blocked',reason});
+const exactGroupingObject=(v,keys)=>v&&typeof v==='object'&&
+  (Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null)&&
+  Reflect.ownKeys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+export function planFreshIntakeGroupsFromCli(input) {
+  if(!exactGroupingObject(input,['stage','observed'])||input.stage!=='plan_groups')
+    return groupingBlocked('grouping CLI requires only stage and observed');
+  return planFreshIntakeGroups({observed:input.observed});
+}
+export function planFreshIntakeGroups(input) {
+  const blocked=groupingBlocked,exact=exactGroupingObject;
+  if(!exact(input,['observed']))return blocked('grouping helper requires only observed');
+  const o=input.observed;
   const pathOK=p=>typeof p==='string'&&p.trim()===p&&p.length>0&&p.length<=240&&!invalidGitPath(p);
-  const listOK=(xs,valid,max)=>Array.isArray(xs)&&xs.length<=max&&xs.every(valid)&&new Set(xs).size===xs.length;
+  const listOK=(xs,valid,max)=>Array.isArray(xs)&&xs.length<=max&&Array.from(xs).every(valid)&&new Set(xs).size===xs.length;
   const urlKey=s=>{
     try{const u=new URL(s);if(typeof s!=='string'||u.href!==s||u.protocol!=='https:'||u.origin!==o.origin||u.username||u.password||u.hash||u.search||/[?#]/.test(s)||u.pathname==='/'||u.pathname.startsWith('//')||u.hostname.endsWith('.'))return null;
-      return u.origin+u.pathname.replace(/\/+$/,'');}catch{return null;}
+      if(/%(?![0-9a-fA-F]{2})|%(?:2f|5c|25)/i.test(u.pathname))return null;
+      // Conflict key only: preserve the actual supplied target URL in output.
+      const path=u.pathname.replace(/%([0-9a-fA-F]{2})/g,(_,hex)=>{
+        const c=String.fromCharCode(parseInt(hex,16));
+        return /^[A-Za-z0-9._~-]$/.test(c)?c:'%'+hex.toUpperCase();
+      });
+      return u.origin+path.replace(/\/+$/,'');}catch{return null;}
   };
   const keys=['siteId','repository','origin','baseSha','ownershipScopeInspected','currentInventoryObserved','knownOwnedPaths','knownOwnedUrls','candidates'];
   if(!exact(o,keys)||typeof o.siteId!=='string'||!/^[-A-Za-z0-9_]{1,100}$/.test(o.siteId)||typeof o.repository!=='string'||!/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(o.repository)||
@@ -82,13 +98,21 @@ export function planFreshIntakeGroups({observed:o}={}) {
   if(!listOK(o.knownOwnedPaths,pathOK,1000)||!listOK(o.knownOwnedUrls,u=>!!urlKey(u),1000)||
       !Array.isArray(o.candidates)||o.candidates.length<1||o.candidates.length>20)return blocked('bounded known owner paths/URLs and fresh candidate list required');
   const ownedUrls=new Set(o.knownOwnedUrls.map(urlKey)),ownedPaths=new Set(o.knownOwnedPaths),seen=new Set();
-  const parts=[];
+  const parts=[],candidatePaths=new Set();
+  const pathConflict=(a,b)=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
   for(const c of o.candidates){
     if(!exact(c,['url','paths','boundary','compatibility','planning','freshNoPriorDenial','scopeConfirmed'])||!urlKey(c.url)||seen.has(urlKey(c.url))||
         !listOK(c.paths,pathOK,50)||!c.paths.length||typeof c.boundary!=='string'||!/^[-A-Za-z0-9_./]{1,120}$/.test(c.boundary)||typeof c.compatibility!=='string'||!/^[-A-Za-z0-9_./]{1,120}$/.test(c.compatibility)||
         !['ordinary','isolated','defer'].includes(c.planning)||c.scopeConfirmed!==true||typeof c.freshNoPriorDenial!=='boolean')
       return blocked('ambiguous candidate identity, dependency or source scope; do not invent independence');
     seen.add(urlKey(c.url));
+    // A Git path cannot be both a file and an ancestor of another file.
+    // Exact shared files remain valid and are connected below.
+    for(const path of c.paths){
+      if([...candidatePaths].some(p=>p!==path&&pathConflict(path,p)))
+        return blocked('candidate Git file/directory path conflict');
+      candidatePaths.add(path);
+    }
     // Connected components are indivisible, even if their targets have
     // separate URLs. An explicit acceptance/rollback dependency or any shared
     // source path joins them. No row-level exception is inferred.
@@ -102,7 +126,7 @@ export function planFreshIntakeGroups({observed:o}={}) {
   const entry=(rows,planning)=>({planning,targetUrls:rows.map(c=>c.url),paths:pathsOf(rows)});
   for(const rows of parts){
     const reason=rows.some(c=>!c.freshNoPriorDenial)?'not_fresh_or_prior_denial':
-      rows.some(c=>ownedUrls.has(urlKey(c.url))||c.paths.some(p=>ownedPaths.has(p)))?'owned_scope':
+      rows.some(c=>ownedUrls.has(urlKey(c.url))||c.paths.some(p=>[...ownedPaths].some(owned=>pathConflict(p,owned))))?'owned_scope':
       rows.some(c=>c.planning==='defer')?'editorial_preparation_incomplete':
       rows.length>20||pathsOf(rows).length>50?'scope_exceeds_existing_contract':null;
     if(reason){held.push({...entry(rows,'held'),reason});continue;}
@@ -184,6 +208,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const input=JSON.parse(readFileSync(0,'utf8'));
     if ('now' in input) throw Error('use actual time');
-    console.log(JSON.stringify(input.stage==='plan_groups'?planFreshIntakeGroups(input):input.stage==='preflight'?preflightFreshDelivery(input):prepareDirectReceipt(input)));
+    console.log(JSON.stringify(input.stage==='plan_groups'?planFreshIntakeGroupsFromCli(input):input.stage==='preflight'?preflightFreshDelivery(input):prepareDirectReceipt(input)));
   } catch(e) { console.error(e.message); process.exitCode=1; }
 }
