@@ -1,6 +1,6 @@
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { createHash } from 'node:crypto';
-import { articleRoute, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
+import { articleRoute, canonicalKey, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 
 type Version = { siteId:string; taskId:string; canonicalUrl:string; origin:string; revision:string; workerRun:string };
@@ -31,6 +31,15 @@ function activeSourceAssignment(input:any,expiredOnly=false):Assignment|null {
     ||t.deploymentVerification?.status!=='pending'||t.deploymentVerification?.checkedAt!==null
     ||t.deploymentVerification?.deployedCommitSha!==null
     ||['headSha','baseSha','prNumber','prUrl','branch','handedOffAt'].some(k=>t.deliveryHandoff?.[k]!==null)))return null;
+ if(expiredOnly){
+   const seen=new Set<string>();
+   for(const target of t.targetUrls){
+     if(typeof target!=='string'||publicArticleUrl(target,v.origin)!==target)return null;
+     const key=canonicalKey(target);
+     if(!key||seen.has(key))return null;
+     seen.add(key);
+   }
+ }
  return {actor:c.actor,claimedAt:c.claimedAt,expiresAt:c.expiresAt,taskRevision:t.revision};
 }
 
@@ -127,7 +136,10 @@ function provenExpiredLeasePass(row:ReviewCandidate,siteId:string,r:DispatchRevi
     ||!(Date.parse(p.assignment.claimedAt)<=Date.parse(p.assignment.expiresAt)
         &&Date.parse(p.assignment.expiresAt)<=Date.parse(s.assignment.expiresAt)
         &&Date.parse(s.assignment.expiresAt)<=now)
-    ||!sourceMatches(p.source,row,requiredExtractorVersion)||!hex(p.source.excerptSha)||!Number.isFinite(Date.parse(p.source.observedAt))
+    ||!sourceMatches(p.source,row,requiredExtractorVersion)
+    ||p.source.bodyExtractorVersion!==row.bodyExtractorVersion
+    ||(row.bodyExtractorVersion!==undefined&&(typeof row.bodyExtractorVersion!=='string'||!row.bodyExtractorVersion.trim()))
+    ||!hex(p.source.excerptSha)||!Number.isFinite(Date.parse(p.source.observedAt))
     ||!hex(s.fullSha)||!hex(s.excerptSha)
     ||p.fullSha!==s.fullSha||p.excerptSha!==s.excerptSha
     ||!risk(p.valueRisk)||p.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK||!risk(p.claimRisk))return false;
@@ -138,6 +150,14 @@ export function splitEditorialWorklist(
  active:readonly ReviewCandidate[], siteId:string,
  byUrl:ReadonlyMap<string,DispatchReview>){
  const needsRewrite:ReviewCandidate[]=[],passedAwaitingRelease:ReviewCandidate[]=[],passedAwaitingLeaseRecovery:ReviewCandidate[]=[],needsRewriteOrReview:ReviewCandidate[]=[];
+ // Duplicate observations are ambiguous for this diagnostic, even when
+ // the old release projection still processes each input row independently.
+ const observationKey=(row:ReviewCandidate)=>JSON.stringify([row.url,row.observedAt,row.excerptSha,row.bodyExtractorVersion]);
+ const observationCounts=new Map<string,number>();
+ for(const row of active){
+   const key=observationKey(row);
+   observationCounts.set(key,(observationCounts.get(key)??0)+1);
+ }
  for(const row of active){
   const r=byUrl.get(row.url),p=r?.review,s=r?.currentSample;
   const requiredExtractorVersion=requiredPublicExtractorVersion(row.url);
@@ -151,7 +171,7 @@ export function splitEditorialWorklist(
     risk(p.valueRisk)&&p.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK&&risk(p.claimRisk))passedAwaitingRelease.push(row);
   else {
     needsRewrite.push(row);
-    if(provenExpiredLeasePass(row,siteId,r))passedAwaitingLeaseRecovery.push(row);
+    if(observationCounts.get(observationKey(row))===1&&provenExpiredLeasePass(row,siteId,r))passedAwaitingLeaseRecovery.push(row);
     else needsRewriteOrReview.push(row);
   }
  }
