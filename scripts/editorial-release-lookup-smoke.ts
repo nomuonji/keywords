@@ -115,6 +115,34 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const before=calls;await lookup([],{...raw,queueRouting:{...raw.queueRouting,heldLookupComplete:true,releaseLookupComplete:true}});
  await lookup([],{...raw,queue:[]});assert.equal(calls,before);
  fail(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('offline')},now));
+
+ // Diagnostic only: no eligibility or query-budget changes, no raw identities
+ // or error text in unavailable responses. Check every diagnostic branch.
+ const assertUnavailable=(result:any,reason:string)=>{
+   assert.deepEqual(result,{status:'unavailable',activeReviewQueue:[],reason});
+ };
+ const oldSnapshot=JSON.stringify(raw);
+ const readAt=(d:any,readTime:string)=>({...d,readTime});
+ assertUnavailable(await lookup([doc()],{...raw,queueRouting:{...raw.queueRouting,inventoryComplete:false}}),'precheck_invalid');
+ const noFail={...raw,queue:[{...row,valueRisk:.15}],visits:[{...raw.visits[0],valueRisk:.15}]};
+ assertUnavailable(await lookup([doc()],noFail),'no_failing_rows');
+ assertUnavailable(await lookup([{bad:1}]),'invalid_envelope');
+ assertUnavailable(await lookup([{readTime:time}]),'empty');
+ assertUnavailable(await lookup(Array.from({length:100},(_,i)=>doc(task,i+1))),'cap');
+ assertUnavailable(await lookup([readAt(doc(),'2026-12-22T09:00:00Z')]),'readtime_invalid');
+ assertUnavailable(await lookup([doc(),readAt(doc(task,2),'2026-12-22T12:00:00.000000001Z')]),'readtime_monotonic_distinct');
+ assertUnavailable(await lookup([readAt(doc(),'2026-12-22T12:00:00.000000001Z'),doc(task,2)]),'readtime_nonmonotonic');
+ assertUnavailable(await lookup([doc(),readAt(doc(task,2),'2026-12-22T12:00:00+00:00')]),'readtime_not_uniform');
+ assertUnavailable(await lookup([doc(),doc()]),'duplicate_doc');
+ assertUnavailable(await lookup([malformed]),'invalid_task_encoding');
+ assertUnavailable(await lookup([doc({...task,siteId:'different-site'})]),'scope_or_alias');
+ assertUnavailable(await lookup([doc({...task,targetUrls:['https://unproved.pages.dev/articles/one/']})]),'scope_or_alias');
+ assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('private exception text')},now),'query_failure');
+ const overflow={...raw,queueRouting:{...raw.queueRouting,heldInScope:Number.MAX_SAFE_INTEGER}};
+ assertUnavailable(await lookup([doc({...task,status:'in_progress'})],overflow),'repair_invalid');
+ assert.equal(JSON.stringify(raw),oldSnapshot);
+ assert.deepEqual(await lookup([doc()]),{status:'site_tasks_verified',sourceCapturedAt:capture,taskReadTime:time,activeReviewQueue:[row]});
+
  console.log('site-scoped editorial worklist: ok');
 }
 
