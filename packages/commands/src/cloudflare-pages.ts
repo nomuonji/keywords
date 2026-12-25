@@ -149,69 +149,53 @@ async function cloudflareZone<T>(zoneId: string, path: string, init: RequestInit
 function normalizedHost(value: unknown) {
   if (typeof value !== 'string' || !value.trim()) return null;
   try {
-    return new URL(value.includes('://') ? value : `https://${value}`).hostname.toLowerCase();
+    const url = new URL(value.includes('://') ? value : `https://${value}`);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return null;
+    return url.hostname.toLowerCase() || null;
   } catch {
-    return value.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').toLowerCase() || null;
+    return null;
   }
 }
 
 async function resolveProject(site: SiteTarget) {
   if (!site.repository) throw new Error(`Site ${site.id} has no repository in the Sites Operator registry`);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(site.repository)
+      || site.repository.split('/').some(part => part === '.' || part === '..')) {
+    throw new Error(`Site ${site.id} has an invalid repository identity: ${site.repository}`);
+  }
   const [repoOwner, repoName] = site.repository.split('/');
-  if (!repoOwner || !repoName) throw new Error(`Site ${site.id} has an invalid repository identity: ${site.repository}`);
   const productionHost = normalizedHost(site.productionUrl);
+  if (!productionHost) throw new Error(`Site ${site.id} has no valid production host`);
 
-  const matchesSite = (project: any) => {
+  // Several Pages projects can share one repository. Resolve by the production
+  // host across the complete inventory, then verify the repository before any use.
+  const projects = await readCompletePagesProjects<any>((page, perPage) =>
+    cloudflare<any[]>(`/pages/projects?page=${page}&per_page=${perPage}`));
+  const matches = projects.filter(project => {
+    const hosts = [...(Array.isArray(project?.domains) ? project.domains : []), project?.subdomain];
+    return hosts.some(host => normalizedHost(host) === productionHost);
+  });
+  if (matches.length > 1) {
+    throw new Error(`Multiple Cloudflare Pages projects matched registered site ${site.id}; refusing an ambiguous diagnostic lookup`);
+  }
+  const project = matches[0];
+  if (project) {
     const source = project?.source?.config;
-    const sourceMatches = String(source?.owner ?? '').toLowerCase() === repoOwner.toLowerCase()
+    const sourceMatches = project.source?.type === 'github'
+      && String(source?.owner ?? '').toLowerCase() === repoOwner.toLowerCase()
       && String(source?.repo_name ?? '').toLowerCase() === repoName.toLowerCase();
-    const projectHosts = [
-      ...(Array.isArray(project?.domains) ? project.domains : []),
-      project?.subdomain
-    ].map(normalizedHost).filter(Boolean);
-    const domainMatches = Boolean(productionHost && projectHosts.includes(productionHost));
-    return { sourceMatches, domainMatches };
-  };
-
-  let directError: any = null;
-  const directCandidates = [...new Set([repoName, repoName.replace(/_/g, '-')])];
-  for (const projectName of directCandidates) {
-    try {
-      const project = (await cloudflare<any>(`/pages/projects/${encodeURIComponent(projectName)}`)).result;
-      const match = matchesSite(project);
-      if (!match.sourceMatches && !match.domainMatches) {
-        throw new Error(`Cloudflare Pages project ${project?.name ?? projectName} did not match registered repository ${site.repository} or production host ${productionHost ?? 'none'}`);
-      }
+    if (sourceMatches) {
       return {
         project,
-        resolution: projectName === repoName
-          ? (match.sourceMatches ? 'repository_project_name_exact' as const : 'production_domain_project_name_exact' as const)
-          : (match.sourceMatches ? 'repository_normalized_project_name_exact' as const : 'production_domain_normalized_project_name_exact' as const)
-      };
-    } catch (error: any) {
-      directError = error;
-    }
-  }
-
-  {
-    const projects = await readCompletePagesProjects<any>((page, perPage) =>
-      cloudflare<any[]>(`/pages/projects?page=${page}&per_page=${perPage}`));
-    const matches = projects
-      .map(project => ({ project, ...matchesSite(project) }))
-      .filter(item => item.sourceMatches || item.domainMatches);
-
-    if (matches.length === 1) {
-      const match = matches[0];
-      return {
-        project: match.project,
-        resolution: match.sourceMatches ? 'repository_list_exact' as const : 'production_domain_list_exact' as const
+        resolution: project.name === repoName
+          ? 'repository_project_name_exact' as const
+          : project.name === repoName.replace(/_/g, '-')
+            ? 'repository_normalized_project_name_exact' as const
+            : 'repository_list_exact' as const
       };
     }
-    if (matches.length > 1) {
-      throw new Error(`Multiple Cloudflare Pages projects matched registered site ${site.id}; refusing an ambiguous diagnostic lookup`);
-    }
-    throw new Error(`Cloudflare Pages project could not be resolved for ${site.repository} or ${productionHost ?? 'no production host'}. Direct lookup failed: ${directError?.message ?? String(directError)}`);
   }
+  throw new Error(`Cloudflare Pages project could not be resolved for repository ${site.repository} and production host ${productionHost}`);
 }
 
 function safeProject(project: any) {
