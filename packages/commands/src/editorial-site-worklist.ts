@@ -41,6 +41,11 @@ const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2
 
 
 const fields=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification'];
+// These optional fields are only used to prove an explicit terminal
+// wrong-target cancellation. Existing legacy records retain their original
+// decoding/routing behavior if the extra fields are absent or malformed.
+const wrongTargetProofFields=['executionClaim','deliveryHandoff'];
+const projectionFields=[...fields,...wrongTargetProofFields];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
 function scopedKey(url:unknown,origin:string):string {
@@ -56,7 +61,43 @@ function decodeTask(d:any):any {
   if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
-  return Object.fromEntries(fields.filter(k=>Object.hasOwn(d.fields,k)).map(k=>[k,value(d.fields[k])]));
+  return Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
+    ...wrongTargetProofFields.filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+}
+// Only an explicitly cancelled, never-delivered, wholly foreign mistaken
+// target can be neutral evidence. This is not an alias or a release: no URL
+// from this task is mapped to the registered site. Missing/unknown fields
+// fall back to the original strict legacy alias validation.
+function cancelledWrongTarget(t:any,site:Scope,origin:string,now:number):boolean {
+  const exactKeys=(x:any,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
+  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='cancelled'||
+    t.executionClaim!==null||t.gitOperationCheckpoint!==null||t.resultCommitSha!==null||
+    !Array.isArray(t.history)||t.history.length!==3)return false;
+  const events=['ready','worker_claimed','cancelled_wrong_target'];
+  if(t.history.some((h:any,i:number)=>!exactKeys(h,['event','at','actor','detail'])||h.event!==events[i]||
+    !validDate(h.at)||Date.parse(h.at)>now||i>0&&Date.parse(h.at)<Date.parse(t.history[i-1].at)||
+    typeof h.actor!=='string'||!h.actor.trim()||typeof h.detail!=='string'||!h.detail.trim())||hasRecordedSeoTaskRefusal(t))return false;
+  const h=t.deliveryHandoff;
+  if(!exactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
+    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return false;
+  const v=t.deploymentVerification;
+  if(!exactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
+    v.status!=='pending'||v.deployedCommitSha!==null||v.checkedAt!==null||
+    typeof v.detail!=='string'||!t.targetUrls.includes(v.productionUrl))return false;
+  // Do not treat a legacy Pages origin as a wrong-target cancellation.
+  // Require exact, unique HTTPS targets with no local/mixed URL or query.
+  try {
+    const urls=t.targetUrls.map((s:unknown)=>{
+      if(typeof s!=='string'||/[?#]/.test(s))throw Error('bad target');
+      const u=new URL(s);
+      if(u.protocol!=='https:'||u.origin===origin||u.host!==u.hostname||u.username||u.password||
+        u.pathname.startsWith('//')||u.href!==s||/(?:^|\.)pages\.dev\.?$/i.test(u.hostname))throw Error('bad target');
+      return u;
+    });
+    const proof=new URL(v.productionUrl);
+    return urls.length>0&&new Set(t.targetUrls).size===urls.length&&urls.every((u:URL)=>u.origin===proof.origin);
+  }catch{return false;}
 }
 // Shared exact target and receipt validator. In a complete daily cohort require
 // the registered repository too; local legacy worklist keeps its conservative
@@ -65,6 +106,7 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
   const origin=new URL(site.productionUrl).origin;
   if(t.siteId!==site.id||!Array.isArray(t.targetUrls)||!t.targetUrls.length||
     (strictRepo&&(!site.repository||t.repo!==site.repository)))throw Error('task scope');
+  if(cancelledWrongTarget(t,site,origin,now))return {keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true};
   const alias=t.targetUrls.some((x:any)=>typeof x==='string'&&new URL(x).origin!==origin)
     ? verifiedLegacyPagesTargets(t,site.id,site.repository??'',site.productionUrl,now):null;
   const keys=t.targetUrls.map((url:string)=>scopedKey(alias?.targets.get(url)??url,origin));
@@ -125,7 +167,7 @@ export function editorialCohortQuery(siteIds:string[]) {
   if(!siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length)throw Error('invalid cohort');
   return {structuredQuery:{from:[{collectionId:'seoTasks'}],
     where:{fieldFilter:{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:siteIds.map(stringValue=>({stringValue}))}}}},
-    select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_COHORT_LIMIT}};
+    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_COHORT_LIMIT}};
 }
 function absorb(target:Evidence,source:Evidence){
   for(const k of source.blocked)target.blocked.add(k);
@@ -205,7 +247,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:CAP}});
+      select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:CAP}});
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);

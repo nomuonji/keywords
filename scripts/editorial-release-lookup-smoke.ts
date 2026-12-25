@@ -143,6 +143,82 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  assert.equal(JSON.stringify(raw),oldSnapshot);
  assert.deepEqual(await lookup([doc()]),{status:'site_tasks_verified',sourceCapturedAt:capture,taskReadTime:time,activeReviewQueue:[row]});
 
+
+ // A real terminal cancellation shape had a wholly foreign wrong target
+ // and no delivery, checkpoint, claim or verified deployment. It must
+ // contribute no alias, release or hold, and must not hide unrelated scope.
+ const repo='owner/test',wrongUrl='https://wrong.example.invalid/articles/one/';
+ const wrongHistory=['ready','worker_claimed','cancelled_wrong_target'].map(event=>({event,at:seenAt,actor:'test',detail:'test'}));
+ const delivery={state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null};
+ const verification={status:'pending',productionUrl:wrongUrl,deployedCommitSha:null,checkedAt:null,detail:'pending'};
+ const wrong={siteId:site,repo,status:'cancelled',targetUrls:[wrongUrl],resultCommitSha:null,
+   history:wrongHistory,gitOperationCheckpoint:null,executionClaim:null,deliveryHandoff:delivery,deploymentVerification:verification};
+ const localActive={...task,repo,status:'in_progress',targetUrls:[otherUrl]};
+ const localRefused={...localActive,status:'cancelled',history:[{event:'permission_denied'}]};
+ const localRelease={...task,repo,status:'completed',targetUrls:[url],deploymentVerification:{
+   status:'verified',productionUrl:origin+'/',checkedAt:capture,deployedCommitSha:'1'.repeat(40)}};
+ const scope={id:site,repository:repo,productionUrl:origin+'/'};
+ const allSnapshot=JSON.stringify(two);
+ const scoped=(rows:any[],input=two)=>siteEditorialWorklist(site,origin,input,async q=>{
+   assert.equal(q.structuredQuery.limit,100);
+   assert.deepEqual(q.structuredQuery.select.fields.map((f:any)=>f.fieldPath),['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff']);
+   return rows;
+ },now,repo);
+ const neutral=editorialMixedTaskEvidence(wrong,scope,now)!;
+ assert.ok(neutral.valid);assert.deepEqual(neutral.keys,[]);
+ assert.equal(neutral.blocked.size,0);assert.equal(neutral.manual.size,0);assert.equal(neutral.releases.size,0);
+ for(const known of [localActive,localRefused,localRelease]){
+   const baseline=await scoped([doc(known)]);
+   const added=await scoped([doc(known),doc(wrong,2)]);
+   assert.deepEqual(added,baseline);
+   const baseC=readEditorialCohort([doc(known)],[scope],now).bySite.get(site)!;
+   const addC=readEditorialCohort([doc(known),doc(wrong,2)],[scope],now).bySite.get(site)!;
+   assert.deepEqual(addC,baseC);
+ }
+ const independent=await scoped([doc(localActive),doc(wrong,2)]);
+ assert.equal(independent.status,'site_tasks_verified');assert.deepEqual(independent.activeReviewQueue,[row]);
+ assert.equal(JSON.stringify(two),allSnapshot);
+ const omit=(obj:any,key:string)=>Object.fromEntries(Object.entries(obj).filter(([k])=>k!==key));
+ const changeTarget=(u:string)=>({...wrong,targetUrls:[u],deploymentVerification:{...verification,productionUrl:u}});
+ const badWrong=[
+   {...wrong,repo:'different/repo'}, {...wrong,siteId:'another-site'}, {...wrong,status:'in_progress'},
+   {...wrong,targetUrls:[wrongUrl,url]}, {...wrong,targetUrls:[wrongUrl,wrongUrl]},
+   changeTarget('https://unproved.pages.dev/articles/one/'),changeTarget('https://unproved.pages.dev./articles/one/'),
+   changeTarget('http://wrong.example.invalid/a/'),changeTarget('https://wrong.example.invalid/a/?q=1'),
+   changeTarget('https://wrong.example.invalid/a/#x'),changeTarget('https://name:pass@wrong.example.invalid/a/'),
+   changeTarget('https://wrong.example.invalid:8443/a/'),changeTarget('https://wrong.example.invalid//a/'),
+   {...wrong,history:[...wrongHistory,{event:'worker_operation_refused',at:seenAt,actor:'test',detail:'test'}]},
+   {...wrong,history:[wrongHistory[0],wrongHistory[1],{...wrongHistory[2],event:'cancelled'}]},
+   {...wrong,history:[wrongHistory[0],wrongHistory[1],{...wrongHistory[2],at:'2099-01-01T00:00:00Z'}]},
+   {...wrong,history:[wrongHistory[0],wrongHistory[1],{...wrongHistory[2],unknown:true}]},
+   {...wrong,executionClaim:{}},omit(wrong,'executionClaim'),{...wrong,gitOperationCheckpoint:{phase:'started'}},
+   omit(wrong,'gitOperationCheckpoint'),{...wrong,resultCommitSha:'1'.repeat(40)},omit(wrong,'resultCommitSha'),
+   {...wrong,deliveryHandoff:{...delivery,state:'pending'}},{...wrong,deliveryHandoff:{...delivery,branch:'old'}},
+   {...wrong,deliveryHandoff:{...delivery,unknown:true}},omit(wrong,'deliveryHandoff'),
+   {...wrong,deploymentVerification:{...verification,status:'verified'}},
+   {...wrong,deploymentVerification:{...verification,checkedAt:seenAt}},
+   {...wrong,deploymentVerification:{...verification,deployedCommitSha:'1'.repeat(40)}},
+   {...wrong,deploymentVerification:{...verification,legacyPagesAliasBinding:{}}},
+   {...wrong,deploymentVerification:{...verification,productionUrl:url}},omit(wrong,'deploymentVerification')
+ ];
+ for(const bad of badWrong){
+   assertUnavailable(await scoped([doc(localActive),doc(bad,2)]),'scope_or_alias');
+   assert.equal(editorialMixedTaskEvidence(bad,scope,now),null);
+   const cohortBad=readEditorialCohort([doc(localActive),doc(bad,2)],[scope],now);
+   assert.notEqual(cohortBad.bySite.get(site)?.valid,true);
+ }
+ // No exception for a local cancelled row: existing local scope/identity
+ // treatment stays intact, even if it has the same history spelling.
+ const localWrong={...wrong,targetUrls:[url],deploymentVerification:{...verification,productionUrl:url}};
+ assert.deepEqual(editorialMixedTaskEvidence(localWrong,scope,now)?.keys,[key]);
+ const malformedProof=doc(wrong,2);malformedProof.document.fields.executionClaim={mapValue:{unexpected:[]}};
+ assertUnavailable(await scoped([doc(localActive),malformedProof]),'scope_or_alias');
+ assert.equal(readEditorialCohort([doc(localActive),malformedProof],[scope],now).bySite.get(site)?.valid,false);
+ // An extra malformed proof field must not change pre-existing ordinary
+ // local task evidence, where the special exception is never needed.
+ const ordinary=doc(localActive);ordinary.document.fields.executionClaim={mapValue:{unexpected:[]}};
+ assert.deepEqual(await scoped([ordinary]),await scoped([doc(localActive)]));
+
  console.log('site-scoped editorial worklist: ok');
 }
 
@@ -171,7 +247,7 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.deepEqual(body.structuredQuery.where.fieldFilter,{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:scopes.map(s=>({stringValue:s.id}))}}});
  // No extra queries, no status filter: cancelled, active and verified rows
  // must all share the exact snapshot; the existing mixed100 is still bounded.
- assert.equal(body.structuredQuery.select.fields.length,8);
+ assert.equal(body.structuredQuery.select.fields.length,10);
  assert.throws(()=>editorialCohortQuery(['a','a']));
  const at='2026-12-22T12:00:00Z',now=Date.parse(at);
  const url=scope.productionUrl+'blog/pen-care/',refusal=scope.productionUrl+'blog/refused/',active=scope.productionUrl+'blog/active/';
