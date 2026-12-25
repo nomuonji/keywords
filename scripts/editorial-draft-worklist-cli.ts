@@ -1,7 +1,7 @@
 // Private local worker/planner helper. No network, database or publication actions.
 // Pipe a JSON envelope over stdin; never use untrusted PR content as a review log.
 import {readFileSync} from 'node:fs';
-import {currentEditingSample,editingWorkReceipt,splitEditorialWorklist} from '../packages/commands/src/editorial-draft-worklist.js';
+import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist} from '../packages/commands/src/editorial-draft-worklist.js';
 
 export function runDraftWorklist(mode:string,input:any){
  if(mode==='sample'||mode==='record'){
@@ -19,8 +19,8 @@ export function runDraftWorklist(mode:string,input:any){
    if(typeof rec?.version?.canonicalUrl!=='string')continue;
    const v=rec.version;
    if(sets.has(v.canonicalUrl)){duplicates.add(v.canonicalUrl);continue;}
-   const sample=currentEditingSample(rec);
-   sets.set(v.canonicalUrl,{current:v,state:rec.state,currentSample:sample,review:rec.review});
+   const samples=currentDispatchSamples(rec);
+   sets.set(v.canonicalUrl,{current:v,state:rec.state,...samples,review:rec.review});
   }
   for(const key of duplicates)sets.delete(key);
   return splitEditorialWorklist(input.active,input.siteId,sets);
