@@ -180,6 +180,46 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  const oldCheckpoint={...base(old)} as any;delete oldCheckpoint.gitOperationCheckpoint;
  const oldKnown=readEditorialCohort([make(oldCheckpoint,10)],scopes,now).bySite.get(scope.id)!;
  assert.ok(oldKnown.valid);assert.ok(oldKnown.blocked.has(canonicalKey(old)));assert.equal(oldKnown.releases.size,0);
+ // A valid in-progress batch can have a verified deployment for only
+ // some targets. All of its targets stay held; no release from that receipt.
+ // The real partial shape cannot invalidate unrelated, independently proved rows.
+ const partialTargets=[scope.productionUrl+'blog/partial-a/',scope.productionUrl+'blog/partial-b/'];
+ const partialDeployment={...base(partialTargets[0]),status:'in_progress',
+   targetUrls:partialTargets,resultCommitSha:rsha,
+   deploymentVerification:{status:'verified',checkedAt:receiptAt,
+     productionUrl:scope.productionUrl,deployedCommitSha:rsha},
+   history:[{event:'worker_claimed'},{event:'three_row_deployment_verified'}]};
+ const partialKey=partialTargets.map(canonicalKey).sort();
+ const partialEvidence=readEditorialCohort([make(recent,90),make(partialDeployment,91)],scopes,now).bySite.get(scope.id)!;
+ assert.equal(partialEvidence.valid,true);
+ assert.deepEqual([...partialEvidence.blocked].sort(),partialKey);
+ assert.deepEqual([...partialEvidence.releases],[[canonicalKey(url),Date.parse(recent.deploymentVerification.checkedAt)]]);
+ const partialMixed=editorialMixedTaskEvidence(partialDeployment,scope,now)!;
+ assert.deepEqual([...partialMixed.blocked].sort(),partialKey);
+ assert.equal(partialMixed.releases.size,0);
+ const partialRefused={...partialDeployment,history:[{event:'worker_operation_refused'}]};
+ const refusedEvidence=readEditorialCohort([make(partialRefused,92)],scopes,now).bySite.get(scope.id)!;
+ assert.ok(refusedEvidence.valid);
+ assert.deepEqual([...refusedEvidence.manual].sort(),partialKey);
+ assert.deepEqual([...refusedEvidence.blocked].sort(),partialKey);
+ assert.equal(refusedEvidence.releases.size,0);
+ for(const bad of [
+   {...partialDeployment,status:'ready'}, {...partialDeployment,status:'cancelled'},
+   {...partialDeployment,status:'unknown'},
+   {...partialDeployment,resultCommitSha:null}, {...partialDeployment,resultCommitSha:dsha},
+   {...partialDeployment,repo:'different/repo'}, {...partialDeployment,targetUrls:[]},
+   {...partialDeployment,targetUrls:[partialTargets[0],'https://other.example/']},
+   {...partialDeployment,history:null}, {...partialDeployment,gitOperationCheckpoint:{phase:'unknown'}},
+   {...partialDeployment,deploymentVerification:{...partialDeployment.deploymentVerification,checkedAt:'2099-01-01T00:00:00Z'}},
+   {...partialDeployment,deploymentVerification:{...partialDeployment.deploymentVerification,productionUrl:'https://other.example/'}},
+   {...partialDeployment,deploymentVerification:{...partialDeployment.deploymentVerification,deployedCommitSha:'bad'}},
+ ]){
+   const invalid=readEditorialCohort([make(bad,93)],scopes,now).bySite.get(scope.id)!;
+   assert.equal(invalid.valid,false);
+   assert.equal(invalid.releases.size,0);
+   assert.equal(editorialMixedTaskEvidence(bad,scope,now),null);
+ }
+
  const empty=readEditorialCohort([{readTime:at}],scopes,now);
  assert.ok(empty.bySite.get(scope.id)?.valid);
  const cap=readEditorialCohort(Array.from({length:200},(_,i)=>make(recent,i+1)),scopes,now);
@@ -219,6 +259,23 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.equal(readEditorialRepairRouting(restored,canonicalKey,clock).counts?.actionable,1);
  const outOfCohort=prepareEditorialQueueEvidence(restored,new Set([canonicalKey(url)]),new Set(),positive.releases,partialFlags,true,canonicalKey);
  assert.equal(readEditorialRepairRouting(outOfCohort,canonicalKey,clock).counts?.actionable,0);
+ // A validated partial receipt changes neither the stored digest nor the
+ // old aggregate. Only a newly prepared complete scope can use unaffected
+ // observation proof; the partial batch itself is never a pass or a release.
+ const priorPartial={...restored,inventoryCount:3,
+   queue:[...restored.queue,...partialTargets.map(url=>({...restored.queue[0]!,url}))],
+   visits:[...restored.visits!,...partialTargets.map(url=>({...restored.visits![0]!,key:canonicalKey(url)}))]};
+ const oldSnapshot=JSON.stringify(priorPartial);
+ const visible=new Set([url,...partialTargets].map(canonicalKey));
+ const incomplete=prepareEditorialQueueEvidence(priorPartial,visible,partialEvidence.blocked,partialEvidence.releases,partialFlags,true,canonicalKey);
+ const complete=prepareEditorialQueueEvidence(priorPartial,visible,partialEvidence.blocked,partialEvidence.releases,completeFlags,true,canonicalKey);
+ assert.deepEqual(readEditorialRepairRouting(incomplete,canonicalKey,clock).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:2});
+ const independentRoute=readEditorialRepairRouting(complete,canonicalKey,clock);
+ assert.equal(independentRoute.coverage,'partial');
+ assert.deepEqual(independentRoute.counts,{actionable:1,recheck:0,clefPassCurrent:0,held:2});
+ assert.deepEqual(independentRoute.activeReviewQueue.map(q=>q.url),[url]);
+ assert.equal(JSON.stringify(priorPartial),oldSnapshot);
+
  const nonRecent=await triage(new URL(scope.productionUrl).origin,[url],first,{complete:true,recentVerifiedAt:new Map([[canonicalKey(url),Date.parse(older.deploymentVerification.checkedAt)]]),queueRouting:completeFlags});
  assert.equal(nonRecent.recentReleasePriority,0);assert.equal(nonRecent.attempted,0);assert.equal(calls,1);
  console.log('daily site cohort: read bounds, fair rotation, exact release priority, hold/refusal/alias and partial evidence tested');
