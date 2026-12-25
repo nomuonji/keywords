@@ -571,6 +571,7 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
   if(requiredExtractor==='library-editorial-v1'||requiredExtractor==='whisky-jp-detail-v1'||requiredExtractor==='whisky-en-detail-v1') {
+    if(!origin||pathname===undefined)return null;
     const reading=origin==='https://books.antonbase.com'?libraryDossierReadingBody(html,pathname):origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);
     return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
