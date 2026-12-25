@@ -12,6 +12,14 @@ export const CLEF_REPAIR_MAX_VALUE_RISK = 0.15;
 export function requiredPublicExtractorVersion(url:string):string|undefined {
   try{
     const u=new URL(url);
+    // #421 and #422 repaired the known blog-body selectors. Their old
+    // card-including receipts have no extraction identity; keep these routes
+    // in the ordinary version-refresh rotation until a real native score.
+    // No inference from dates or retrospective marker backfill.
+    if(!u.search&&!u.hash&&!u.username&&!u.password&&/^\/blog\/[a-z0-9-]+\/?$/.test(u.pathname)){
+      if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v1';
+      if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
+    }
     if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';
     if(u.origin==='https://whisky-jp.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/whisky\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-jp-detail-v1';
     if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';

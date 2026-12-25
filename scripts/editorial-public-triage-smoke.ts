@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
+import {requiredPublicExtractorVersion,readEditorialRepairRouting,prepareEditorialQueueEvidence,CLEF_REPAIR_RUBRIC} from '../packages/commands/src/editorial-repair-queue.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
 assert.equal(publicArticleUrl(origin+'/admin/private',origin),null);
@@ -134,6 +135,78 @@ const sceneSample=finalDraftSample(scene.url,miaiOrigin,scene.html);
 assert.ok(sceneSample);assert.equal(sceneSample.fullSha,scene.expectedFull);assert.equal(sceneSample.excerptSha,scene.expectedExcerpt);
 assert.equal(publicExcerpt(scene.html,miaiOrigin),sceneSample.excerpt);
 console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identity, other origin and scene unchanged, noindex/private/short/malformed boundaries tested');
+
+
+ // Missing extractor identity on known #421/#422 reading-body layouts used to
+ // carry historical scores as current for 30 days. Use the same bounded
+ // version refresh mechanism as the existing library/detail routes.
+{
+ const o=otonaFixtures[0],m=miaiFixtures.pairs[0];
+ const cases=[
+   {origin:otonaOrigin,url:otonaOrigin+'/blog/'+o.slug+'/',old:renderOtona(o,o.oldRelated),html:renderOtona(o,o.currentRelated),marker:'otona-blog-body-v1'},
+   {origin:miaiOrigin,url:miaiOrigin+'/blog/'+m.slug+'/',old:m.oldHtml,html:m.currentHtml,marker:'miai-blog-body-v1'},
+ ];
+ const at=Date.parse('2026-12-25T02:00:00Z'),day=86400000,priorAt=new Date(at-7*day).toISOString(),nowAt=new Date(at).toISOString();
+ const flags={heldLookupComplete:true,releaseLookupComplete:true},empty=new Set<string>();
+ for(const c of cases){
+   const cur=finalDraftSample(c.url,c.origin,c.html)!;
+   const old=finalDraftSample(origin+'/blog/fixture/',origin,c.old)!;
+   assert.ok(cur&&old);assert.notEqual(cur.fullSha,old.fullSha);
+   assert.equal(requiredPublicExtractorVersion(c.url),c.marker);
+   assert.equal(requiredPublicExtractorVersion(c.url.replace(/\/$/,'')),c.marker);
+   for(const u of [origin+'/blog/fixture/',c.origin+'/blog/',c.origin+'/blog/a/b/',c.origin+'/other/a/',c.url+'?q=x',c.url+'#x'])
+     assert.equal(requiredPublicExtractorVersion(u),undefined);
+   const key=canonicalKey(c.url),keys=new Set([key]);
+   const previous=(valueRisk:number,receipt=old,marker?:string)=>prepareEditorialQueueEvidence({
+     status:'sampled',capturedAt:priorAt,cursor:null,inventoryCount:1,attempted:1,scored:1,
+     queue:[{url:c.url,observedAt:priorAt,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1,...(marker?{bodyExtractorVersion:marker}:{})}],
+     visits:[{key,at:priorAt,scoredAt:priorAt,fullSha:receipt.fullSha,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC,...(marker?{bodyExtractorVersion:marker}:{})}],
+   },keys,empty,undefined,flags,true,canonicalKey);
+   let reads=0,posts=0,fail=false,wrongRubric=false;
+   const runner=(time:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'fixture-only'},async(input,init)=>{
+     if(init?.method==='POST'){
+       posts++;
+       assert.deepEqual(JSON.parse(String(init.body)),{nonSensitive:true,excerpts:[cur.excerpt]});
+       return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+         primaryRisk:'valueRisk',rubricVersion:wrongRubric?'unknown':CLEF_REPAIR_RUBRIC,results:[{valueRisk:.2,claimRisk:.1}],inputTokens:500,estimatedNeurons:2});
+     }
+     reads++;assert.equal(String(input),c.url);
+     return new Response(c.html,{status:fail?503:200,headers:{'content-type':'text/html'}});
+   },()=>new Date(time));
+   const historic=previous(.24),historicPass=previous(.12),sameTextUnmarked=previous(.12,cur);
+   for(const p of [historic,historicPass,sameTextUnmarked]){
+     const skipped=prepareEditorialQueueEvidence({...p,status:'skipped',capturedAt:nowAt,attempted:0,scored:0,reason:'recently_checked_or_deferred'},keys,empty,undefined,flags,true,canonicalKey,p);
+     const r=readEditorialRepairRouting(skipped,canonicalKey,at);
+     assert.deepEqual(r.counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+     assert.equal(r.recheckEvidence?.unknownOrIncompatible,1);
+   }
+   const held=await runner(at)(c.origin,[c.url],historic,{queueRouting:flags,blockedKeys:keys});
+   assert.equal(held.attempted,0);assert.equal(reads,0);assert.equal(posts,0);
+   const fresh=await runner(at)(c.origin,[c.url],historic,{queueRouting:flags});
+   assert.equal(fresh.attempted,1);assert.equal(fresh.scored,1);assert.equal(fresh.reused,0);
+   assert.equal(fresh.queue[0].bodyExtractorVersion,c.marker);assert.equal(fresh.visits?.[0].bodyExtractorVersion,c.marker);
+   assert.equal(fresh.visits?.[0].fullSha,cur.fullSha);assert.equal(fresh.queue[0].excerptSha,cur.excerptSha);
+   assert.deepEqual(readEditorialRepairRouting(fresh,canonicalKey,at).counts,{actionable:1,recheck:0,clefPassCurrent:0,held:0});
+   const noTransfer=await runner(at)(c.origin,[c.url],sameTextUnmarked,{queueRouting:flags});
+   assert.equal(noTransfer.scored,1);assert.equal(noTransfer.reused,0);assert.equal(posts,2);
+   const cooldown=await runner(at+day)(c.origin,[c.url],fresh,{queueRouting:flags});
+   assert.equal(cooldown.attempted,0);assert.equal(posts,2);
+   fail=true;
+   const missed=await runner(at)(c.origin,[c.url],historic,{queueRouting:flags});
+   assert.equal(missed.scored,0);assert.equal(missed.visits?.[0].bodyExtractorVersion,undefined);
+   fail=false;
+   const failedCooldown=await runner(at+day)(c.origin,[c.url],missed,{queueRouting:flags});
+   assert.equal(failedCooldown.attempted,0);assert.equal(posts,2);
+   wrongRubric=true;
+   const wrong=await runner(at)(c.origin,[c.url],historic,{queueRouting:flags});
+   assert.equal(wrong.scored,0);assert.equal(wrong.visits?.[0].bodyExtractorVersion,undefined);assert.equal(posts,3);
+   assert.equal(finalDraftSample(c.url,c.origin,'<main><h1>Generic wrong layout</h1><p>'+sample+'</p></main>'),null);
+   assert.equal(finalDraftSample(c.url,c.origin,'<meta name="robots" content="noindex">'+c.html),null);
+   assert.equal(finalDraftSample(c.url,c.origin,c.html.replace(/<p>/,'<p>reader@example.com ')),null);
+ }
+ assert.equal(requiredPublicExtractorVersion(miaiFixtures.scene.url),undefined);
+ console.log('Otona/Miai exact body-route marker: historic native scores recheck, real daily refresh, equal-hash no transfer, holds/failed cooldown and unchanged extraction');
+}
 
 const kaerimichiHeaderFixture =
   '<header class="site"><a>帰り道 masthead noise</a></header>' +

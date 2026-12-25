@@ -569,7 +569,9 @@ function libraryDossierReadingBody(html:string,pathname:string):string|null {
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
-  if(origin&&pathname!==undefined&&requiredPublicExtractorVersion(origin+pathname)) {
+  const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
+  if(requiredExtractor==='library-editorial-v1'||requiredExtractor==='whisky-jp-detail-v1'||requiredExtractor==='whisky-en-detail-v1') {
+    if(!origin||pathname===undefined)return null;
     const reading=origin==='https://books.antonbase.com'?libraryDossierReadingBody(html,pathname):origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);
     return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
@@ -594,6 +596,9 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
       return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
     }
   }
+  // A route carrying the Otona body marker must have actually passed the
+  // known body layout above. A generic fallback cannot attest that marker.
+  if(requiredExtractor==='otona-blog-body-v1')return null;
   if(miaiBlog){
     if(articles.length!==1||!mainMatch)return null;
     const {start,end}=extracted.ranges[0];
