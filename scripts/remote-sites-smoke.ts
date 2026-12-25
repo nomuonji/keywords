@@ -181,7 +181,7 @@ try {
   };
   const alias = {
     name: 'shikaku-catalog', domains: ['shikaku.antonbase.com'],
-    source: { config: { owner: 'nomuonji', repo_name: 'shikaku-wiki' } }
+    source: { type: 'github', config: { owner: 'nomuonji', repo_name: 'shikaku-wiki' } }
   };
   const fillers = Array.from({ length: 10 }, (_, i) => ({ name: 'other-' + i }));
   let mode: 'unique' | 'ambiguous' | 'partial' | 'repeat' = 'unique';
@@ -238,4 +238,96 @@ try {
     else process.env.CLOUDFLARE_API_TOKEN = oldToken;
   }
   console.log('Cloudflare Pages alias pagination: late match, ambiguous match, incomplete and duplicate pages');
+}
+
+/* One repository can deploy several independent Pages projects. A repository
+ * name matching one project must never override the registered production host. */
+{
+  const { cloudflarePagesSiteStatus, cloudflarePagesSetPreviewBranchExclusions } =
+    await import('../packages/commands/src/cloudflare-pages.js');
+  const oldAccount = process.env.CLOUDFLARE_ACCOUNT_ID;
+  const oldToken = process.env.CLOUDFLARE_API_TOKEN;
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'test-pages-account';
+  process.env.CLOUDFLARE_API_TOKEN = 'test-pages-token';
+  const projects = [
+    ['chonmage-zh', 'zh-tw.chon-mage.com'],
+    ['chonmage-zh-cn', 'zh-cn.chon-mage.com'],
+    ['chonmage-zh-hk', 'zh-hk.chon-mage.com']
+  ].map(([name, host]) => ({
+    name, subdomain: name + '.pages.dev', domains: [host],
+    source: { type: 'github', config: {
+      owner: 'nomuonji', repo_name: 'chonmage-zh', preview_deployment_setting: 'all'
+    } }
+  }));
+  let inventory = projects;
+  const writes: string[] = [];
+  try {
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      assert.equal(url.hostname, 'api.cloudflare.com');
+      const path = url.pathname;
+      const method = init?.method ?? 'GET';
+      if (path.endsWith('/pages/projects') && method === 'GET') {
+        return Response.json({ success: true, result: inventory, result_info: {
+          page: 1, per_page: 10, count: inventory.length, total_count: inventory.length, total_pages: 1
+        } });
+      }
+      const match = path.match(/\/pages\/projects\/([^/]+)(\/deployments)?$/);
+      assert.ok(match, `Unexpected request: ${method} ${path}`);
+      const project = inventory.find(p => p.name === match[1]);
+      if (!project) return Response.json({ success: false }, { status: 404 });
+      if (match[2] && method === 'GET') return Response.json({ success: true, result: [] });
+      if (method === 'GET') return Response.json({ success: true, result: project });
+      assert.equal(method, 'PATCH');
+      writes.push(project.name);
+      const body = JSON.parse(String(init?.body));
+      return Response.json({ success: true, result: {
+        ...project, source: { ...project.source, config: { ...project.source.config, ...body.source.config } }
+      } });
+    };
+    const siteFor = (region: string) => ({
+      id: 'chonmage-zh-' + region, repository: 'nomuonji/chonmage-zh',
+      productionUrl: `https://zh-${region}.chon-mage.com/`, deploymentProvider: 'cloudflare_pages'
+    });
+    for (const region of ['cn', 'tw', 'hk']) {
+      const site = siteFor(region);
+      const name = region === 'tw' ? 'chonmage-zh' : 'chonmage-zh-' + region;
+      const status = await cloudflarePagesSiteStatus({ siteId: site.id }, site, []);
+      assert.equal(status.cloudflare.project?.name, name);
+      assert.equal(status.cloudflare.projectResolution,
+        region === 'tw' ? 'repository_project_name_exact' : 'repository_list_exact');
+      await cloudflarePagesSetPreviewBranchExclusions({ siteId: site.id }, site);
+      assert.equal(writes.at(-1), name, 'preview configuration must target only the bound project');
+    }
+    const normalizedProject = {
+      ...projects[1], source: {
+        ...projects[1].source, config: { ...projects[1].source.config, repo_name: 'chonmage_zh_cn' }
+      }
+    };
+    inventory = [normalizedProject];
+    const normalizedSite = { ...siteFor('cn'), repository: 'nomuonji/chonmage_zh_cn' };
+    const normalizedStatus = await cloudflarePagesSiteStatus({ siteId: normalizedSite.id }, normalizedSite, []);
+    assert.equal(normalizedStatus.cloudflare.project?.name, 'chonmage-zh-cn');
+    assert.equal(normalizedStatus.cloudflare.projectResolution, 'repository_normalized_project_name_exact');
+    inventory = projects;
+    const before = writes.length;
+    const cn = siteFor('cn');
+    for (const badSite of [
+      { ...cn, productionUrl: 'https://unknown.chon-mage.com/' },
+      { ...cn, repository: 'other/chonmage-zh' },
+      { ...cn, productionUrl: null }
+    ]) {
+      await assert.rejects(() => cloudflarePagesSetPreviewBranchExclusions({ siteId: badSite.id }, badSite));
+    }
+    inventory = [...projects, { ...projects[1], name: 'duplicate-cn' }];
+    await assert.rejects(() => cloudflarePagesSetPreviewBranchExclusions({ siteId: cn.id }, cn), /ambiguous/);
+    assert.equal(writes.length, before, 'unbound or ambiguous projects must never be patched');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (oldAccount === undefined) delete process.env.CLOUDFLARE_ACCOUNT_ID;
+    else process.env.CLOUDFLARE_ACCOUNT_ID = oldAccount;
+    if (oldToken === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
+    else process.env.CLOUDFLARE_API_TOKEN = oldToken;
+  }
+  console.log('Cloudflare Pages shared repository: production host and repository bound for diagnostics and writes');
 }
