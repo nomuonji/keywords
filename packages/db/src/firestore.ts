@@ -1,4 +1,5 @@
 import { createSign } from 'node:crypto';
+import { setTimeout as abortableSleep } from 'node:timers/promises';
 
 /**
  * Firestore REST client shared by Keywords Operator and Sites Operator.
@@ -71,7 +72,8 @@ function serviceAccount(target: FirestoreTarget): ServiceAccount {
 function base64url(value: string | Buffer) { return Buffer.from(value).toString('base64url'); }
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
-async function accessToken(target: FirestoreTarget) {
+async function accessToken(target: FirestoreTarget, editorialReadSignal?: AbortSignal) {
+  editorialReadSignal?.throwIfAborted();
   const account = serviceAccount(target);
   if (!account.client_email || !account.private_key) throw new Error('Firebase service account must include client_email and private_key');
   const cacheKey = `${account.client_email}|${projectIdFor(target)}`;
@@ -82,9 +84,11 @@ async function accessToken(target: FirestoreTarget) {
   const payload = base64url(JSON.stringify({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/datastore', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }));
   const signer = createSign('RSA-SHA256'); signer.update(`${header}.${payload}`); signer.end();
   const assertion = `${header}.${payload}.${signer.sign(account.private_key).toString('base64url')}`;
-  const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) });
+  editorialReadSignal?.throwIfAborted();
+  const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }), ...(editorialReadSignal?{signal:editorialReadSignal}:{}) });
   if (!response.ok) throw new Error(`Firebase authentication failed (${response.status})`);
   const body = await response.json() as { access_token?: string; expires_in?: number };
+  editorialReadSignal?.throwIfAborted();
   if (!body.access_token) throw new Error('Firebase authentication returned no access token');
   tokenCache.set(cacheKey, { token: body.access_token, expiresAt: Date.now() + Math.max(60, body.expires_in ?? 3600) * 1000 });
   return body.access_token;
@@ -235,19 +239,22 @@ function retryDelayMs(attempt: number, retryAfter: string | null) {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Send a request to an explicitly chosen project, bypassing collection routing (migration tooling). */
-export async function firestoreForTarget(target: FirestoreTarget, path: string, init?: RequestInit) {
+async function firestoreRequestForTarget(target: FirestoreTarget, path: string, init?: RequestInit, editorialReadSignal?:AbortSignal) {
+  editorialReadSignal?.throwIfAborted();
   const project = projectIdFor(target);
   if (Date.now() < (quotaUnavailableUntil.get(project) ?? 0)) throw new FirestoreError(429, 'daily_quota', target);
   const attempts = retryAttempts();
   const request = retargetBody(path, init, target);
   for (let attempt = 0; ; attempt++) {
-    const response = await fetch(`${baseUrl(target)}${path}`, { ...request, headers: { authorization: `Bearer ${await accessToken(target)}`, 'content-type': 'application/json', ...(request?.headers ?? {}) } });
+    const token=await accessToken(target,editorialReadSignal);
+    editorialReadSignal?.throwIfAborted();
+    const response = await fetch(`${baseUrl(target)}${path}`, { ...request, ...(editorialReadSignal?{signal:editorialReadSignal}:{}), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(request?.headers ?? {}) } });
     if (response.ok) return response.json() as Promise<any>;
     let daily = false;
     if (response.status === 429) {
       // A daily/free-tier quota exhaustion cannot recover after another
       // one-second retry. Keep the generic retry path for burst throttling.
-      const payload = await response.clone().json().catch(() => null) as any;
+      const payload = await response.clone().json().catch(() => {editorialReadSignal?.throwIfAborted();return null;}) as any;
       const message = String(payload?.error?.message ?? payload?.message ?? '');
       daily = /quota exceeded|free.tier|daily (?:quota|limit)|document reads limit/i.test(message);
       console.warn(`Firestore 429 kind=${daily ? 'daily_quota' : 'transient_or_unknown'} target=${target} operation=${request?.method ?? 'GET'} collection=${path.split('?')[0].slice(0, 80)} attempt=${attempt + 1}`);
@@ -256,16 +263,47 @@ export async function firestoreForTarget(target: FirestoreTarget, path: string, 
         throw new FirestoreError(429, 'daily_quota', target);
       }
     }
+    // A deadline during 429 body parsing is not evidence of daily exhaustion.
+    editorialReadSignal?.throwIfAborted();
     // Throttling and transient unavailability are retried with backoff so bulk
     // onboarding/projection bursts survive quota bursts; local evidence never
     // depends on a single cloud attempt succeeding.
     if (!RETRYABLE_STATUS.has(response.status) || attempt >= attempts) throw new FirestoreError(response.status, undefined, target);
-    await sleep(retryDelayMs(attempt, response.headers.get('retry-after')));
+    const delayMs=retryDelayMs(attempt, response.headers.get('retry-after'));
+    if(editorialReadSignal){editorialReadSignal.throwIfAborted();await abortableSleep(delayMs,undefined,{signal:editorialReadSignal});}
+    else await sleep(delayMs);
   }
+}
+
+export async function firestoreForTarget(target: FirestoreTarget,path:string,init?:RequestInit) {
+  return firestoreRequestForTarget(target,path,init);
 }
 
 export async function firestore(path: string, init?: RequestInit) {
   return firestoreForTarget(routeFirestoreRequest(path, init), path, init);
+}
+
+/** Private editorial GET/worklist only: one same signal covers OAuth, Firestore, body and backoff. */
+export async function firestoreEditorialScopeRead(path:string,init:RequestInit|undefined,signal:AbortSignal) {
+  const body=parseBody(init),q=body?.structuredQuery,filter=q?.where?.fieldFilter;
+  const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
+    Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+  const safeInit=!init||Object.keys(init).every(k=>k==='method'||k==='body');
+  const digest=/^\/seoPlanningDigests\/[a-zA-Z0-9_-]{1,100}$/.test(path)&&(!init?.method||init.method==='GET')&&init?.body===undefined;
+  // Only the existing equality-scoped capped query shape. An offset can bill
+  // skipped documents despite limit=100; do not admit additional query knobs.
+  const projection=q?.select===undefined||exact(q.select,['fields'])&&Array.isArray(q.select.fields)&&
+    q.select.fields.length>0&&q.select.fields.length<=10&&q.select.fields.every((f:any)=>exact(f,['fieldPath'])&&typeof f.fieldPath==='string');
+  const tasks=path===':runQuery'&&init?.method==='POST'&&exact(body,['structuredQuery'])&&
+    exact(q,q?.select===undefined?['from','where','limit']:['from','where','select','limit'])&&projection&&
+    Array.isArray(q.from)&&q.from.length===1&&exact(q.from[0],['collectionId'])&&q.from[0].collectionId==='seoTasks'&&
+    exact(q.where,['fieldFilter'])&&exact(filter,['field','op','value'])&&exact(filter.field,['fieldPath'])&&
+    filter.field.fieldPath==='siteId'&&filter.op==='EQUAL'&&exact(filter.value,['stringValue'])&&
+    typeof filter.value.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(filter.value.stringValue)&&
+    Number.isSafeInteger(q.limit)&&q.limit>0&&q.limit<=100;
+  if(!safeInit||!digest&&!tasks)throw Error('not_editorial_scope_read');
+  try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal);signal.throwIfAborted();return result;}
+  catch(error){if(error instanceof FirestoreError&&error.status===429)throw error;signal.throwIfAborted();throw error;}
 }
 
 export function field(value: unknown): any {

@@ -67,7 +67,7 @@ const fails=createVerifiedReleaseLookup(async()=>{throw new Error('firestore_una
 await assert.rejects(()=>fails(now),/firestore_unavailable/);
 console.log('editorial verified-release lookup smoke: ok');
 
-import { field } from '../packages/db/src/firestore.js';
+import { field,FirestoreError } from '../packages/db/src/firestore.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
@@ -138,6 +138,9 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  assertUnavailable(await lookup([doc({...task,siteId:'different-site'})]),'scope_or_alias');
  assertUnavailable(await lookup([doc({...task,targetUrls:['https://unproved.pages.dev/articles/one/']})]),'scope_or_alias');
  assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('private exception text')},now),'query_failure');
+ for(const [error,expected] of [[new FirestoreError(429,'daily_quota','sites'),'query_daily_quota'],[new FirestoreError(429,undefined,'sites'),'query_rate_limited'],[new DOMException('not exposed','TimeoutError'),'query_timeout']] as const){
+   assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>{throw error},now),expected);
+ }
  const overflow={...raw,queueRouting:{...raw.queueRouting,heldInScope:Number.MAX_SAFE_INTEGER}};
  assertUnavailable(await lookup([doc({...task,status:'in_progress'})],overflow),'repair_invalid');
  assert.equal(JSON.stringify(raw),oldSnapshot);

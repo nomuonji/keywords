@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { firestore, FirestoreError } from '../packages/db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field } from '../packages/db/src/firestore.js';
+import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
+import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.js';
 
 // Deterministic Firestore retry double. Never loads .env or touches production data.
@@ -84,4 +86,153 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
   Date.now = originalNow;
+}
+
+// Scope worklist only: a single elapsed deadline cancels actual I/O and
+// backoff, rather than returning early while more billed reads can start.
+// All requests use generated fixture credentials and a synthetic fetch.
+{
+ const keys=['SITES_FIREBASE_SERVICE_ACCOUNT_JSON','SITES_FIREBASE_PROJECT_ID','FIRESTORE_SINGLE_PROJECT','KEYWORDS_FIRESTORE_RETRY_ATTEMPTS'] as const;
+ const saved=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
+ const realFetch=globalThis.fetch,realTimeout=AbortSignal.timeout;
+ const path='/seoPlanningDigests/synthetic',siteId='synthetic',origin='https://synthetic.antonbase.com',repo='fixture/synthetic',url=origin+'/blog/article/';
+ const query={method:'POST',body:JSON.stringify({structuredQuery:{from:[{collectionId:'seoTasks'}],
+   where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},limit:100}})};
+ const digestDoc=()=>{
+   const at=new Date(Date.now()-1000).toISOString(),h='a'.repeat(64),key=canonicalKey(url);
+   const triage={status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+     queue:[{url,observedAt:at,excerptSha:h,valueRisk:.25,claimRisk:.2}],
+     visits:[{key,at,scoredAt:at,fullSha:h,excerptSha:h,valueRisk:.25,claimRisk:.2,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:at}}],
+     queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',capturedAt:at,inventoryComplete:true,
+       heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+   return {fields:Object.fromEntries(Object.entries({siteId,productionUrl:origin,repository:repo,editorialTriage:triage}).map(([k,v])=>[k,field(v)]))};
+ };
+ const taskRows=()=>[{document:{name:'projects/fixture/databases/(default)/documents/seoTasks/one',fields:Object.fromEntries(Object.entries({
+   siteId,repo,status:'in_progress',targetUrls:[url],history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}
+ }).map(([k,v])=>[k,field(v)]))},readTime:new Date().toISOString()}];
+ let mode='',controller=new AbortController(),dbCalls=0;
+ let observed:Array<{kind:'token'|'db';method:string;signal?:AbortSignal|null}>=[];
+ let requestedTimeouts:number[]=[];
+ const timeout=()=>controller.abort(new DOMException('fixture deadline','TimeoutError'));
+ const pending=(signal?:AbortSignal|null)=>new Promise<never>((_,reject)=>{
+   assert.ok(signal);if(signal.aborted){reject(signal.reason);return;}
+   signal.addEventListener('abort',()=>reject(signal.reason),{once:true});queueMicrotask(timeout);
+ });
+ const reset=(name:string)=>{
+   mode=name;controller=new AbortController();dbCalls=0;observed=[];requestedTimeouts=[];
+   delete process.env.FIRESTORE_SINGLE_PROJECT;delete process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS;
+   process.env.SITES_FIREBASE_SERVICE_ACCOUNT_JSON=JSON.stringify({client_email:name+'@example.invalid',private_key:privateKey.export({type:'pkcs8',format:'pem'}),project_id:'fixture-'+name});
+   process.env.SITES_FIREBASE_PROJECT_ID='fixture-'+name;
+ };
+ const isTimeout=(e:unknown)=>e instanceof DOMException&&e.name==='TimeoutError';
+ const tokenBody={access_token:'scope-fixture',expires_in:3600};
+ const quotaBody={error:{status:'RESOURCE_EXHAUSTED',message:'Quota exceeded for daily free-tier reads'}};
+ const assertSameSignal=()=>assert.ok(observed.every(x=>x.signal===controller.signal));
+ try{
+   globalThis.fetch=async(input,init)=>{
+     const u=String(input),token=u==='https://oauth2.googleapis.com/token',signal=init?.signal;
+     assert.ok(token||u.startsWith('https://firestore.googleapis.com/'));
+     observed.push({kind:token?'token':'db',method:init?.method??'GET',signal});
+     if(token){
+       if(mode==='token')return pending(signal);
+       if(mode==='tokenBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
+       return Response.json(tokenBody);
+     }
+     dbCalls++;
+     if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
+     if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
+     if(mode==='rateBody')return {ok:false,status:429,clone:()=>({json:()=>pending(signal)})} as unknown as Response;
+     if(mode==='retryWait'&&dbCalls===1)return {ok:false,status:429,headers:new Headers({'Retry-After':'0.04'}),
+       clone:()=>({json:async()=>{setTimeout(timeout,0);return {error:{message:'fixture transient'}};}})} as unknown as Response;
+     if((mode==='transient'||mode==='write'||mode==='commit')&&dbCalls===1)return Response.json({}, {status:mode==='transient'?429:503,headers:{'Retry-After':'0'}});
+     if(mode==='rate'||mode==='routeRate')return Response.json({error:{message:'fixture transient'}},{status:429});
+     if(mode==='daily'||mode==='routeDaily')return Response.json(quotaBody,{status:429});
+     // Even when a deadline races a completed 429 parse, known daily quota
+     // remains a daily circuit; timeout cannot invent a daily quota from a failed parse.
+     if(mode==='dailyRace')return {ok:false,status:429,clone:()=>({json:async()=>{timeout();return quotaBody;}})} as unknown as Response;
+     if(mode==='routeMissing')return Response.json({}, {status:404});
+     if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows():digestDoc());
+     return Response.json({ok:true});
+   };
+   for(const name of ['token','tokenBody','db','dbBody','rateBody','retryWait']){
+     reset(name);
+     if(name==='rateBody')process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS='0';
+     await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),isTimeout);
+     assertSameSignal();assert.equal(dbCalls,name.startsWith('token')?0:1);
+     await new Promise(r=>setTimeout(r,55)); // beyond synthetic Retry-After
+     assert.equal(dbCalls,name.startsWith('token')?0:1);
+   }
+   reset('success');
+   assert.deepEqual(await firestoreEditorialScopeRead(path,undefined,controller.signal),{ok:true});
+   assert.deepEqual(await firestoreEditorialScopeRead(':runQuery',query,controller.signal),{ok:true});
+   assertSameSignal();assert.equal(dbCalls,2);
+   reset('transient');
+   assert.deepEqual(await firestoreEditorialScopeRead(path,undefined,controller.signal),{ok:true});
+   assertSameSignal();assert.equal(dbCalls,2);
+   reset('rate');process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS='0';
+   await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),e=>e instanceof FirestoreError&&e.status===429&&!e.kind);
+   assert.equal(dbCalls,1);assertSameSignal();
+   reset('write');
+   assert.deepEqual(await firestore(path,{method:'PATCH',body:'{}'}),{ok:true});
+   assert.equal(dbCalls,2);assert.ok(observed.every(x=>!x.signal));
+   reset('commit');
+   assert.deepEqual(await firestore(':commit',{method:'POST',body:JSON.stringify({writes:[{update:{name:'projects/fixture/databases/(default)/documents/seoTasks/one'}}]})}),{ok:true});
+   assert.equal(dbCalls,2);assert.ok(observed.every(x=>!x.signal));
+   reset('wrong');
+   await assert.rejects(firestoreEditorialScopeRead(path,{method:'PATCH',body:'{}'},controller.signal),/not_editorial_scope_read/);
+   await assert.rejects(firestoreEditorialScopeRead(':commit',{method:'POST',body:'{}'},controller.signal),/not_editorial_scope_read/);
+   await assert.rejects(firestoreEditorialScopeRead(path,{headers:{authorization:'not-allowed'}},controller.signal),/not_editorial_scope_read/);
+   const q0=JSON.parse(query.body).structuredQuery;
+   for(const bad of [
+     {...q0,offset:10000},{...q0,startAt:{values:[]}},{...q0,endAt:{values:[]}},{...q0,orderBy:[]},{...q0,limit:101},
+     {...q0,from:[{collectionId:'articles'}]},{...q0,from:[{collectionId:'seoTasks',allDescendants:true}]},
+     {...q0,where:{...q0.where,compositeFilter:{}}},{...q0,where:{fieldFilter:{...q0.where.fieldFilter,op:'NOT_EQUAL'}}},
+     {...q0,where:{fieldFilter:{...q0.where.fieldFilter,value:{stringValue:siteId,integerValue:'1'}}}},
+     {...q0,select:{fields:Array.from({length:11},()=>({fieldPath:'siteId'}))}},
+   ]) await assert.rejects(firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:bad})},controller.signal),/not_editorial_scope_read/);
+   await assert.rejects(firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify({structuredQuery:q0,newTransaction:{}})},controller.signal),/not_editorial_scope_read/);
+   assert.equal(observed.length,0);
+   reset('expired');timeout();await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),isTimeout);assert.equal(observed.length,0);
+   for(const name of ['daily','dailyRace']){
+     reset(name);const check=(e:unknown)=>e instanceof FirestoreError&&e.status===429&&e.kind==='daily_quota';
+     await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),check);
+     assert.equal(dbCalls,1);controller=new AbortController();
+     await assert.rejects(firestoreEditorialScopeRead(path,undefined,controller.signal),check);
+     assert.equal(dbCalls,1);
+   }
+
+   // The actual GET adapter starts the configured deadline exactly once and
+   // shares it across both reads. No deadline is allocated for ordinary GET.
+   AbortSignal.timeout=(ms)=>{requestedTimeouts.push(ms);return controller.signal;};
+   reset('routeSuccess');
+   const success=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+   assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
+   assert.equal(success.editorialWorklist.status,'site_tasks_verified');assert.equal(success.editorialWorklist.scopedRepairQueue.counts.held,1);
+   reset('routeQueryTimeout');
+   const queryTimeout=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+   assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
+   assert.ok(queryTimeout.editorialTriage);
+   assert.deepEqual(queryTimeout.editorialWorklist,{status:'unavailable',activeReviewQueue:[],reason:'query_timeout',scopedRepairQueue:null});
+   reset('routeDigestTimeout');
+   const digestTimeout=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+   assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,1);
+   assert.deepEqual(digestTimeout,{siteId,status:'unavailable',editorialWorklist:{status:'unavailable',activeReviewQueue:[],reason:'digest_timeout',scopedRepairQueue:null}});
+   reset('routeMissing');
+   assert.deepEqual(await seoPlanningDigestGet({siteId,editorialWorklist:true}),{siteId,digest:null});
+   assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,1);
+   for(const [name,reason] of [['routeRate','digest_rate_limited'],['routeDaily','digest_daily_quota']]){
+     reset(name);if(name==='routeRate')process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS='0';
+     const unavailable=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+     assert.deepEqual(unavailable,{siteId,status:'unavailable',editorialWorklist:{status:'unavailable',activeReviewQueue:[],reason,scopedRepairQueue:null}});
+     assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,1);
+   }
+   reset('routeOrdinary');
+   const ordinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
+   assert.ok(ordinary.editorialTriage);assert.equal(ordinary.editorialWorklist,undefined);
+   assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);assert.ok(observed.every(x=>!x.signal));
+   console.log('Editorial scoped deadline: OAuth/body/fetch/backoff/expiry/query, daily quota race, normal GET/PATCH/commit and explicit unavailable adapter passed');
+ }finally{
+   globalThis.fetch=realFetch;AbortSignal.timeout=realTimeout;
+   for(const k of keys){const v=saved[k];if(v===undefined)delete process.env[k];else process.env[k]=v;}
+ }
 }
