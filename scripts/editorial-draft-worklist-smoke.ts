@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
 import { currentEditingSample, editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
 const origin='https://fixture.antonbase.com',url=origin+'/articles/example/';
@@ -134,4 +135,30 @@ console.log('Current task/claim input: absent, expired, refused, different owner
   assert.deepEqual(dispatch(row,{...good,source:{...newSource,bodyExtractorVersion:'wrong'}}).counts,{needsRewrite:1,passedAwaitingRelease:0});
   assert.deepEqual(dispatch(row,{...good,source:oldSource}).counts,{needsRewrite:1,passedAwaitingRelease:0});
   console.log('Whisky JP direct editing receipts require the new source extraction version; legacy or mismatched source remains in review');
+}
+
+
+// The library boundary is a renderer-derived selector, not a manually
+// trimmed text input. Even a correct-looking source-text assignment and
+// receipt cannot authorize this route; older source observations stay stale.
+{
+  const libraryOrigin='https://books.antonbase.com',libraryUrl=libraryOrigin+'/library/editorial-fixture/';
+  const v={...version,siteId:'wiki-book-discovery',canonicalUrl:libraryUrl,origin:libraryOrigin};
+  const task={...currentTask,siteId:v.siteId,targetUrls:[libraryUrl]};
+  const fakePlain={...draft,version:v,currentTask:task,sourceProof:{...sourceProof,version:v}};
+  assert.equal(currentEditingSample(fakePlain),null);
+  const html=readFileSync(new URL('./fixtures/library-dossier-shell.html',import.meta.url),'utf8');
+  const rendered=currentEditingSample({nonSensitive:true,basis:'rendered_html',version:v,finalHtml:html});
+  assert.ok(rendered);
+  const sourceNew={...source,bodyExtractorVersion:'library-editorial-v1'};
+  const req={nonSensitive:true,excerpts:[rendered.excerpt]};
+  assert.equal(editingWorkReceipt({version:v,source,sample:rendered,request:req,response}),null);
+  const good=editingWorkReceipt({version:v,source:sourceNew,sample:rendered,request:req,response});assert.ok(good);
+  assert.equal(editingWorkReceipt({version:v,source:sourceNew,sample:ss,request:{nonSensitive:true,excerpts:[ss.excerpt]},response}),null);
+  const row={url:libraryUrl,...sourceNew,valueRisk:.2,claimRisk:.3};
+  const rec={state:'awaiting_release' as const,current:v,currentSample:rendered,review:good};
+  assert.equal(splitEditorialWorklist([row],v.siteId,new Map([[libraryUrl,rec]])).counts.passedAwaitingRelease,1);
+  const spoof={...receipt,...v,source:sourceNew};
+  assert.equal(splitEditorialWorklist([row],v.siteId,new Map([[libraryUrl,{...rec,currentSample:ss,review:spoof}]])).counts.passedAwaitingRelease,0);
+  console.log('Library dossier editing requires actual rendered HTML and exact fresh source marker, not hand-trimmed text');
 }

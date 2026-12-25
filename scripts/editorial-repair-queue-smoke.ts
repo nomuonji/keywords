@@ -404,3 +404,56 @@ for(const bad of [
   assert.deepEqual(get(wrongRubric,later).counts,expected(0,2,0,0));
   console.log('Whisky JP legacy detail receipts wait for real corrected native score; hold, budget, cooldown and old rubric remain fail closed');
 }
+
+
+// No score inheritance across the library metadata boundary. Keep the
+// existing bounded rotation, holds and failure cooldown; use only a real new
+// provider observation (mocked here) with the new extractor version.
+{
+  const origin='https://books.antonbase.com',url=origin+'/library/editorial-fixture/',keys=new Set([canonicalKey(url)]),cleared=new Set<string>();
+  const day=Date.parse('2026-12-23T21:59:40Z'),later=day+DAY,at=new Date(day).toISOString(),nextAt=new Date(later).toISOString();
+  const html=readFileSync(new URL('./fixtures/library-dossier-shell.html',import.meta.url),'utf8');
+  const sample=finalDraftSample(url,origin,html)!;assert.ok(sample);
+  assert.equal(requiredPublicExtractorVersion(url),'library-editorial-v1');
+  assert.equal(requiredPublicExtractorVersion(url.replace(/\/$/,'')),'library-editorial-v1');
+  assert.equal(requiredPublicExtractorVersion(origin+'/books/editorial-fixture/'),undefined);
+  assert.equal(requiredPublicExtractorVersion('https://other.antonbase.com/library/editorial-fixture/'),undefined);
+  const old:EditorialTriage=prepareEditorialQueueEvidence({
+    status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+    queue:[{url,observedAt:at,excerptSha:sample.excerptSha,valueRisk:.1,claimRisk:.2}],
+    visits:[{key:canonicalKey(url),at,scoredAt:at,fullSha:sample.fullSha,excerptSha:sample.excerptSha,valueRisk:.1,claimRisk:.2,scoreRubricVersion:CLEF_REPAIR_RUBRIC}],
+  },keys,cleared,undefined,flags,true,canonicalKey);
+  const skipped=prepareEditorialQueueEvidence({...old,status:'skipped',capturedAt:nextAt,attempted:0,scored:0},keys,cleared,undefined,flags,true,canonicalKey,old);
+  assert.deepEqual(get(skipped,later).counts,expected(0,1,0,0));
+  let reads=0,posts=0,fail=false,oldRubric=false;
+  const mock:typeof fetch=async(input,init)=>{
+    if(init?.method==='POST'){
+      posts++;const payload=JSON.parse(String(init.body));assert.deepEqual(payload.excerpts,[sample.excerpt]);
+      assert.doesNotMatch(JSON.stringify(payload),/9780000000000|架空の参照版/);
+      return reply([.2],oldRubric?{rubricVersion:'unverified-old'}:{});
+    }
+    reads++;assert.equal(path(input),url);
+    return new Response(fail?'unavailable':html,{status:fail?503:200,headers:{'content-type':'text/html'}});
+  };
+  const runner=(time:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'test-only'},mock,()=>new Date(time));
+  const noFree=await createEditorialTriage({},mock,()=>new Date(later))(origin,[url],old,{complete:true,queueRouting:flags});
+  assert.deepEqual(get(noFree,later).counts,expected(0,1,0,0));assert.equal(reads,0);assert.equal(posts,0);
+  const held=await runner(later)(origin,[url],old,{complete:true,blockedKeys:keys,queueRouting:flags});
+  assert.deepEqual(get(held,later).counts,expected(0,0,0,1));assert.equal(reads,0);assert.equal(posts,0);
+  const fresh=await runner(later)(origin,[url],old,{complete:true,queueRouting:flags});
+  assert.equal(reads,1);assert.equal(posts,1);assert.equal(fresh.scored,1);assert.equal(fresh.reused,0);
+  assert.equal(fresh.visits?.[0].bodyExtractorVersion,'library-editorial-v1');
+  assert.equal(fresh.queue[0].bodyExtractorVersion,'library-editorial-v1');
+  assert.deepEqual(get(fresh,later).counts,expected(1,0,0,0));
+  const cooldown=await runner(later+DAY)(origin,[url],fresh,{complete:true,queueRouting:flags});
+  assert.equal(reads,1);assert.equal(posts,1);assert.equal(cooldown.attempted,0);
+  fail=true;
+  const failed=await runner(later)(origin,[url],old,{complete:true,queueRouting:flags});
+  assert.deepEqual(get(failed,later).counts,expected(0,1,0,0));assert.equal(posts,1);
+  fail=false;const retryHold=await runner(later+DAY)(origin,[url],failed,{complete:true,queueRouting:flags});
+  assert.equal(retryHold.attempted,0);assert.equal(posts,1);
+  oldRubric=true;
+  const wrong=await runner(later)(origin,[url],old,{complete:true,queueRouting:flags});
+  assert.equal(wrong.scored,0);assert.ok(wrong.visits?.every(v=>!v.bodyExtractorVersion));
+  console.log('Library dossier marker: true new native observation required, no old hash reuse, holds/cooldown/free gates unchanged');
+}

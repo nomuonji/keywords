@@ -478,11 +478,54 @@ function whiskyJpDetailBody(html:string,pathname:string):string|null {
   return parts.slice(0,aff+1).map(e=>whole(body,e)).join(' ');
 }
 
+
+function libraryDossierReadingBody(html:string,pathname:string):string|null {
+  const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const canon=Array.from(safe.matchAll(/<link\s+rel="canonical"\s+href="([^"]+)"\s*\/?\s*>/gi));
+  if(!/^\/library\/[a-z0-9-]+\/$/.test(pathname)||canon.length!==1||canon[0][1]!=='https://books.antonbase.com'+pathname)return null;
+  const headers=stripGlobalHeaders(safe);if(headers.malformed)return null;
+  const articles=topLevelArticleBodies(headers.html);
+  const mains=Array.from(headers.html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
+  if(articles.malformed||articles.bodies.length!==1||mains.length!==1)return null;
+  const root=articles.ranges[0], article=articles.bodies[0];
+  const whole=headers.html.slice(root.start,root.end), outer=whiskyDirectElements(whole);
+  const cls=(e:WhiskyDirectElement|undefined,name:string,c:string[])=>!!e&&e.name===name&&e.classes.length===c.length&&c.every(x=>e.classes.includes(x));
+  if(!outer||outer.length!==1||!cls(outer[0],'article',['library-shell','reading-interior','library-article'])||mains[0][1].trim()!==whole)return null;
+  const parts=whiskyDirectElements(article);if(!parts||parts.length!==2||[...article.matchAll(/<h1\b[^>]*>/gi)].length!==1||!cls(parts[0],'header',['library-hero','library-book-hero'])||!cls(parts[1],'div',['library-reading-layout']))return null;
+  const inner=(s:string,e:WhiskyDirectElement)=>s.slice(e.bodyStart,e.bodyEnd);
+  const hero=inner(article,parts[0]),headParts=whiskyDirectElements(hero);
+  if(!headParts||headParts.length!==3||!cls(headParts[0],'div',['library-book-jacket'])||!cls(headParts[1],'div',['library-book-heading'])||!cls(headParts[2],'div',['library-book-intro']))return null;
+  const heading=inner(hero,headParts[1]), headingParts=whiskyDirectElements(heading);
+  if(!headingParts||headingParts.length!==7||!cls(headingParts[0],'span',['reading-interior-kicker'])||headingParts[1].name!=='h1'||!cls(headingParts[2],'p',['library-hero-subtitle'])||
+     !cls(headingParts[3],'p',['library-book-byline'])||!cls(headingParts[4],'dl',['library-book-facts'])||!cls(headingParts[5],'div',['library-card-actions','library-book-actions'])||!cls(headingParts[6],'small',['library-book-disclaimer']))return null;
+  const facts=headingParts[4], metadata=inner(heading,facts),rows=whiskyDirectElements(metadata);
+  const labels=['参照した版',null,'原題'];
+  if(heading.slice(facts.start,facts.bodyStart)!=='<dl class="library-book-facts">')return null;
+  if(!rows||rows.length<2||rows.length>3||rows.some((row,i)=>{
+    if(row.name!=='div'||metadata.slice(row.start,row.bodyStart)!=='<div>')return true;
+    const rowHTML=inner(metadata,row),cells=whiskyDirectElements(rowHTML);
+    if(!cells||cells.length!==2||cells[0].name!=='dt'||cells[1].name!=='dd'||rowHTML.slice(cells[0].start,cells[0].bodyStart)!=='<dt>'||rowHTML.slice(cells[1].start,cells[1].bodyStart)!=='<dd>')return true;
+    const rawLabel=inner(rowHTML,cells[0]),label=decode(rawLabel).trim(),value=inner(rowHTML,cells[1]);
+    return (i===1?label!=='ISBN'&&label!=='代表巻ISBN':label!==labels[i])||/[<]/.test(rawLabel)||/</.test(value)||!decode(value).trim()||decode(value).length>512;
+  }))return null;
+  const allDl=[...article.matchAll(/<dl\b[^>]*>/gi)].filter(m=>/\bclass\s*=\s*(["'])([^"']*)\1/i.exec(m[0])?.[2].split(/\s+/).includes('library-book-facts'));
+  // The metadata shape must exist unchanged in the raw HTML too; the usual
+  // sanitization must not silently hide unexpected nested material here.
+  const original=[...html.matchAll(/<dl class="library-book-facts">[\s\S]*?<\/dl\s*>/gi)];
+  if(allDl.length!==1||original.length!==1||original[0][0]!==heading.slice(facts.start,facts.end))return null;
+  const layout=inner(article,parts[1]),layoutParts=whiskyDirectElements(layout);
+  if(!layoutParts||layoutParts.length!==1||!cls(layoutParts[0],'div',['library-reading-body'])||!/<h2\b/i.test(layout))return null;
+  // Omit the whole bibliographic metadata element, uniformly irrespective of
+  // its values, never modify editorial prose, title, links or citations.
+  const offset=parts[0].bodyStart+headParts[1].bodyStart;
+  return article.slice(0,offset+facts.start)+' '+article.slice(offset+facts.end);
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   if(origin&&pathname!==undefined&&requiredPublicExtractorVersion(origin+pathname)) {
-    const reading=origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);
+    const reading=origin==='https://books.antonbase.com'?libraryDossierReadingBody(html,pathname):origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);
     return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
   }
   const miaiBlog=origin==='https://miai.antonbase.com'&&allowMain&&(pathname===undefined?/<div\b[^>]*\bclass\s*=\s*["'](?:prose|share-section|related-posts)["']/i.test(html):/^\/blog\/[^/]+\/?$/.test(pathname));

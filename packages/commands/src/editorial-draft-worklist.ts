@@ -38,6 +38,8 @@ export function currentEditingSample(input:any):Sample|null {
    return finalDraftSample(v.canonicalUrl,v.origin,input.finalHtml);
  }
  if(input.basis!=='source_text'||input.finalHtml!==undefined||typeof input.finalText!=='string')return null;
+ // The library dossier boundary is established by the actual renderer, not a hand-prepared plain-text excerpt.
+ if(requiredPublicExtractorVersion(v.canonicalUrl)==='library-editorial-v1')return null;
  const p=input.sourceProof, txt=input.finalText, assignment=activeSourceAssignment(input);
  if(!assignment)return null;
  if(!p?.version||!same(v,p.version)||![v.siteId,v.taskId,v.workerRun].every(id=>typeof id==='string'&&id.trim())||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)
@@ -58,6 +60,7 @@ export function editingWorkReceipt(args:{version:Version; source:Source; sample:
  const {version:v,source,sample,request,response}=args;
  const requiredExtractorVersion=v?requiredPublicExtractorVersion(v.canonicalUrl):undefined;
  if(requiredExtractorVersion&&source?.bodyExtractorVersion!==requiredExtractorVersion)return null;
+ if(requiredExtractorVersion==='library-editorial-v1'&&(sample?.basis??'rendered_html')!=='rendered_html')return null;
  if(!v||!source||!v.siteId||!v.taskId||!v.workerRun||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||!hex(source.excerptSha)||!Number.isFinite(Date.parse(source.observedAt))||
     !sample||!hex(sample.fullSha)||!hex(sample.excerptSha)||request?.nonSensitive!==true||request?.excerpts?.length!==1||
     request.excerpts[0]!==sample.excerpt||!isNativeRepairRubric(response)||!Array.isArray(response.results)||response.results.length!==1)return null;
@@ -82,6 +85,7 @@ export function splitEditorialWorklist(
   const requiredExtractorVersion=requiredPublicExtractorVersion(row.url);
   if((!requiredExtractorVersion||row.bodyExtractorVersion===requiredExtractorVersion)&&r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
     (p.basis??'rendered_html')===(s.basis??'rendered_html')&&
+    (requiredExtractorVersion!=='library-editorial-v1'||(s.basis??'rendered_html')==='rendered_html')&&
     (s.basis!=='source_text'||(!!s.rawTextSha&&hex(s.rawTextSha)&&p.rawTextSha===s.rawTextSha&&s.assignment&&p.assignment&&
       s.assignment.actor===p.assignment.actor&&s.assignment.claimedAt===p.assignment.claimedAt&&
       Number.isSafeInteger(p.assignment.taskRevision)&&p.assignment.taskRevision>0&&p.assignment.taskRevision<=s.assignment.taskRevision&&Date.parse(s.assignment.expiresAt)>Date.now()))&&
