@@ -11,7 +11,7 @@ export function adaptiveScanLimit(n:number,backlog:number){
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
 type RenderFetchResult={ok:true;url:string;excerpt:string;fullSha:string;excerptSha:string}|{ok:false;failure:RenderFailure};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;scoreRequestAttemptsByCardinality?:[number,number,number,number];releasePrioritySingletonAttempts?:number;releasePrioritySingletonScored?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -604,7 +604,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{})});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
-    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
+    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,scoreRequestAttemptsByCardinality:[0,0,0,0],releasePrioritySingletonAttempts:0,releasePrioritySingletonScored:0,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits};
     if(editorialRequiresLocalReview(origin))return finish({...base,reason:'local_or_sanitized_review_required'});
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
@@ -651,7 +651,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
     for(let offset=0;offset<selected.length;){
       if(stopCause()){reason='run_budget_or_provider_stop';break;}
-      const batch=selected.slice(offset,offset+MAX_PAGES-samples.length);
+      // Verified recent releases form a bounded prefix of selected URLs.
+      // When a changed prefix page actually needs a new score, use the same
+      // one-excerpt input as the editing check. This is not another check:
+      // exact-text reuse below still wins, and all ordinary pages stay packed.
+      const releasePriority=priorityKeys.has(canonicalKey(selected[offset]));
+      const width=releasePriority?1:MAX_PAGES;
+      const batch=selected.slice(offset,offset+width-samples.length);
       offset+=batch.length;sinceReceipt.push(...batch);
       // bounded parallel public fetches, no auth headers, no redirects
       const fetched=await Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
@@ -695,12 +701,15 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       }
       // Flush a short tail, and retain the old small-batch opportunity near
       // the byte cap rather than holding it for a request that might not fit.
-      if(samples.length>0&&samples.length<MAX_PAGES&&offset<selected.length&&bytes+16000<=MAX_INPUT_BYTES)continue;
+      if(!releasePriority&&samples.length>0&&samples.length<MAX_PAGES&&offset<selected.length&&bytes+16000<=MAX_INPUT_BYTES)continue;
       if(samples.length){
         const body=JSON.stringify({nonSensitive:true,excerpts:samples.map(s=>s.excerpt)}),size=Buffer.byteLength(body);
         if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';localStopCause=size>16000?'request_body_size':'remaining_input_bytes';break;}
         if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=reason='editorial_daily_budget';break;}
         requests++;bytes+=size;spentNeurons+=EDITORIAL_REQUEST_RESERVE;
+        const attemptsBySize=base.scoreRequestAttemptsByCardinality!;
+        attemptsBySize[samples.length-1]=(attemptsBySize[samples.length-1]??0)+1;
+        if(releasePriority)base.releasePrioritySingletonAttempts!++;
         try{
           const token=await config.tokenProvider();
           const res=await fetcher(PORTAL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body});
@@ -731,8 +740,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           // A syntactically valid advisory reply may come from an older or
           // different rubric. Keep its accounting/history as before, but in repair
           // mode don't report it as a newly scored current check (or a sampled run).
-          if(!options.queueRouting||rubric)base.scored+=samples.length;
-          else reason='rubric_unconfirmed';
+          if(!options.queueRouting||rubric){
+            base.scored+=samples.length;
+            if(releasePriority)base.releasePrioritySingletonScored!+=samples.length;
+          }else reason='rubric_unconfirmed';
           if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)base.inputTokens!+=json.inputTokens;
           if(typeof json.estimatedNeurons==='number'&&Number.isFinite(json.estimatedNeurons)&&json.estimatedNeurons>=0){
             base.estimatedNeurons!+=json.estimatedNeurons;

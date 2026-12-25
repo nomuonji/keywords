@@ -316,6 +316,110 @@ assert.equal(suppressRelease.attempted,0);
 const revised=await checkScan(origin,[releaseUrls[0]],same,{limit:2,recentVerifiedAt:releaseMap});
 assert.equal(revised.scored,1);assert.equal(checkProvider,2);
 console.log('Editorial triage: recent verified release priority, quota, hash reuse, task suppression and no repeated revisit tested');
+ 
+// Prospective post-release score shape: only selected recent-release pages
+// that actually need scoring are isolated. No extra request/retry, gate or
+// quota; ordinary pages still use the same four-page packing.
+{
+ const now=new Date('2026-12-24T12:00:00Z'), day=editorialBudgetDay(now);
+ const list=Array.from({length:6},(_,i)=>origin+'/blog/prefix-shape-'+i);
+ const priority=new Map(list.slice(0,2).map((u,i)=>[canonicalKey(u),now.getTime()-1000+i]));
+ const routing={heldLookupComplete:true,releaseLookupComplete:true};
+ const html=(u:string)=>'<article>'+sample+' Unique public marker '+u.split('-').at(-1)+'.</article>';
+ const native=(n:number,metered=true)=>Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:Array.from({length:n},()=>({valueRisk:.25,claimRisk:.2})),...(metered?{inputTokens:100,estimatedNeurons:.3455}:{})});
+ const sent:string[][]=[];
+ const scan=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:day},async(input,init)=>{
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   const b=JSON.parse(String(init?.body));assert.equal(b.nonSensitive,true);sent.push(b.excerpts);
+   return native(b.excerpts.length);
+ },()=>now);
+ const r=await scan(origin,list,undefined,{limit:6,recentVerifiedAt:priority,queueRouting:routing});
+ assert.deepEqual(sent.map(a=>a.length),[1,1,4]);
+ assert.deepEqual(sent.flat(),list.map(u=>publicExcerpt(html(u))));
+ assert.deepEqual(r.scoreRequestAttemptsByCardinality,[2,0,0,1]);
+ assert.equal(r.releasePrioritySingletonAttempts,2);assert.equal(r.releasePrioritySingletonScored,2);
+ assert.equal(r.recentReleasePriority,2);assert.equal(r.scored,6);
+ assert.equal(r.cursor,list.at(-1));assert.equal(r.routeCursors?.article,list.at(-1));
+ assert.doesNotMatch(JSON.stringify(r),/Unique public marker|fixture-only/);
+ // A later exact-same public version is not scored due to the new shape.
+ const later=new Date(now.getTime()+60000);
+ const reuse=await createEditorialTriage({tokenProvider:async()=>{throw Error('no new score required')},freeOnly:'confirmed-free'},async(input)=>new Response(html(String(input)),{headers:{'content-type':'text/html'}}),()=>later)(origin,list,r,{limit:6,recentVerifiedAt:new Map([[canonicalKey(list[0]),later.getTime()]]),queueRouting:routing});
+ assert.equal(reuse.recentReleasePriority,1);assert.equal(reuse.reused,1);assert.equal(reuse.scored,0);
+ assert.equal(reuse.releasePrioritySingletonAttempts,0);assert.deepEqual(reuse.scoreRequestAttemptsByCardinality,[0,0,0,0]);
+ assert.equal(reuse.cursor,r.cursor);
+ const heldSent:string[][]=[];
+ const held=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free'},async(input,init)=>{
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   const b=JSON.parse(String(init?.body));heldSent.push(b.excerpts);return native(b.excerpts.length);
+ },()=>now)(origin,list,undefined,{limit:6,recentVerifiedAt:priority,blockedKeys:new Set([canonicalKey(list[0])]),queueRouting:routing});
+ assert.deepEqual(heldSent.map(a=>a.length),[1,4]);
+ assert.ok(!heldSent.flat().includes(publicExcerpt(html(list[0]))!));
+ assert.equal(held.taskSuppressed,1);assert.equal(held.releasePrioritySingletonScored,1);
+ assert.equal(held.queueRouting?.heldInScope,1);assert.equal(held.queueRouting?.heldLookupComplete,true);
+ // Prefix render failures do not fill their singleton with a later article
+ // or consume an extra scoring request; the ordinary tail remains packed.
+ const missSent:string[][]=[];
+ const renderMiss=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free'},async(input,init)=>{
+   if(String(input)===list[0])return new Response('',{status:404});
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   const b=JSON.parse(String(init?.body));missSent.push(b.excerpts);return native(b.excerpts.length);
+ },()=>now)(origin,list,undefined,{limit:6,recentVerifiedAt:priority,queueRouting:routing});
+ assert.deepEqual(missSent.map(a=>a.length),[1,4]);
+ assert.equal(renderMiss.releasePrioritySingletonScored,1);assert.equal(renderMiss.releasePrioritySingletonAttempts,1);
+ assert.equal(renderMiss.renderDiagnostics?.http_4xx,1);assert.equal(renderMiss.scored,5);
+ assert.equal(renderMiss.queue.some(q=>q.url===list[0]),false);
+
+ // A short/invalid reply after one priority score cannot fill or count another
+ // article, and a free-limit denial halts all subsequent sites.
+ let incompleteCalls=0;
+ const incomplete=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free'},async(input)=>{
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   return ++incompleteCalls===1?native(1):native(0);
+ },()=>now)(origin,list,undefined,{limit:6,recentVerifiedAt:priority,queueRouting:routing});
+ assert.equal(incomplete.status,'partial');assert.equal(incomplete.reason,'invalid_portal_response');
+ assert.equal(incomplete.scored,1);assert.equal(incomplete.releasePrioritySingletonScored,1);
+ assert.deepEqual(incomplete.scoreRequestAttemptsByCardinality,[2,0,0,0]);assert.equal(incompleteCalls,2);
+ assert.equal(incomplete.queue.some(q=>q.url===list[1]),false);
+ let deniedCalls=0;
+ const denied=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:day},async(input)=>{
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   deniedCalls++;return Response.json({reason:'FREE_LIMIT_OR_RATE_LIMIT'},{status:429});
+ },()=>now);
+ const stop=await denied(origin,list,undefined,{limit:6,recentVerifiedAt:priority,queueRouting:routing});
+ assert.equal(stop.scored,0);assert.equal(stop.releasePrioritySingletonScored,0);
+ assert.equal(stop.stopCause,'portal_http_429_FREE_LIMIT_OR_RATE_LIMIT');
+ assert.equal((await denied(origin,list)).reason,'run_budget_or_provider_stop');assert.equal(deniedCalls,1);
+ // Missing metering reserves the same 100 neurons per attempt. The
+ // singleton priority prefix consumes, never extends, the ordinary cap.
+ const missingRows=Array.from({length:20},(_,i)=>origin+'/blog/meter-miss-'+String(i).padStart(2,'0'));
+ const missingPriority=new Map(missingRows.slice(0,10).map((u,i)=>[canonicalKey(u),now.getTime()-1000+i]));
+ let missingCalls=0;
+ const unmetered=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:day},async(input,init)=>{
+   if(String(input).startsWith(origin))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   missingCalls++;return native(JSON.parse(String(init?.body)).excerpts.length,false);
+ },()=>now);
+ const missing=await unmetered(origin,missingRows,undefined,{limit:20,recentVerifiedAt:missingPriority,queueRouting:routing});
+ assert.equal(missingCalls,10);assert.equal(missing.scored,10);
+ assert.equal(missing.releasePrioritySingletonScored,10);assert.deepEqual(missing.scoreRequestAttemptsByCardinality,[10,0,0,0]);
+ assert.equal(missing.stopCause,'editorial_daily_budget');assert.equal((await unmetered(origin,list)).reason,'run_budget_or_provider_stop');
+ // Same 64 request cap shared across sites, even when all prefixes score.
+ let total=0;
+ const bounded=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:day},async(input,init)=>{
+   if(String(input).startsWith('https://prefix-fixture-'))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
+   total++;return native(JSON.parse(String(init?.body)).excerpts.length);
+ },()=>now);
+ for(let i=0;i<22;i++){
+   const site='https://prefix-fixture-'+i+'.antonbase.com', rows=Array.from({length:4},(_,j)=>site+'/blog/page-'+j);
+   const release=new Map(rows.slice(0,2).map((u,j)=>[canonicalKey(u),now.getTime()-1000+j]));
+   const result=await bounded(site,rows,undefined,{limit:4,recentVerifiedAt:release,queueRouting:routing});
+   if(i<21){assert.equal(result.scored,4);assert.deepEqual(result.scoreRequestAttemptsByCardinality,[2,1,0,0]);}
+   else{assert.equal(result.scored,1);assert.equal(result.stopCause,'request_cap');assert.deepEqual(result.scoreRequestAttemptsByCardinality,[1,0,0,0]);}
+ }
+ assert.equal(total,64);
+ assert.equal((await bounded(origin,list)).stopCause,'request_cap');
+ console.log('Verified release priority singleton payload, ordinary packing, exact reuse/hold, malformed reply, quota and 64 request cap verified');
+}
+
 console.log('Editorial triage: article routing, active-task suppression, rotation, cooldown, unchanged hash reuse, incomplete inventory and provider circuit tested');
 
 let oidcCalls=0;
