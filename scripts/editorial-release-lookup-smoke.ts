@@ -184,6 +184,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    {...wrong,repo:'different/repo'}, {...wrong,siteId:'another-site'}, {...wrong,status:'in_progress'},
    {...wrong,targetUrls:[wrongUrl,url]}, {...wrong,targetUrls:[wrongUrl,wrongUrl]},
    changeTarget('https://unproved.pages.dev/articles/one/'),changeTarget('https://unproved.pages.dev./articles/one/'),
+   changeTarget(origin+'./articles/one/'),changeTarget('https://wrong.example.invalid./articles/one/'),
    changeTarget('http://wrong.example.invalid/a/'),changeTarget('https://wrong.example.invalid/a/?q=1'),
    changeTarget('https://wrong.example.invalid/a/#x'),changeTarget('https://name:pass@wrong.example.invalid/a/'),
    changeTarget('https://wrong.example.invalid:8443/a/'),changeTarget('https://wrong.example.invalid//a/'),

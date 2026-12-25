@@ -92,7 +92,7 @@ function cancelledWrongTarget(t:any,site:Scope,origin:string,now:number):boolean
       if(typeof s!=='string'||/[?#]/.test(s))throw Error('bad target');
       const u=new URL(s);
       if(u.protocol!=='https:'||u.origin===origin||u.host!==u.hostname||u.username||u.password||
-        u.pathname.startsWith('//')||u.href!==s||/(?:^|\.)pages\.dev\.?$/i.test(u.hostname))throw Error('bad target');
+        u.pathname.startsWith('//')||u.href!==s||u.hostname.endsWith('.')||/(?:^|\.)pages\.dev$/i.test(u.hostname))throw Error('bad target');
       return u;
     });
     const proof=new URL(v.productionUrl);
