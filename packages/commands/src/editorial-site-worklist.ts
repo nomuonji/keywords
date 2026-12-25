@@ -1,4 +1,4 @@
-import { value } from '../../db/src/firestore.js';
+import { value,FirestoreError } from '../../db/src/firestore.js';
 import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
@@ -24,7 +24,7 @@ function validField(x:any):boolean {
   return false;
 }
 type SiteWorklistUnavailableReason =
-  |'precheck_invalid'|'no_failing_rows'|'scope_or_alias'|'query_failure'
+  |'precheck_invalid'|'no_failing_rows'|'scope_or_alias'|'query_failure'|'query_timeout'|'query_daily_quota'|'query_rate_limited'
   |'invalid_envelope'|'empty'|'cap'|'readtime_invalid'|'readtime_not_uniform'
   |'readtime_monotonic_distinct'|'readtime_nonmonotonic'|'duplicate_doc'
   |'invalid_task_encoding'|'repair_invalid';
@@ -279,5 +279,11 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
     if(!r.counts)return unavailable(reason);
     return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:r.activeReviewQueue,scopedRepairQueue:countsView(r)};
-  }catch{return unavailable(reason);}
+  }catch(error){
+    if(reason==='query_failure'){
+      if(error instanceof FirestoreError&&error.status===429)return unavailable(error.kind==='daily_quota'?'query_daily_quota':'query_rate_limited');
+      if(error instanceof DOMException&&error.name==='TimeoutError')return unavailable('query_timeout');
+    }
+    return unavailable(reason);
+  }
 }

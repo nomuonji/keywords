@@ -1,6 +1,6 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
 import { z } from 'zod';
-import { firestore, value } from '../../db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, value } from '../../db/src/firestore.js';
 import { canonicalKey } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { EDITORIAL_PORTFOLIO_RECEIPT_PATH, readEditorialPortfolioReceipt } from './editorial-portfolio-receipt.js';
@@ -22,18 +22,29 @@ export const seoPlanningDigestListShape = {
 
 export async function seoPlanningDigestGet(input: unknown) {
   const { siteId, editorialWorklist } = z.object(seoPlanningDigestGetShape).strict().parse(input);
+  // Only the explicit interactive worklist read gets one shared elapsed budget.
+  // No new read or retry: both existing read-only operations share this signal.
+  const scopeSignal=editorialWorklist===true?AbortSignal.timeout(60_000):undefined;
+  let readingDigest=true;
   try {
-    const doc = await firestore(`/seoPlanningDigests/${siteId}`);
+    const path=`/seoPlanningDigests/${siteId}`;
+    const doc = scopeSignal?await firestoreEditorialScopeRead(path,undefined,scopeSignal):await firestore(path);
+    readingDigest=false;
     const digest = decode(doc);
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
       if(editorialWorklist===true && digest.siteId===siteId) digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
-        body=>firestore(':runQuery',{method:'POST',body:JSON.stringify(body)}),Date.now(),digest.repository);
+        body=>firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify(body)},scopeSignal!),Date.now(),digest.repository);
     }
     return digest;
   } catch (error: any) {
     if (Number(error?.status) === 404) return { siteId, digest: null };
+    if(scopeSignal&&readingDigest){
+      const reason=error instanceof FirestoreError&&error.status===429?(error.kind==='daily_quota'?'digest_daily_quota':'digest_rate_limited'):
+        error instanceof DOMException&&error.name==='TimeoutError'?'digest_timeout':null;
+      if(reason)return {siteId,status:'unavailable' as const,editorialWorklist:{status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null}};
+    }
     throw error;
   }
 }
