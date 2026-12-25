@@ -23,7 +23,20 @@ function validField(x:any):boolean {
   if('mapValue' in x)return !Object.keys(t).length||(Object.keys(t).length===1&&t.fields&&typeof t.fields==='object'&&!Array.isArray(t.fields)&&Object.values(t.fields).every(validField));
   return false;
 }
-const unavailable=()=>({status:'unavailable' as const,activeReviewQueue:[]});
+type SiteWorklistUnavailableReason =
+  |'precheck_invalid'|'no_failing_rows'|'scope_or_alias'|'query_failure'
+  |'invalid_envelope'|'empty'|'cap'|'readtime_invalid'|'readtime_not_uniform'
+  |'readtime_monotonic_distinct'|'readtime_nonmonotonic'|'duplicate_doc'
+  |'invalid_task_encoding'|'repair_invalid';
+const unavailable=(reason:SiteWorklistUnavailableReason)=>({status:'unavailable' as const,activeReviewQueue:[],reason});
+// Diagnostic only: keep the existing uniform timestamp gate unchanged. A
+// Z-normalized Firestore stream can differ at sub-millisecond precision.
+function distinctReadTimes(rows:any[]):SiteWorklistUnavailableReason {
+  const stamps=rows.map(r=>typeof r.readTime==='string'&&r.readTime.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/));
+  if(stamps.some(m=>!m))return 'readtime_not_uniform';
+  const ordered=stamps.map(m=>m[1]+'.'+(m[2]??'').padEnd(9,'0'));
+  return ordered.some((s,i)=>i>0&&s<ordered[i-1]!)?'readtime_nonmonotonic':'readtime_monotonic_distinct';
+}
 const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)&&Number.isFinite(Date.parse(s));
 
 
@@ -180,31 +193,40 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
   fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string) {
+  let reason:SiteWorklistUnavailableReason='precheck_invalid';
   try {
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
     if(!e||!base.counts||!e.inventoryComplete||!Array.isArray(e.manualHoldKeys)||
-      e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable();
+      e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable(reason);
     if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue};
-    if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable();
+    if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable('no_failing_rows');
+    reason='scope_or_alias';
     const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
+    reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
       select:{fields:fields.map(fieldPath=>({fieldPath}))},limit:CAP}});
+    reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
-    if(!Array.isArray(response)||!docs.length||docs.length>=CAP)return unavailable();
+    if(!Array.isArray(response))return unavailable(reason);
+    if(!docs.length)return unavailable('empty');
+    if(docs.length>=CAP)return unavailable('cap');
     const readTime=response[0]?.readTime;
-    if(!validDate(readTime)||Date.parse(readTime)<Date.parse(raw.capturedAt)||Date.parse(readTime)>Date.now()+1000||
-      response.some(r=>r.readTime!==readTime))return unavailable();
+    if(!validDate(readTime)||Date.parse(readTime)<Date.parse(raw.capturedAt)||Date.parse(readTime)>Date.now()+1000)return unavailable('readtime_invalid');
+    if(response.some(r=>r.readTime!==readTime))return unavailable(distinctReadTimes(response));
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
     for(const d of docs as any[]){
+      reason='invalid_task_encoding';
       const t=decodeTask(d);
-      if(ids.has(d.name))return unavailable();
+      if(ids.has(d.name))return unavailable('duplicate_doc');
       ids.add(d.name);
+      reason='scope_or_alias';
       const evidence=taskEvidence(t,{id:siteId,repository,productionUrl:siteUrl},Math.min(Date.parse(readTime),Date.now()),false);
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
     }
+    reason='repair_invalid';
     const visits=raw.visits.map(v=>{
       const at=releases.get(v.key);if(!at||!v.routingObservation)return v;
       return {...v,routingObservation:{...v.routingObservation,lastKnownReleaseAt:Math.max(at,v.routingObservation.lastKnownReleaseAt??0)}};
@@ -212,7 +234,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoped={...raw,visits,queueRouting:{...e,heldLookupComplete:true,releaseLookupComplete:true,
       heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length}};
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
-    if(!r.counts)return unavailable();
+    if(!r.counts)return unavailable(reason);
     return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:r.activeReviewQueue};
-  }catch{return unavailable();}
+  }catch{return unavailable(reason);}
 }
