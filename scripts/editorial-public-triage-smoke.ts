@@ -739,6 +739,23 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     html.replace('<h1>架空の書籍を読む</h1>','<h1>架空の書籍を読む</h1><h1>Another title</h1>'),
     html.replace('</main>','<article>another article</article></main>'),
     html.replace('</main>','<p>another main reading block</p></main>'),
+
+    html.replace('</head>','<link href="https://example.invalid" rel="canonical"></head>'),
+    html.replace('</head>',"<link rel='canonical' href='https://example.invalid'></head>"),
+    html.replace('</head>','<link rel="canonical alternate" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link REL="CANONICAL" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link rel="canonic&#97;l" href="https://example.invalid"></head>'),
+    html.replace('</head>','<link rel=canonical href=https://example.invalid></head>'),
+    html.replace('</head>','<link rel="alternate" REL="canonical" href="https://example.invalid"></head>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class=library-book-facts><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="library-book-fact&#115;"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><DL CLASS="LIBRARY-BOOK-FACTS"><dt>未知</dt><dd>本文</dd></DL>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="ordinary library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><div class="library-book-facts">未知の本文</div>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><div class="&#108;ibrary-book-facts">未知の本文</div>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="ordinary" CLASS="library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<h2>主要な問い</h2>','<h2>主要な問い</h2><dl class="library-book-facts"><dt>未知</dt><dd>本文</dd></dl>'),
+    html.replace('<link rel="canonical" href="'+url+'"/>','<link href="'+url+'" rel="canonical"/>'),
     html.replace('</head>','<meta name="robots" content="noindex"></head>'),
     html.replace('rel="canonical" href="'+url+'"','rel="canonical" href="'+bookOrigin+'/library/another/"')
   ]) {

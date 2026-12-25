@@ -479,10 +479,56 @@ function whiskyJpDetailBody(html:string,pathname:string):string|null {
 }
 
 
+
+// This exact Next renderer emits ordinary quoted attributes. Identify every
+// relevant semantic token before trusting one canonical link or facts block.
+// Reject ambiguous encodings rather than treating a second variant as absent.
+function libraryMarkupProof(html:string,canonical:string):boolean {
+  const markup=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|iframe|noscript|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const tags=/<([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+  const counts={link:0,dl:0};
+  let canonicalCount=0,factsCount=0;
+  for(const match of markup.matchAll(tags)){
+    const name=match[1].toLowerCase(),raw=match[0];
+    if(name==='link'||name==='dl')counts[name]++;
+    // Parse every element that can carry the facts class, including a
+    // mistaken element type. Do not match attribute-looking quoted text.
+    const opening=raw.slice(match[1].length+1,-1);
+    const attrs=/\s+([^\s"'<>/=&]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/gy;
+    const found=new Map<string,{value:string;quoted:boolean}>();
+    let at=0;
+    while(opening.slice(at).trim()!==''&&opening.slice(at).trim()!=='/'){
+      attrs.lastIndex=at;
+      const a=attrs.exec(opening);if(!a)return false;
+      const key=a[1].toLowerCase();if(found.has(key))return false;
+      found.set(key,{value:a[2]??a[3]??a[4]??'',quoted:a[2]!==undefined||a[3]!==undefined});
+      at=attrs.lastIndex;
+    }
+    const cls=found.get('class');
+    // Entity references and unquoted class syntax are not part of this
+    // renderer's known class contract; the token may disguise a second
+    // metadata boundary. Reject instead of normalizing arbitrary markup.
+    if(cls&&(!cls.quoted||cls.value.includes('&')))return false;
+    if(cls?.value.split(/[\t\n\f\r ]+/).some(v=>v.toLowerCase()==='library-book-facts')){
+      factsCount++;
+      if(raw!=='<dl class="library-book-facts">')return false;
+    }
+    if(name==='link'){
+      const rel=found.get('rel');
+      if(rel&&(!rel.quoted||rel.value.includes('&')))return false;
+      if(rel?.value.split(/[\t\n\f\r ]+/).some(v=>v.toLowerCase()==='canonical')){
+        canonicalCount++;
+        if(!/^<link\s+rel="canonical"\s+href="[^"]+"\s*\/?\s*>$/.test(raw)||found.get('href')?.value!==canonical)return false;
+      }
+    }
+  }
+  // Malformed opening tags must not disappear from the semantic count.
+  return counts.link===(markup.match(/<link(?=[\s/>])/gi)?.length??0)&&counts.dl===(markup.match(/<dl(?=[\s/>])/gi)?.length??0)&&canonicalCount===1&&factsCount===1;
+}
+
 function libraryDossierReadingBody(html:string,pathname:string):string|null {
   const safe=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|nav|footer|aside|form|iframe|noscript|svg|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
-  const canon=Array.from(safe.matchAll(/<link\s+rel="canonical"\s+href="([^"]+)"\s*\/?\s*>/gi));
-  if(!/^\/library\/[a-z0-9-]+\/$/.test(pathname)||canon.length!==1||canon[0][1]!=='https://books.antonbase.com'+pathname)return null;
+  if(!/^\/library\/[a-z0-9-]+\/$/.test(pathname)||!libraryMarkupProof(html,'https://books.antonbase.com'+pathname))return null;
   const headers=stripGlobalHeaders(safe);if(headers.malformed)return null;
   const articles=topLevelArticleBodies(headers.html);
   const mains=Array.from(headers.html.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
@@ -508,11 +554,10 @@ function libraryDossierReadingBody(html:string,pathname:string):string|null {
     const rawLabel=inner(rowHTML,cells[0]),label=decode(rawLabel).trim(),value=inner(rowHTML,cells[1]);
     return (i===1?label!=='ISBN'&&label!=='代表巻ISBN':label!==labels[i])||/[<]/.test(rawLabel)||/</.test(value)||!decode(value).trim()||decode(value).length>512;
   }))return null;
-  const allDl=[...article.matchAll(/<dl\b[^>]*>/gi)].filter(m=>/\bclass\s*=\s*(["'])([^"']*)\1/i.exec(m[0])?.[2].split(/\s+/).includes('library-book-facts'));
   // The metadata shape must exist unchanged in the raw HTML too; the usual
   // sanitization must not silently hide unexpected nested material here.
   const original=[...html.matchAll(/<dl class="library-book-facts">[\s\S]*?<\/dl\s*>/gi)];
-  if(allDl.length!==1||original.length!==1||original[0][0]!==heading.slice(facts.start,facts.end))return null;
+  if(original.length!==1||original[0][0]!==heading.slice(facts.start,facts.end))return null;
   const layout=inner(article,parts[1]),layoutParts=whiskyDirectElements(layout);
   if(!layoutParts||layoutParts.length!==1||!cls(layoutParts[0],'div',['library-reading-body'])||!/<h2\b/i.test(layout))return null;
   // Omit the whole bibliographic metadata element, uniformly irrespective of
