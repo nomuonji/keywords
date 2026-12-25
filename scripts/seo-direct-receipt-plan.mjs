@@ -60,6 +60,80 @@ export function preflightFreshDelivery({task:t,observed:o}) {
   return {status:'shape_preflight_ok',lane:o.lane,note:'Not authorization. Claim and actual checks/readbacks remain required in the selected existing lane.'};
 }
 
+
+// Advisory intake grouping before creating ANY Task. Existing Tasks, receipts,
+// claims and scores are not inputs and cannot be re-scoped by this function.
+// The worker supplies observed source/acceptance boundaries from its own
+// already-read inventory, main and ownership information.
+export function planFreshIntakeGroups({observed:o}={}) {
+  const blocked=reason=>({status:'blocked',reason});
+  const exact=(v,keys)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+  const pathOK=p=>typeof p==='string'&&p.trim()===p&&p.length>0&&p.length<=240&&!invalidGitPath(p);
+  const listOK=(xs,valid,max)=>Array.isArray(xs)&&xs.length<=max&&xs.every(valid)&&new Set(xs).size===xs.length;
+  const urlKey=s=>{
+    try{const u=new URL(s);if(typeof s!=='string'||u.href!==s||u.protocol!=='https:'||u.origin!==o.origin||u.username||u.password||u.hash||u.search||/[?#]/.test(s)||u.pathname==='/'||u.pathname.startsWith('//')||u.hostname.endsWith('.'))return null;
+      return u.origin+u.pathname.replace(/\/+$/,'');}catch{return null;}
+  };
+  const keys=['siteId','repository','origin','baseSha','ownershipScopeInspected','currentInventoryObserved','knownOwnedPaths','knownOwnedUrls','candidates'];
+  if(!exact(o,keys)||typeof o.siteId!=='string'||!/^[-A-Za-z0-9_]{1,100}$/.test(o.siteId)||typeof o.repository!=='string'||!/^[-A-Za-z0-9_.]+\/[-A-Za-z0-9_.]+$/.test(o.repository)||
+      o.repository.split('/').some(p=>p==='.'||p==='..')||!full(o.baseSha)||
+      o.ownershipScopeInspected!==true||o.currentInventoryObserved!==true)return blocked('actual current inventory, base and complete ownership scope required');
+  try{const u=new URL(o.origin);if(u.protocol!=='https:'||u.origin!==o.origin||u.host!==u.hostname||u.hostname.endsWith('.'))return blocked('exact HTTPS site origin required');}catch{return blocked('exact HTTPS site origin required');}
+  if(!listOK(o.knownOwnedPaths,pathOK,1000)||!listOK(o.knownOwnedUrls,u=>!!urlKey(u),1000)||
+      !Array.isArray(o.candidates)||o.candidates.length<1||o.candidates.length>20)return blocked('bounded known owner paths/URLs and fresh candidate list required');
+  const ownedUrls=new Set(o.knownOwnedUrls.map(urlKey)),ownedPaths=new Set(o.knownOwnedPaths),seen=new Set();
+  const parts=[];
+  for(const c of o.candidates){
+    if(!exact(c,['url','paths','boundary','compatibility','planning','freshNoPriorDenial','scopeConfirmed'])||!urlKey(c.url)||seen.has(urlKey(c.url))||
+        !listOK(c.paths,pathOK,50)||!c.paths.length||typeof c.boundary!=='string'||!/^[-A-Za-z0-9_./]{1,120}$/.test(c.boundary)||typeof c.compatibility!=='string'||!/^[-A-Za-z0-9_./]{1,120}$/.test(c.compatibility)||
+        !['ordinary','isolated','defer'].includes(c.planning)||c.scopeConfirmed!==true||typeof c.freshNoPriorDenial!=='boolean')
+      return blocked('ambiguous candidate identity, dependency or source scope; do not invent independence');
+    seen.add(urlKey(c.url));
+    // Connected components are indivisible, even if their targets have
+    // separate URLs. An explicit acceptance/rollback dependency or any shared
+    // source path joins them. No row-level exception is inferred.
+    const touching=parts.filter(p=>p.some(x=>x.boundary===c.boundary||x.paths.some(path=>c.paths.includes(path))));
+    const union=[...touching.flat(),c];
+    for(const p of touching)parts.splice(parts.indexOf(p),1);
+    parts.push(union);
+  }
+  const groups=[],held=[],ordinary=[];
+  const pathsOf=rows=>[...new Set(rows.flatMap(c=>c.paths))].sort();
+  const entry=(rows,planning)=>({planning,targetUrls:rows.map(c=>c.url),paths:pathsOf(rows)});
+  for(const rows of parts){
+    const reason=rows.some(c=>!c.freshNoPriorDenial)?'not_fresh_or_prior_denial':
+      rows.some(c=>ownedUrls.has(urlKey(c.url))||c.paths.some(p=>ownedPaths.has(p)))?'owned_scope':
+      rows.some(c=>c.planning==='defer')?'editorial_preparation_incomplete':
+      rows.length>20||pathsOf(rows).length>50?'scope_exceeds_existing_contract':null;
+    if(reason){held.push({...entry(rows,'held'),reason});continue;}
+    if(rows.some(c=>c.planning==='isolated')||new Set(rows.map(c=>c.compatibility)).size!==1)groups.push(entry(rows,'isolated'));
+    else ordinary.push(rows);
+  }
+  // Keep a coherent component together; otherwise use small groups so an
+  // unusually hard editorial decision cannot delay an unrelated larger wave.
+  // This is a scheduling suggestion, not a prediction of a Clef result.
+  const packed=[],buckets=new Map();
+  for(const rows of ordinary){
+    const label=rows[0].compatibility;
+    if(!buckets.has(label))buckets.set(label,[]);
+    buckets.get(label).push(rows);
+  }
+  for(const bucket of buckets.values()){
+    let pending=[];
+    for(const rows of bucket){
+      if(pending.length&&(pending.length+rows.length>4||pathsOf([...pending,...rows]).length>50)){
+        packed.push(entry(pending,'ordinary'));pending=[];
+      }
+      pending.push(...rows);
+      if(pending.length>=4){packed.push(entry(pending,'ordinary'));pending=[];}
+    }
+    if(pending.length)packed.push(entry(pending,'ordinary'));
+  }
+  return {status:'proposal_only',siteId:o.siteId,repository:o.repository,baseSha:o.baseSha,
+    groups:[...packed,...groups],held,
+    note:'Create/claim only one fresh independent group at a time after normal current-scope preflight. Never split or reassign an existing Task, reuse a receipt, or infer authorization.'};
+}
+
 // "observed" is attested by the executing worker from external readbacks, not derived by this helper.
 export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()}) {
   insist(t && o && o.authorizedFreshDirectTask===true && o.noPriorDenialOrUncertainWrite===true,'fresh authorized scope; stop after any denial/uncertain result');
@@ -110,6 +184,6 @@ if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const input=JSON.parse(readFileSync(0,'utf8'));
     if ('now' in input) throw Error('use actual time');
-    console.log(JSON.stringify(input.stage==='preflight'?preflightFreshDelivery(input):prepareDirectReceipt(input)));
+    console.log(JSON.stringify(input.stage==='plan_groups'?planFreshIntakeGroups(input):input.stage==='preflight'?preflightFreshDelivery(input):prepareDirectReceipt(input)));
   } catch(e) { console.error(e.message); process.exitCode=1; }
 }

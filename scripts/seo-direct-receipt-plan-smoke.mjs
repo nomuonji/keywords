@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {prepareDirectReceipt as make,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt as make,preflightFreshDelivery,planFreshIntakeGroups} from './seo-direct-receipt-plan.mjs';
 const now='2026-01-01T01:00:00Z',claimRunId='test-fresh-run',sha=c=>c.repeat(40);
 const t={id:'fixture',repo:'fixture/site',revision:2,status:'in_progress',deliveryHandoff:{state:'none'},
   executionClaim:{actor:'seo_worker',runId:claimRunId,expiresAt:'2026-01-01T02:00:00Z'},gitOperationCheckpoint:null,gitOperationCheckpointRequired:true,history:[]};
@@ -93,3 +93,51 @@ console.log('offline fresh delivery diagnosis: additional 16 explicit history/pa
 for (const event of ['git_started','git_handoff_intent','git_operation_handoff_intent'])
   blocked(diag({...fresh,history:[{event}]}),/not fresh intake/);
 console.log('offline fresh delivery diagnosis: 3 historical literal aliases passed');
+
+
+// Fresh advisory grouping only. No production Task, receipt or score is an
+// input. A historical failure shape is a counterfactual waiting-time test,
+// NOT a prediction or permission to move the already claimed receipts.
+{
+ const origin='https://fixture.antonbase.com',u=s=>origin+'/'+s+'/',row=(id,planning='ordinary',paths=[id+'.md'],patch={})=>({
+  url:u(id),paths,boundary:id,compatibility:'independent-md',planning,freshNoPriorDenial:true,scopeConfirmed:true,...patch});
+ const observed={siteId:'fixture',repository:'fixture/site',origin,baseSha:sha('a'),ownershipScopeInspected:true,currentInventoryObserved:true,knownOwnedPaths:[],knownOwnedUrls:[],candidates:[]};
+ const g=(candidates,patch={})=>planFreshIntakeGroups({observed:{...observed,candidates,...patch}});
+ const kaeri=[row('reply'),row('consent','isolated'),row('planning'),row('abstract-conversation','isolated')];
+ const a=g(kaeri);assert.equal(a.status,'proposal_only');
+ assert.deepEqual(a.groups.map(x=>x.targetUrls),[[u('reply'),u('planning')],[u('consent')],[u('abstract-conversation')]]);
+ // Outcome of the previously observed 2/4 pass pattern, considered only
+ // after grouping. The helper never accepts nor processes formal scores.
+ const pass=new Set([u('reply'),u('planning')]);
+ const releasable=groups=>groups.filter(xs=>xs.every(x=>pass.has(x))).flat().length;
+ assert.equal(releasable([kaeri.map(x=>x.url)]),0);
+ assert.equal(releasable(a.groups.map(x=>x.targetUrls)),2);
+ const four=[row('A'),row('B'),row('C'),row('hard-comparison','isolated')];
+ const f=g(four);assert.deepEqual(f.groups.map(x=>x.targetUrls),[[u('A'),u('B'),u('C')],[u('hard-comparison')]]);
+ const three=new Set([u('A'),u('B'),u('C')]);
+ const ready=groups=>groups.filter(xs=>xs.every(x=>three.has(x))).flat().length;
+ assert.equal(ready([four.map(x=>x.url)]),0);assert.equal(ready(f.groups.map(x=>x.targetUrls)),3);
+ // Existing fixed task cannot be re-scoped, regardless of pass history.
+ const held=g(kaeri.map(x=>({...x,freshNoPriorDenial:false})));assert.equal(held.groups.length,0);assert.equal(held.held.length,4);
+ const ten=Array.from({length:10},(_,i)=>row('item-'+i,i<8?'ordinary':'isolated'));
+ assert.deepEqual(g(ten).groups.map(x=>x.targetUrls.length),[4,4,1,1]);
+ const shared=[row('A','ordinary',['shared.json']),row('B','ordinary',['shared.json','bridge.md']),row('C','isolated',['bridge.md']),row('D','ordinary',['extra.md'],{boundary:'A'})];
+ const joined=g(shared);assert.equal(joined.groups.length,1);assert.equal(joined.groups[0].planning,'isolated');assert.equal(joined.groups[0].targetUrls.length,4);
+ assert.equal(g(shared,{knownOwnedPaths:['bridge.md']}).groups.length,0);assert.equal(g(shared,{knownOwnedPaths:['bridge.md']}).held[0].reason,'owned_scope');
+ assert.equal(g(shared,{knownOwnedUrls:[u('C').replace(/\/$/,'')]}).groups.length,0);
+ assert.equal(g([...shared.slice(0,3),{...shared[3],planning:'defer'}]).held[0].reason,'editorial_preparation_incomplete');
+ const coherent=Array.from({length:5},(_,i)=>row('shared-'+i,'ordinary',['same.json']));assert.equal(g(coherent).groups[0].targetUrls.length,5);
+ assert.equal(g(coherent).groups.length,1);
+ const different=g([row('plain'),row('complex-other','ordinary',['other.md'],{compatibility:'other-renderer'})]);assert.equal(different.groups.length,2);
+ const interleaved=g([row('plain'),row('other','ordinary',['other.md'],{compatibility:'other-renderer'}),row('plain-2')]);assert.deepEqual(interleaved.groups.map(x=>x.targetUrls),[[u('plain'),u('plain-2')],[u('other')]]);
+ const oversized=Array.from({length:2},(_,i)=>row('over-'+i,'ordinary',['bridge.json',...Array.from({length:26},(_,j)=>i+'-'+j+'.md')]));assert.equal(g(oversized).held[0].reason,'scope_exceeds_existing_contract');
+ for(const bad of [
+   [],[row('A'),{...row('B'),url:u('A').replace(/\/$/,'')}],
+   [row('A','ordinary',['../bad'])],[{...row('A'),url:'https://other.antonbase.com/A/'}],
+   [{...row('A'),url:u('A')+'?x=1'}],[{...row('A'),scopeConfirmed:false}],[{...row('A'),freshNoPriorDenial:undefined}],
+   [{...row('A'),boundary:' unknown '}],[{...row('A'),compatibility:''}],[{...row('A'),taskId:'claimed-task'}],[{...row('A'),score:.1}]
+ ])assert.equal(g(bad).status,'blocked');
+ for(const patch of [{ownershipScopeInspected:false},{currentInventoryObserved:false},{baseSha:'bad'},{knownOwnedPaths:['../bad']},{knownOwnedUrls:['https://old.pages.dev/a/']},{siteId:1}])assert.equal(g(kaeri,patch).status,'blocked');
+ assert.doesNotMatch(JSON.stringify(a),/"(?:claimRunId|expectedRevision|gitOperationCheckpoint|deliveryHandoff|resultCommitSha|status=completed)"/);
+ console.log('offline fresh intake grouping: 2/4 + 3/4 waiting-pattern fixtures, 10 candidate cost-bound groups, shared/deferred/owned/unknown/old-task guards; proposal only');
+}
