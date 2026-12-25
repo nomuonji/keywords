@@ -76,9 +76,14 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
   if(active.has(t.status)||refusal||((t.status==='completed'||t.gitOperationCheckpoint?.phase==='handed_off')&&t.deploymentVerification.status!=='verified'))
     for(const k of keys)blocked.add(k);
   if(t.deploymentVerification.status==='verified'){
-    // Superseded legacy rows are known holds, never release evidence. Even a
-    // perfectly shaped historical receipt cannot establish present eligibility.
-    if(t.status==='superseded'){
+    // Superseded legacy rows and an in-progress task with a verified
+    // partial deployment are known holds, never release evidence. Verify
+    // the receipt shape, but do not treat that task as completed (or its
+    // targeted URLs as released). Complete scoped lookup may still prove
+    // unrelated URLs. Unknown/malformed receipts stay invalid.
+    const partialInProgress=t.status==='in_progress'&&typeof t.resultCommitSha==='string'&&
+      /^[a-f0-9]{40}$/.test(t.resultCommitSha)&&t.resultCommitSha===t.deploymentVerification.deployedCommitSha;
+    if(t.status==='superseded'||partialInProgress){
       try{validateVerifiedReleaseTasks([{...t,status:'completed'}],now);}catch{return quarantine();}
       if(strictRepo){try{scopedKey(t.deploymentVerification.productionUrl,origin);}catch{return quarantine();}}
       return quarantine(true);
