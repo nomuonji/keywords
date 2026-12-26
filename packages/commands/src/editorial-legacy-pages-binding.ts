@@ -42,14 +42,15 @@ function unstartedScopeTask(task:AliasTask,now:number):boolean {
   const v=task.deploymentVerification,h=task.deliveryHandoff,history=task.history;
   if(!entity(task.id)||!Number.isSafeInteger(task.revision)||Number(task.revision)<1||
     !entity(task.siteId)||typeof task.repo!=='string'||!/^[-_.a-zA-Z0-9]+\/[-_.a-zA-Z0-9]+$/.test(task.repo)||task.repo.split('/').some(x=>x==='.'||x==='..')||
-    !['proposed','ready'].includes(String(task.status))||task.executionClaim!==null||task.gitOperationCheckpoint!==null||
+    (task.status!=='proposed'&&task.status!=='ready')||task.executionClaim!==null||task.gitOperationCheckpoint!==null||
     task.resultCommitSha!==null||task.completedAt!==null||!Array.isArray(task.acceptanceChecks)||task.acceptanceChecks.length||
     !Array.isArray(task.targetUrls)||task.targetUrls.length<1||task.targetUrls.length>20||
     !Array.isArray(history)||!history.length||history.length>100||
     !exactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
     h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
     ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)||
-    v?.status!=='pending'||v.checkedAt!==null||v.deployedCommitSha!==null||typeof v.detail!=='string'||
+    (!exactKeys(v,['status','checkedAt','productionUrl','deployedCommitSha','detail'])&&!exactKeys(v,['status','checkedAt','productionUrl','deployedCommitSha','detail','legacyPagesAliasBinding']))||
+    v.status!=='pending'||v.checkedAt!==null||v.deployedCommitSha!==null||typeof v.detail!=='string'||
     typeof v.productionUrl!=='string'||!task.targetUrls.includes(v.productionUrl))return false;
   if(history.some((item:any,i:number)=>!exactKeys(item,['event','at','actor','detail'])||
     typeof item.event!=='string'||!preExecutionEvents.has(item.event)||!iso(item.at)||Date.parse(item.at)>now||

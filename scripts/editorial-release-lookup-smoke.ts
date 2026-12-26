@@ -118,7 +118,7 @@ import type { LegacyPagesScopeBinding } from '../packages/commands/src/editorial
  assert.deepEqual(cohort.completeSiteIds,[site.id]);assert.deepEqual([...cohort.bySite.get(site.id)!.blocked],[canonicalKey(mapped)]);
  assert.equal(cohort.bySite.get(site.id)!.releases.size,0);
  for(const bad of [
-   {...task,revision:4},{...task,status:'in_progress'},{...task,executionClaim:{actor:'owned'}},
+   {...task,revision:4},{...task,status:'in_progress'},{...task,status:['proposed']},{...task,executionClaim:{actor:'owned'}},
    {...task,gitOperationCheckpoint:{phase:'started'}},{...task,completedAt:seenAt},{...task,resultCommitSha:'a'.repeat(40)},
    {...task,acceptanceChecks:[{url:target,containsText:'real assertion'}]},
    {...task,history:[...task.history,{event:'authorization_denied',at:capture,actor:'fixture',detail:'refused'}]},
@@ -126,6 +126,7 @@ import type { LegacyPagesScopeBinding } from '../packages/commands/src/editorial
    {...task,targetUrls:[target,target+'/']},{...task,targetUrls:[aliasOrigin+'/whisky/%6Fne']},{...task,targetUrls:[target+'?x=1']},
    {...task,deliveryHandoff:{...task.deliveryHandoff,state:'push_pending'}},{...task,executionClaim:undefined},
    {...task,deploymentVerification:{...task.deploymentVerification,status:'verified'}},
+   {...task,deploymentVerification:{...task.deploymentVerification,unknownProof:true}},
  ])assert.throws(()=>validateLegacyPagesScopeBinding(bad,binding,site.id,site.repository,site.productionUrl,now,true));
  for(const bad of [
    {...binding,sourceTaskRevision:3},{...binding,siteId:'elsewhere'},{...binding,repository:'other/repo'},

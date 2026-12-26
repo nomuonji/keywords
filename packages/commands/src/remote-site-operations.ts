@@ -300,7 +300,20 @@ const optimizationUpdateSchema = z.object(optimizationEventUpdateShape).strict()
 export const optimizationContextShape = { siteId: entityId, articleId: entityId.optional(), targetUrl: webUrl.optional(), metricLimit: z.number().int().min(1).max(100).default(30), eventLimit: z.number().int().min(1).max(100).default(30) };
 
 const encodeFields = (data: object) => Object.fromEntries(Object.entries(data).map(([key, item]) => [key, field(item)]));
-const decoded = (doc: any) => ({ id: doc.name.split('/').pop(), ...Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key, item]) => [key, value(item)])) });
+function exactStoredTaskId(doc:any,id:string):boolean {
+  const raw=doc.fields?.id;
+  return typeof doc.name==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks\/[^/]+$/.test(doc.name)&&
+    doc.name.slice(doc.name.lastIndexOf('/')+1)===id&&Object.hasOwn(doc.fields??{},'id')&&
+    !!raw&&typeof raw==='object'&&!Array.isArray(raw)&&Object.keys(raw).length===1&&raw.stringValue===id;
+}
+const decoded = (doc: any) => {
+  const id=doc.name.split('/').pop(),record=Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key,item])=>[key,value(item)]));
+  // A previously stamped scope-only receipt cannot acquire a missing ID
+  // by normalizing the path or trust a different document's stored ID.
+  if(record.deploymentVerification?.legacyPagesAliasBinding?.mode==='scope_only'&&!exactStoredTaskId(doc,id))
+    return {...record,id:undefined};
+  return {id,...record};
+};
 const siteRecord = (doc: any) => ({ localProjectId: null, siteShape: 'other', ...decoded(doc) }) as SiteRecord;
 const articleRecord = (doc: any) => ({ localPageId: null, canonicalUrl: null, ...decoded(doc) }) as SiteArticleRecord;
 const now = () => new Date().toISOString();
@@ -1357,7 +1370,8 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     // Inspect the actual stored fields, not defaults inserted by normalize;
     // never change old status, history, owner, acceptance, article IDs or
     // publication receipt. This is one ordinary audited CAS, no scan/reconcile.
-    if(Object.keys(args).some(k=>!['id','expectedRevision'].includes(k))||original.id!==args.id)
+    if(Object.keys(args).some(k=>!['id','expectedRevision'].includes(k))||original.id!==args.id||
+      !exactStoredTaskId(previous,args.id)||previous.name!==firestoreDocumentName('seoTasks/'+args.id))
       throw Error('pending Pages scope binding requires internal identity-only update');
     const t=now();
     validateLegacyPagesScopeBinding(original,internalAliasBinding,original.siteId,original.repo,

@@ -729,6 +729,13 @@ try {
     const missing={...raw};delete missing.executionClaim;
     docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:missing,updateTime:'scope-missing'});
     await assert.rejects(seoTaskUpdate({id,expectedRevision:5},binding),/incomplete pending Pages scope binding/);
+    const missingId={...raw};delete missingId.id;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:missingId,updateTime:'scope-missing-id'});
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5},binding),/identity-only update/);
+    const corruptId={...storedRaw,executionClaim:field(null)};delete corruptId.id;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:corruptId,updateTime:'scope-missing-stored-id'});
+    const noStoredId=await seoTaskGet({id});
+    assert.throws(()=>verifiedLegacyPagesTargets(noStoredId,before.siteId,before.repo,productionUrl),/incomplete pending Pages scope binding/);
     docs.delete(`${root}seoTasks/${id}`);
   }
   const verifiedTask = await seoTaskUpdate({

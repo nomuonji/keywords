@@ -16,7 +16,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, boundPendingScopePagesOrigin, completeScopeDomains, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
   legacyPagesHtmlTarget, scopeOnlyCanonicalPair, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
@@ -126,15 +126,17 @@ function listPagesProjects(): Promise<PagesProject[]> {
 async function livePagesIdentity(repository:string,productionUrl:string,requireMain=false):Promise<ProductionProof|null>{
   if(!cloudflareAccountId||!cloudflareApiToken)return null;
   const hostname=new URL(productionUrl).hostname;
-  const projects=await listPagesProjects(),candidate=boundGitHubPagesProject(projects,repository,hostname);
+  const projects=await listPagesProjects();
+  if(requireMain&&!completeScopeDomains(projects))return null;
+  const candidate=boundGitHubPagesProject(projects,repository,hostname);
   if(!candidate)return null;
   const current=await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
-  if(current.name!==candidate.name||!boundGitHubPagesProject([current],repository,hostname)||(requireMain&&current.production_branch!=='main'))return null;
+  if(current.name!==candidate.name||!boundGitHubPagesProject([current],repository,hostname)||(requireMain&&(current.production_branch!=='main'||!completeScopeDomains([current]))))return null;
   const sha=current.canonical_deployment&&completedProductionPagesDeployment(current.canonical_deployment);
   if(!sha)return null;
   const proof=exactGitHubPagesProduction(current,sha);
   if(!proof)return null;
-  const legacyPagesOrigin=boundLegacyPagesOrigin(projects,current,repository,productionUrl);
+  const legacyPagesOrigin=requireMain?boundPendingScopePagesOrigin(projects,current,repository,productionUrl):boundLegacyPagesOrigin(projects,current,repository,productionUrl);
   return legacyPagesOrigin?{...proof,legacyPagesOrigin}:proof;
 }
 async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<ProductionProof | null> {
@@ -344,7 +346,7 @@ async function verifyPendingPagesScope(task:SeoTaskRecord,site:SiteRecord){
   for(const {raw,source,mapped} of mappings){
     const oldPage=await fetchPublicTarget(source);
     const currentPage=await fetchPublicTarget(mapped);
-    for(const page of [oldPage,currentPage])if(!page.response.ok||!page.response.headers.get('content-type')?.includes('text/html'))
+    for(const page of [oldPage,currentPage])if(page.response.status!==200||!page.response.headers.get('content-type')?.includes('text/html'))
       throw Error('Pending Pages scope public HTML unavailable');
     const oldHtml=await oldPage.response.text(),currentHtml=await currentPage.response.text();
     const targetCanonical=scopeOnlyCanonicalPair(oldHtml,currentHtml,currentPage.finalUrl.href);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
-import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, scopeOnlyCanonical, scopeOnlyCanonicalPair, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, boundPendingScopePagesOrigin, legacyPagesHtmlTarget, scopeOnlyCanonical, scopeOnlyCanonicalPair, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -18,6 +18,15 @@ assert.equal(boundLegacyPagesOrigin([legacyProject],legacyProject,'other/job-wor
 assert.equal(boundLegacyPagesOrigin([legacyProject,{...legacyProject,name:'duplicate'}],legacyProject,'nomuonji/job-world','https://job.antonbase.com/'),undefined);
 assert.equal(boundLegacyPagesOrigin([legacyProject],{...legacyProject,domains:['job.antonbase.com']},'nomuonji/job-world','https://job.antonbase.com/'),undefined);
 assert.equal(boundLegacyPagesOrigin([legacyProject],{...legacyProject,subdomain:'preview.job-world.pages.dev'},'nomuonji/job-world','https://job.antonbase.com/'),undefined);
+const pendingProject={...legacyProject,production_branch:'main'};
+const pendingScope=(projects:any[],current:any=pendingProject,repository='nomuonji/job-world')=>boundPendingScopePagesOrigin(projects,current,repository,'https://job.antonbase.com/');
+assert.equal(pendingScope([pendingProject]),'https://job-world.pages.dev');
+assert.equal(pendingScope([pendingProject],{...pendingProject,production_branch:'preview'}),undefined);
+assert.equal(pendingScope([pendingProject],pendingProject,'other/job-world'),undefined);
+assert.equal(pendingScope([pendingProject,{...repo,name:'ambiguous',domains:['JOB-WORLD.pages.dev']}]),undefined);
+assert.equal(pendingScope([pendingProject,{name:'missing-domains'}]),undefined);
+assert.equal(pendingScope([pendingProject,{name:'malformed',domains:[' job-world.pages.dev']}]),undefined);
+assert.equal(pendingScope([pendingProject],{...pendingProject,domains:['job-world.pages.dev','job.antonbase.com','bad domain']}),undefined);
 const oldTarget='https://job-world.pages.dev/jobs/kumihimo-braider';
 const aliasTask={id:'legacy-job',revision:3,siteId:'wiki-job-world',repo:'nomuonji/job-world',status:'completed',
   targetUrls:[oldTarget],resultCommitSha:'a'.repeat(40),deploymentVerification:{status:'verified',
@@ -52,9 +61,16 @@ assert.equal(legacyPagesHtmlTarget(oldTarget,'https://job.antonbase.com/',undefi
  for(const invalid of [
    make('<link rel="canonical" href="/whisky/one/">'),
    make('<link rel="canonical" href="https://fixture.antonbase.com/whisky/one/?x=1">'),
-   make(link+link),make(link,link),make('<meta title="fake <link rel=canonical href=https://fixture.antonbase.com/whisky/one/>">'),
+   make(link+link),make(link+link.replace('canonical','c&#97;nonical')),make(link.replace(expected,expected+'&#38;hidden')),make(link,link),make('<meta title="fake <link rel=canonical href=https://fixture.antonbase.com/whisky/one/>">'),
    make('<script>'+link+'</script>'),make(link.replace('rel="canonical"','rel="alternate" rel="canonical"')),
-   make(link.replace('href="','href="unterminated > ')),make(link).replace('</head>',''),
+   make(link.replace('href="','href="unterminated > ')),make(link.replace('href="'+expected+'"','href="'+expected)),make(link).replace('</head>',''),
+   make(link).replace('<head>','<body><head>').replace('</head><body>','</head>'),
+   make(link).replace('<head>','<head><body>'),
+   make('<div>'+link+'</div>'),make('non-whitespace text '+link),
+   make('<template><template></template>'+link+'</template>'),
+   make('<noscript>'+link+'</noscript>'),make('<script/>'+link),
+   make(link,'<template><template></template>'+link+'</template>'),
+   make(link).replace('</body>','<body></body>'),make(link).replace('</html>',''),
  ])assert.equal(scopeOnlyCanonical(invalid),null);
  assert.equal(scopeOnlyCanonicalPair(make(link.replace(expected,'https://other.antonbase.com/whisky/one/')),make(link),expected),null);
  assert.equal(scopeOnlyCanonicalPair(make(link),make(link.replace('/one/','/two/')),expected),null);
