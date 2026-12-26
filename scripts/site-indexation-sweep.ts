@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
 import { classifyGoogleInspectionFailures, isTemporaryGoogleInspectionFailure } from './site-indexation-transient.js';
 import { siteRegistryList } from '../packages/commands/src/remote-site-operations.js';
-import { siteIndexationInspect, siteIndexationList, siteIndexationSnapshotSave, type IndexationUrlRecord } from '../packages/commands/src/site-indexation.js';
+import { siteIndexationInspectWithObservationSummary, siteIndexationList, siteIndexationSnapshotSave, type IndexationUrlRecord } from '../packages/commands/src/site-indexation.js';
+import { addInspectionResult, emptySiteObservationRollup, type SiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
 const RUN_INTERVAL_HOURS = 6;
@@ -69,6 +70,14 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   let calls = 0;
   let firestoreQuotaExhausted = false;
   const failures: Array<{ siteId: string; error: string }> = [];
+  const siteObservations = new Map<string, SiteObservationRollup>();
+  const recordSiteObservation = (siteId: string, result: {
+    inspected?: number; failed?: number; observationSummary?: unknown
+  }) => {
+    const row = siteObservations.get(siteId) ?? emptySiteObservationRollup(siteId);
+    addInspectionResult(row, Number(result.inspected ?? 0), Number(result.failed ?? 0), result.observationSummary);
+    siteObservations.set(siteId, row);
+  };
 
   while (remaining > 0 && active.size > 0) {
     let madeProgress = false;
@@ -81,8 +90,9 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
       const take = inspectionSlice(remaining, sitesRemainingInRound, siteChunk);
       sitesRemainingInRound--;
       try {
-        const result = await siteIndexationInspect({ siteId: site.id, limit: take, accelerateUninspected: true }) as any;
+        const result = await siteIndexationInspectWithObservationSummary({ siteId: site.id, limit: take, accelerateUninspected: true }) as any;
         calls++;
+        recordSiteObservation(site.id, result);
         const thisReserved = Number(result.quota?.reserved ?? 0);
         reserved += thisReserved;
         remaining -= thisReserved;
@@ -184,12 +194,13 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
         if (!batch.length) continue;
 
         try {
-          const result = await siteIndexationInspect({
+          const result = await siteIndexationInspectWithObservationSummary({
             siteId: site.id,
             urls: batch.map(row => row.inspectionUrl || row.url),
             limit: batch.length
           }) as any;
           calls++;
+          recordSiteObservation(site.id, result);
           const thisReserved = Number(result.quota?.reserved ?? 0);
           const requested = Number(result.requested ?? batch.length);
           reserved += thisReserved;
@@ -268,6 +279,9 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
     unreportedFailures,
     skipped,
     unusedRunBudget: remaining,
+    // Only returned calls are represented. Counts are inspection events, not distinct URLs or
+    // current inventory totals. Gains/losses are observed comparable changes, not causal effects.
+    siteObservations: [...siteObservations.values()].sort((a, b) => a.siteId.localeCompare(b.siteId)),
     failures: failures.slice(0, 20)
   };
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
 import { isTemporaryGoogleInspectionFailure, classifyGoogleInspectionFailures } from './site-indexation-transient.js';
+import { addInspectionObservation, addInspectionResult, emptyInspectionObservationSummary, emptySiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
 
 const workflow = readFileSync('.github/workflows/site-indexation.yml', 'utf8');
 const scheduler = readFileSync('scripts/site-indexation-sweep.ts', 'utf8');
@@ -145,3 +146,63 @@ console.log(JSON.stringify({
   GoogleQPDHeadroom: 2000 - scheduledDaily,
   allPropertiesRunGuard: global
 }));
+
+// Count only committed, comparable observation events (not unique URL inventory).
+const oldAt = '2026-12-25T10:00:00.000Z';
+const newAt = '2026-12-26T10:00:00.000Z';
+const baseObservation = {
+  id: 'one', siteId: 'site-a', url: 'https://fixture.example/one', inspectionUrl: 'https://fixture.example/one/',
+  siteUrl: 'sc-domain:fixture.example', inventoryState: 'current', indexable: true, lastInspectedAt: oldAt,
+  observedIndexState: 'not_indexed', verdict: 'FAIL'
+};
+const indexedObservation = { ...baseObservation, lastInspectedAt: newAt, observedIndexState: 'indexed', verdict: 'PASS' };
+const observations = emptyInspectionObservationSummary();
+addInspectionObservation(observations, baseObservation, indexedObservation);
+addInspectionObservation(observations, { ...indexedObservation, lastInspectedAt: oldAt }, { ...baseObservation, lastInspectedAt: newAt });
+addInspectionObservation(observations, { ...baseObservation, verdict: 'NEUTRAL' }, { ...baseObservation, lastInspectedAt: newAt });
+addInspectionObservation(observations, undefined, indexedObservation);
+addInspectionObservation(observations, { ...baseObservation, lastInspectedAt: null }, indexedObservation);
+addInspectionObservation(observations, { ...baseObservation, observedIndexState: 'unknown', verdict: 'PARTIAL' }, indexedObservation);
+addInspectionObservation(observations, { ...baseObservation, verdict: null }, indexedObservation);
+addInspectionObservation(observations, baseObservation, { ...indexedObservation, observedIndexState: 'unknown', verdict: 'PARTIAL' });
+const identityMismatches = [
+  { ...baseObservation, id: 'other' },
+  { ...baseObservation, siteId: 'site-b' },
+  { ...baseObservation, siteUrl: 'https://fixture.example/' },
+  { ...baseObservation, inspectionUrl: 'https://fixture.example/one' },
+  { ...baseObservation, url: 'https://fixture.example/other' },
+  { ...baseObservation, inventoryState: 'removed' },
+  { ...baseObservation, indexable: false },
+  { ...baseObservation, lastInspectedAt: newAt },
+  { ...baseObservation, lastInspectedAt: 'not-a-date' },
+  { ...baseObservation, lastInspectedAt: '2026-12-27T10:00:00Z' }
+];
+for (const previous of identityMismatches) addInspectionObservation(observations, previous, indexedObservation);
+assert.equal(observations.inspected, 18);
+assert.equal(observations.indexedObserved, 15);
+assert.equal(observations.notIndexedObserved, 2);
+assert.equal(observations.unknownObserved, 1);
+assert.equal(observations.comparedKnown, 3);
+assert.equal(observations.gainedIndexedObserved, 1);
+assert.equal(observations.lostIndexedObserved, 1);
+assert.equal(observations.unchangedKnown, 1);
+assert.equal(observations.notComparable, 15);
+assert.equal(observations.priorMissing, 2);
+assert.equal(observations.priorUnknown, 2);
+assert.equal(observations.identityOrTimeMismatch, 10);
+assert.equal(observations.currentUnknown, 1);
+const siteA = emptySiteObservationRollup('site-a');
+const siteB = emptySiteObservationRollup('site-b');
+addInspectionResult(siteA, observations.inspected, 2, observations);
+addInspectionResult(siteA, observations.inspected, 0, observations); // e.g. due + proactive
+addInspectionResult(siteB, 1, 0, undefined); // details missing, not a Google unknown verdict
+addInspectionResult(siteB, 1, 0, { ...emptyInspectionObservationSummary(), inspected: 1, secret: 'must-not-leak' });
+addInspectionResult(siteB, 0, 0, emptyInspectionObservationSummary());
+assert.equal(siteA.observations.inspected, 36);
+assert.equal(siteA.observations.gainedIndexedObserved, 2);
+assert.equal(siteA.failed, 2);
+assert.equal(siteB.returnedInspectionCalls, 3);
+assert.equal(siteB.inspected, 2);
+assert.equal(siteB.observationDetailsUnavailable, 2);
+assert.equal(siteB.observations.unknownObserved, 0);
+assert.ok(!/https?:|must-not-leak/.test(JSON.stringify([siteA, siteB])));
