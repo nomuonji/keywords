@@ -17,7 +17,9 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
     // in the ordinary version-refresh rotation until a real native score.
     // No inference from dates or retrospective marker backfill.
     if(!u.search&&!u.hash&&!u.username&&!u.password&&/^\/blog\/[a-z0-9-]+\/?$/.test(u.pathname)){
-      if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v1';
+      // v2 interprets semicolon-terminated numeric ampersands in the same
+      // visible reading body. V1 observations cannot attest a V2 render.
+      if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v2';
       if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
     }
     if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';

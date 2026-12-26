@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,samplePlainBody,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 import {requiredPublicExtractorVersion,readEditorialRepairRouting,prepareEditorialQueueEvidence,CLEF_REPAIR_RUBRIC} from '../packages/commands/src/editorial-repair-queue.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
 const sample='Public reader guidance with specific examples. '.repeat(20);
@@ -63,6 +63,67 @@ for(const f of otonaFixtures){
   assert.equal(finalDraftSample(url,otonaOrigin,current.replace('class="share-section"','class="unknown-share"')),null);
   assert.equal(finalDraftSample(url,otonaOrigin,current.replace('<div class="prose">','<div class="prose"></div><div class="prose">')),null);
   assert.equal(finalDraftSample(url,otonaOrigin,current.replace('class="prose"','data-fake=\'class="prose"\' class="not-prose"')),null);
+}
+
+// Regression for the two observed Astro serializations (Q&#x26;A in a
+// released article, Brooks &#x26; Lack in another). A synthetic complete
+// reading body keeps private proofs and mutable public shells out of CI.
+{
+ const f=otonaFixtures[0],url=otonaOrigin+'/blog/ampersand-fixture/';
+ const visible='The ordinary visible reading body preserves every source sentence before sharing cards. '.repeat(4).trim();
+ const html=(amp:string)=>renderOtona(f,['Related &#x26; card'],
+   '<p title="private &#x26; attribute">Q'+amp+'A / Q'+amp+'A / Q'+amp+'A</p>'+
+   '<p>Brooks '+amp+' Lack. '+visible+'</p>'+
+   '<p>Q'+amp+'<em>A</em> &lt;em&gt; &amp;#x26; &#x26;#x26; &#x41; &#380; &#x26</p>'+
+   '<script>Hidden &#x26; script</script><nav>Hidden &#x26; navigation</nav>',
+   '<h1>Fixture '+amp+' title</h1>');
+ const expected='Fixture & title Q&A / Q&A / Q&A Brooks & Lack. '+visible+' Q& A <em> &#x26; &#x26; &#x41; &#380; &#x26';
+ const plain=samplePlainBody(expected)!;
+ assert.ok(plain);
+ const expectedSample={...plain,excerptSha:createHash('sha256').update(plain.excerpt).digest('hex')};
+ for(const spelling of ['&amp;','&#38;','&#00038;','&#x26;','&#X26;','&#x00026;','&#X00026;']){
+   const sample=finalDraftSample(url,otonaOrigin,html(spelling));
+   assert.deepEqual(sample,expectedSample,spelling+' same visible text, exact full/excerpt hashes');
+ }
+ assert.doesNotMatch(expectedSample.excerpt,/private|Related|Hidden|share shell/);
+ // Valid quoted > and tag-looking attributes are never visible. Include both
+ // quote styles and H1 attributes: the title selector must not leak them either.
+ const quoted=html('&#x26;')
+   .replace('<p title="private &#x26; attribute">','<p title="hidden > SECRET&#x26;ATTRIBUTE <p>fake</p>">')
+   .replace('<em>','<em data-hint=\'hidden > SINGLE&#x26;ATTRIBUTE <h1>fake</h1>\'>')
+   .replace('<h1>Fixture','<h1 title="hidden > HEAD&#x26;ATTRIBUTE <h1>fake</h1>">Fixture');
+ assert.deepEqual(finalDraftSample(url,otonaOrigin,quoted),expectedSample);
+ const rawText=html('&#x26;').replace('Brooks','2 > 1; 1 < 2. Brooks');
+ const rawExpected=samplePlainBody(expected.replace('Brooks','2 > 1; 1 < 2. Brooks'))!;
+ assert.deepEqual(finalDraftSample(url,otonaOrigin,rawText),{...rawExpected,excerptSha:createHash('sha256').update(rawExpected.excerpt).digest('hex')});
+ // No partial-tag stripping: apparent tags with an unterminated quoted
+ // attribute do not become body text under the V2 marker.
+ for(const malformed of [
+   html('&#x26;').replace('<p title="private &#x26; attribute">','<p title="unclosed > SECRET&#x26;ATTRIBUTE'),
+   html('&#x26;').replace('<h1>','<h1 title="unclosed > HEAD&#x26;ATTRIBUTE'),
+   html('&#x26;').replace('<em>','<em data-hint=\'unclosed > SINGLE&#x26;ATTRIBUTE'),
+ ])assert.equal(finalDraftSample(url,otonaOrigin,malformed),null);
+
+ // The plain-input basis is already decoded by its caller; never decode again.
+ assert.notEqual(samplePlainBody(expected.replace('Q&A','Q&#x26;A'))?.fullSha,plain.fullSha);
+ // No marker for a noncanonical/case-variant route; legacy pathless extraction
+ // and a generic origin cannot silently claim the v2 interpretation.
+ const oldPath=otonaOrigin+'/blog/UPPER/';
+ const oldNumeric=finalDraftSample(oldPath,otonaOrigin,html('&#x26;'))!;
+ const oldNamed=finalDraftSample(oldPath,otonaOrigin,html('&amp;'))!;
+ assert.ok(oldNumeric&&oldNamed);
+ assert.notEqual(oldNumeric.fullSha,oldNamed.fullSha);
+ assert.equal(oldNumeric.excerpt,publicExcerpt(html('&#x26;'),otonaOrigin));
+ assert.match(oldNumeric.excerpt,/Q&#x26;A/);
+ const genericUrl=origin+'/blog/ampersand-fixture/';
+ const genericNumeric=finalDraftSample(genericUrl,origin,html('&#x26;'))!;
+ const genericNamed=finalDraftSample(genericUrl,origin,html('&amp;'))!;
+ assert.ok(genericNumeric&&genericNamed);
+ assert.notEqual(genericNumeric.fullSha,genericNamed.fullSha);
+ assert.match(genericNumeric.excerpt,/Q&#x26;A/);
+ assert.equal(finalDraftSample(url,otonaOrigin,html('&#x26;').replace('Brooks','reader@example.com Brooks')),null);
+ assert.equal(finalDraftSample(url,otonaOrigin,'<meta name="robots" content="noindex">'+html('&#x26;')),null);
+ console.log('Otona v2: exact numeric/named amp identity, one-pass literal entities, source and unrelated routes unchanged, boundary/privacy checks');
 }
 
 
@@ -143,7 +204,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 {
  const o=otonaFixtures[0],m=miaiFixtures.pairs[0];
  const cases=[
-   {origin:otonaOrigin,url:otonaOrigin+'/blog/'+o.slug+'/',old:renderOtona(o,o.oldRelated),html:renderOtona(o,o.currentRelated),marker:'otona-blog-body-v1'},
+   {origin:otonaOrigin,url:otonaOrigin+'/blog/'+o.slug+'/',old:renderOtona(o,o.oldRelated),html:renderOtona(o,o.currentRelated),marker:'otona-blog-body-v2'},
    {origin:miaiOrigin,url:miaiOrigin+'/blog/'+m.slug+'/',old:m.oldHtml,html:m.currentHtml,marker:'miai-blog-body-v1'},
  ];
  const at=Date.parse('2026-12-25T02:00:00Z'),day=86400000,priorAt=new Date(at-7*day).toISOString(),nowAt=new Date(at).toISOString();
@@ -203,6 +264,32 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    assert.equal(finalDraftSample(c.url,c.origin,'<main><h1>Generic wrong layout</h1><p>'+sample+'</p></main>'),null);
    assert.equal(finalDraftSample(c.url,c.origin,'<meta name="robots" content="noindex">'+c.html),null);
    assert.equal(finalDraftSample(c.url,c.origin,c.html.replace(/<p>/,'<p>reader@example.com ')),null);
+   if(c.origin===otonaOrigin){
+     // V1 already had the correct reading layout, so even an identical old
+     // hash can occur. It is not a V2 native observation until the ordinary
+     // scheduled review actually reads and scores the current V2 render.
+     wrongRubric=false;
+     const v1=previous(.12,cur,'otona-blog-body-v1');
+     const past=JSON.stringify(v1),beforeReads=reads,beforePosts=posts;
+     const pending=prepareEditorialQueueEvidence({...v1,status:'skipped',capturedAt:nowAt,attempted:0,scored:0,reason:'recently_checked_or_deferred'},keys,empty,undefined,flags,true,canonicalKey,v1);
+     const unknown=readEditorialRepairRouting(pending,canonicalKey,at);
+     assert.deepEqual(unknown.counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+     assert.equal(unknown.recheckEvidence?.unknownOrIncompatible,1);
+     const heldV1=await runner(at)(c.origin,[c.url],v1,{queueRouting:flags,blockedKeys:keys});
+     assert.equal(heldV1.attempted,0);assert.equal(reads,beforeReads);assert.equal(posts,beforePosts);
+     fail=true;
+     const failedV1=await runner(at)(c.origin,[c.url],v1,{queueRouting:flags});
+     assert.equal(failedV1.scored,0);
+     assert.equal(failedV1.visits?.[0].bodyExtractorVersion,'otona-blog-body-v1');
+     fail=false;
+     assert.equal((await runner(at+day)(c.origin,[c.url],failedV1,{queueRouting:flags})).attempted,0);
+     assert.equal(posts,beforePosts);
+     const observed=await runner(at)(c.origin,[c.url],v1,{queueRouting:flags});
+     assert.equal(observed.scored,1);assert.equal(observed.reused,0);assert.equal(posts,beforePosts+1);
+     assert.equal(observed.queue[0].bodyExtractorVersion,c.marker);
+     assert.equal(observed.visits?.[0].bodyExtractorVersion,c.marker);
+     assert.equal(JSON.stringify(v1),past); // immutable historical input
+   }
  }
  assert.equal(requiredPublicExtractorVersion(miaiFixtures.scene.url),undefined);
  console.log('Otona/Miai exact body-route marker: historic native scores recheck, real daily refresh, equal-hash no transfer, holds/failed cooldown and unchanged extraction');
