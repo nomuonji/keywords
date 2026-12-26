@@ -3,6 +3,7 @@
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
+import {publicArticleUrl,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
 import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist} from '../packages/commands/src/editorial-draft-worklist.js';
 
@@ -13,17 +14,35 @@ function sampleAcceptance(input:any) {
  const t=input.currentTask,v=input.version,checks=t?.acceptanceChecks;
  if(checks===undefined||(Array.isArray(checks)&&checks.length===0))return undefined;
  const unknown={status:'task_scope_unverified'} as const;
- if(!Array.isArray(checks)||!t||!v||t.id!==v.taskId||t.siteId!==v.siteId||
-    t.status!=='in_progress'||t.gitOperationCheckpoint!==null||t.deliveryHandoff?.state!=='none'||t.recoveryRequired||!Number.isSafeInteger(t.revision)||t.revision<1||t.revision!==input.expectedTaskRevision||
+ const nonempty=(s:unknown):s is string=>typeof s==='string'&&s.trim()===s&&s.length>0;
+ if(!Array.isArray(checks)||!t||!v||![v.taskId,v.siteId,v.workerRun].every(nonempty)||
+    typeof v.revision!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||t.id!==v.taskId||t.siteId!==v.siteId||
+    t.status!=='in_progress'||t.completedAt!==null||t.resultCommitSha!==null||
+    t.deploymentVerification?.status!=='pending'||t.deploymentVerification?.checkedAt!==null||
+    t.deploymentVerification?.deployedCommitSha!==null||
+    t.gitOperationCheckpoint!==null||t.deliveryHandoff?.state!=='none'||t.recoveryRequired||
+    ['headSha','baseSha','prNumber','prUrl','branch','handedOffAt'].some(k=>t.deliveryHandoff?.[k]!==null)||!Number.isSafeInteger(t.revision)||t.revision<1||t.revision!==input.expectedTaskRevision||
     !Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string')||hasRecordedSeoTaskRefusal(t)||
     !Array.isArray(t.targetUrls)||!t.targetUrls.every((u:any)=>typeof u==='string')||
     new Set(t.targetUrls).size!==t.targetUrls.length||!t.targetUrls.includes(v.canonicalUrl)||
     t.executionClaim?.runId!==v.workerRun||t.executionClaim?.actor!==input.workerActor||
-    typeof input.workerActor!=='string'||!input.workerActor.trim()||
+    !nonempty(input.workerActor)||
     !(Date.parse(t.executionClaim?.claimedAt)<=Date.now())||!(Date.parse(t.executionClaim?.expiresAt)>Date.now())||
     !checks.every((c:any)=>c&&typeof c.url==='string'&&t.targetUrls.includes(c.url)&&
       typeof c.containsText==='string'&&Array.isArray(c.internalLinks)&&c.internalLinks.every((l:any)=>typeof l==='string')))
   return unknown;
+ // Match the existing strict #444 diagnostic identity rules, including
+ // canonical origin, slash aliases and percent-decoded path collisions.
+ const seen=new Set<string>(),seenDecodedPaths=new Set<string>();
+ for(const target of t.targetUrls){
+  if(publicArticleUrl(target,v.origin)!==target)return unknown;
+  const key=canonicalKey(target);
+  let decoded:string;
+  try{decoded=decodeURIComponent(new URL(target).pathname).replace(/\/+$/,'');}
+  catch{return unknown;}
+  if(!key||seen.has(key)||seenDecodedPaths.has(decoded))return unknown;
+  seen.add(key);seenDecodedPaths.add(decoded);
+ }
  const targetChecks=checks.filter((c:any)=>c.url===v.canonicalUrl);
  if(!targetChecks.length)return {status:'no_assertions_for_target'} as const;
  if(input.basis==='source_text'){

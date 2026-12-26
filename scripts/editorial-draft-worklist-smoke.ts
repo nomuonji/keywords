@@ -295,7 +295,10 @@ console.log('Current task/claim input: absent, expired, refused, different owner
  const wanted='from the date of manufacture',other=url.replace('example','other');
  const target=(text:string)=>'<html><head><link rel="canonical" href="'+url+'"></head><body><article>'+plain+' '+text+' <a href="'+other+'">Related</a></article></body></html>';
  const checks=[{url,containsText:wanted,internalLinks:[other]}];
- const t={...currentTask,targetUrls:[url,other],acceptanceChecks:checks};
+ const completeTask={...currentTask,completedAt:null,resultCommitSha:null,
+  deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},
+  deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null}};
+ const t={...completeTask,targetUrls:[url,other],acceptanceChecks:checks};
  const base={version,nonSensitive:true,finalHtml:target(wanted)};
  const sameTask={currentTask:t,expectedTaskRevision,workerActor};
  const observed={...base,...sameTask};
@@ -320,6 +323,17 @@ console.log('Current task/claim input: absent, expired, refused, different owner
  for(const change of [
   {currentTask:{...t,id:'wrong'}},{currentTask:{...t,revision:99}},{currentTask:{...t,siteId:'other'}},
   {currentTask:{...t,targetUrls:[other]}},{currentTask:{...t,targetUrls:[url,url]}},
+  {currentTask:{...t,targetUrls:[url,url.slice(0,-1)]}},
+  {currentTask:{...t,targetUrls:[url,url.replace('/example/','/%65xample/')]}},
+  {currentTask:{...t,targetUrls:[url,'https://other.antonbase.com/articles/example/']}},
+  {currentTask:{...t,targetUrls:[url,url+'?x=1']}},{currentTask:{...t,targetUrls:[url,url+'#x']}},
+  {currentTask:{...t,completedAt:new Date().toISOString()}},{currentTask:{...t,resultCommitSha:'a'.repeat(40)}},
+  {currentTask:{...t,completedAt:undefined}},{currentTask:{...t,resultCommitSha:undefined}},
+  {currentTask:{...t,deploymentVerification:{...t.deploymentVerification,status:'verified'}}},
+  {currentTask:{...t,deploymentVerification:{...t.deploymentVerification,checkedAt:new Date().toISOString()}}},
+  {currentTask:{...t,deploymentVerification:{...t.deploymentVerification,deployedCommitSha:'a'.repeat(40)}}},
+  {currentTask:{...t,deliveryHandoff:{...t.deliveryHandoff,headSha:'a'.repeat(40)}}},
+  {currentTask:{...t,recoveryRequired:true}},
   {currentTask:{...t,acceptanceChecks:[{...checks[0],url:'https://other.invalid/'}]}},
   {currentTask:{...t,acceptanceChecks:[{...checks[0],internalLinks:null}]}},
   {currentTask:{...t,history:[{event:'worker_operation_refused'}]}},
@@ -329,19 +343,31 @@ console.log('Current task/claim input: absent, expired, refused, different owner
   const unverified:any=runDraftWorklist('sample',{...observed,...change});
   assert.deepEqual(unverified,{...legacy,acceptance:{status:'task_scope_unverified'}});
  }
+ // Both sides of a missing/blank identity must not qualify by equality.
+ for(const bad of [undefined,'',' ','\t']){
+  for(const field of ['taskId','siteId','workerRun'] as const){
+   const task=field==='workerRun'?{...t,executionClaim:{...t.executionClaim,runId:bad}}:
+    {...t,[field==='taskId'?'id':'siteId']:bad};
+   const input={...observed,currentTask:task,version:{...version,[field]:bad}};
+   const result:any=runDraftWorklist('sample',input);
+   assert.deepEqual(result,{...legacy,acceptance:{status:'task_scope_unverified'}});
+  }
+ }
+ assert.deepEqual(runDraftWorklist('sample',{...observed,version:{...version,revision:'mutable-main'}}),
+  {...legacy,acceptance:{status:'task_scope_unverified'}});
  for(const [literal,status] of [
   [wanted,'source_literal_absent_render_unverified'],
   ['具体的な条件','source_literal_present_render_unverified'],
   ['A &amp; B','source_literal_absent_render_unverified']
  ]){
-  const result:any=runDraftWorklist('sample',{...draft,currentTask:{...currentTask,acceptanceChecks:[{url,containsText:literal,internalLinks:[other]}]}});
+  const result:any=runDraftWorklist('sample',{...draft,currentTask:{...completeTask,acceptanceChecks:[{url,containsText:literal,internalLinks:[other]}]}});
   assert.equal(result.acceptance.status,status);
   assert.deepEqual(result.request,{nonSensitive:true,excerpts:[ss.excerpt]});
  }
  // Encoded and literal source can legitimately differ from final HTML.
  const encodedText=plain+' A & B';
  const encodedDraft={...draft,finalText:encodedText,sourceProof:{...sourceProof,rawTextSha:sha(encodedText),fullSha:sha(encodedText.replace(/\s+/g,' ').trim())},
-  currentTask:{...currentTask,acceptanceChecks:[{url,containsText:'A &amp; B',internalLinks:[]}]}};
+  currentTask:{...completeTask,acceptanceChecks:[{url,containsText:'A &amp; B',internalLinks:[]}]}};
  assert.equal((runDraftWorklist('sample',encodedDraft) as any).acceptance.status,'source_literal_absent_render_unverified');
  const encodedHtml={...observed,finalHtml:target('A &amp; B'),currentTask:encodedDraft.currentTask};
  assert.equal((runDraftWorklist('sample',encodedHtml) as any).acceptance.status,'local_generated_assertions_satisfied');
