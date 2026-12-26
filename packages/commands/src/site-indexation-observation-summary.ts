@@ -81,6 +81,9 @@ function validSummary(value: unknown, inspected: number): value is InspectionObs
   return row.inspected === inspected &&
     row.indexedObserved + row.notIndexedObserved + row.unknownObserved === inspected &&
     row.comparedKnown + row.notComparable === inspected &&
+    row.comparedKnown <= row.indexedObserved + row.notIndexedObserved &&
+    row.gainedIndexedObserved <= row.indexedObserved &&
+    row.lostIndexedObserved <= row.notIndexedObserved &&
     row.gainedIndexedObserved + row.lostIndexedObserved + row.unchangedKnown === row.comparedKnown &&
     row.priorMissing + row.priorUnknown + row.identityOrTimeMismatch + row.currentUnknown === row.notComparable &&
     row.currentUnknown === row.unknownObserved;

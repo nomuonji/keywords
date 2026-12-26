@@ -197,12 +197,26 @@ addInspectionResult(siteA, observations.inspected, 2, observations);
 addInspectionResult(siteA, observations.inspected, 0, observations); // e.g. due + proactive
 addInspectionResult(siteB, 1, 0, undefined); // details missing, not a Google unknown verdict
 addInspectionResult(siteB, 1, 0, { ...emptyInspectionObservationSummary(), inspected: 1, secret: 'must-not-leak' });
+// Arithmetic alone is insufficient: a gained index must be indexed now, and a
+// lost index must be known not-indexed now.
+addInspectionResult(siteB, 1, 0, {
+  ...emptyInspectionObservationSummary(), inspected: 1, notIndexedObserved: 1, comparedKnown: 1, gainedIndexedObserved: 1
+});
+addInspectionResult(siteB, 1, 0, {
+  ...emptyInspectionObservationSummary(), inspected: 1, indexedObserved: 1, comparedKnown: 1, lostIndexedObserved: 1
+});
+addInspectionResult(siteB, 1, 0, {
+  ...emptyInspectionObservationSummary(), inspected: 1, unknownObserved: 1, comparedKnown: 1, unchangedKnown: 1
+});
 addInspectionResult(siteB, 0, 0, emptyInspectionObservationSummary());
 assert.equal(siteA.observations.inspected, 36);
 assert.equal(siteA.observations.gainedIndexedObserved, 2);
 assert.equal(siteA.failed, 2);
-assert.equal(siteB.returnedInspectionCalls, 3);
-assert.equal(siteB.inspected, 2);
-assert.equal(siteB.observationDetailsUnavailable, 2);
+assert.equal(siteB.returnedInspectionCalls, 6);
+assert.equal(siteB.inspected, 5);
+assert.equal(siteB.observationDetailsUnavailable, 5);
+assert.equal(siteB.observations.inspected, 0);
+assert.equal(siteB.observations.gainedIndexedObserved, 0);
+assert.equal(siteB.observations.lostIndexedObserved, 0);
 assert.equal(siteB.observations.unknownObserved, 0);
 assert.ok(!/https?:|must-not-leak/.test(JSON.stringify([siteA, siteB])));
