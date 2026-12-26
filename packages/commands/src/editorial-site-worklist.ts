@@ -46,7 +46,11 @@ const fields=['siteId','repo','status','targetUrls','resultCommitSha','history',
 // wrong-target cancellation. Existing legacy records retain their original
 // decoding/routing behavior if the extra fields are absent or malformed.
 const wrongTargetProofFields=['executionClaim','deliveryHandoff'];
-const projectionFields=[...fields,...wrongTargetProofFields];
+// Optional exact identity for an internal pending scope-only receipt; this
+// reuses the same bounded Task query and does not expose a release.
+const scopeProofFields=['id','revision','completedAt','acceptanceChecks'];
+const optionalProofFields=[...wrongTargetProofFields,...scopeProofFields];
+const projectionFields=[...fields,...optionalProofFields];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
 function scopedKey(url:unknown,origin:string):string {
@@ -62,8 +66,11 @@ function decodeTask(d:any):any {
   if(!d.fields||typeof d.fields!=='object'||Array.isArray(d.fields)||
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
-  return Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
-    ...wrongTargetProofFields.filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+  const task=Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
+    ...optionalProofFields.filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+  if(task.deploymentVerification?.legacyPagesAliasBinding?.mode==='scope_only'&&task.id!==d.name.slice(d.name.lastIndexOf('/')+1))
+    throw Error('scope proof document identity mismatch');
+  return task;
 }
 // Only an explicitly cancelled, never-delivered, wholly foreign mistaken
 // target can be neutral evidence. This is not an alias or a release: no URL

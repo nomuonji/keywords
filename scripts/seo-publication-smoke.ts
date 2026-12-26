@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
-import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, scopeOnlyCanonical, scopeOnlyCanonicalPair, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -36,6 +36,31 @@ for (const raw of [oldTarget+'?q=x',oldTarget+'#x','https://user@job-world.pages
 }
 assert.equal(legacyPagesHtmlTarget(oldTarget,'https://job.antonbase.com/',alias,true),null);
 assert.equal(legacyPagesHtmlTarget(oldTarget,'https://job.antonbase.com/',undefined,false),null);
+
+// The identity-only lane insists on exactly one real canonical in each
+// actual HTML head. Do not accept quoted tag-looking text, script/comment
+// examples, relative URLs, other origins/paths or a second canonical.
+{
+ const expected='https://fixture.antonbase.com/whisky/one/';
+ const make=(head:string,body='')=>'<!DOCTYPE html><html><head>'+head+'</head><body><main>'+('Visible unrelated fixture article content. '.repeat(12))+body+'</main></body></html>';
+ const link='<link rel="canonical" href="'+expected+'">';
+ const valid=make('<script>const fake=\'<link rel="canonical" href="https://fake.example/">\';</script>'+
+   '<meta title="hidden > <link rel=canonical href=https://fake.example/>" />'+
+   '<!-- <link rel="canonical" href="https://fake.example/"> -->'+link);
+ assert.equal(scopeOnlyCanonical(valid),expected);
+ assert.equal(scopeOnlyCanonicalPair(valid,make(link),expected),expected);
+ for(const invalid of [
+   make('<link rel="canonical" href="/whisky/one/">'),
+   make('<link rel="canonical" href="https://fixture.antonbase.com/whisky/one/?x=1">'),
+   make(link+link),make(link,link),make('<meta title="fake <link rel=canonical href=https://fixture.antonbase.com/whisky/one/>">'),
+   make('<script>'+link+'</script>'),make(link.replace('rel="canonical"','rel="alternate" rel="canonical"')),
+   make(link.replace('href="','href="unterminated > ')),make(link).replace('</head>',''),
+ ])assert.equal(scopeOnlyCanonical(invalid),null);
+ assert.equal(scopeOnlyCanonicalPair(make(link.replace(expected,'https://other.antonbase.com/whisky/one/')),make(link),expected),null);
+ assert.equal(scopeOnlyCanonicalPair(make(link),make(link.replace('/one/','/two/')),expected),null);
+ assert.equal(scopeOnlyCanonicalPair(make(link.replace('/one/','/%6Fne/')),make(link),expected),null);
+ console.log('Pending Pages scope canonical identity: exact matched pair, no fake/relative/duplicate/cross-path/origin proof');
+}
 
 const sha='a'.repeat(40);
 const production={environment:'production',skipped:false,latest_stage:{name:'deploy',status:'success'},deployment_trigger:{metadata:{commit_hash:sha}}};

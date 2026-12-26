@@ -89,6 +89,69 @@ export function legacyPagesHtmlTarget(raw: string, productionUrl: string, legacy
   return mapped;
 }
 
+/** A scope-only check requires one real absolute canonical link in the head.
+ * Unlike a release assertion, it never compares or scores article prose.
+ * Consume complete tags, skip comments/raw-text containers, reject duplicate
+ * canonical tags, malformed quotes and any canonical outside the real head. */
+export function scopeOnlyCanonical(html:string):string|null {
+  if(html.length<300||html.length>2_000_000)return null;
+  const start=/<(?:\/?[a-z]|!|\?)/gi;
+  const tag=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  let head=0,seenHead=false,bodySeen=false,result:string|null=null,next:RegExpExecArray|null;
+  while((next=start.exec(html))!==null){
+    const at=next.index;
+    if(html.startsWith('<!--',at)){
+      const end=html.indexOf('-->',at+4);if(end<0)return null;start.lastIndex=end+3;continue;
+    }
+    if(/^<!doctype\s+html\s*>/i.test(html.slice(at,at+32))&&!seenHead){
+      const end=html.indexOf('>',at);if(end<0)return null;start.lastIndex=end+1;continue;
+    }
+    tag.lastIndex=at;
+    const m=tag.exec(html);if(!m)return null;
+    const name=m[1].toLowerCase(),closing=/^<\//.test(m[0]),self=/\/\s*>$/.test(m[0]);
+    start.lastIndex=tag.lastIndex;
+    if(name==='head'){
+      if(self||(!closing&&seenHead)||(closing&&head!==1))return null;
+      if(closing)head=2;else{seenHead=true;head=1;}
+    }
+    if(name==='body'&&!closing&&!self)bodySeen=true;
+    if(!closing&&!self&&['script','style','title','textarea','template','noscript'].includes(name)){
+      // The ordinary raw-text closing tag ends the container; a missing close
+      // must not permit a fake canonical in its content.
+      const end=new RegExp('</'+name+'\\s*>','gi');end.lastIndex=start.lastIndex;
+      if(!end.exec(html))return null;start.lastIndex=end.lastIndex;continue;
+    }
+    if(name!=='link'||closing)continue;
+    const rawAttrs=m[0].slice(5,-1).replace(/\/\s*$/,'');
+    const attrs=/\s+([^\s=/>"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/gy;
+    const values=new Map<string,{text:string;quoted:boolean}>();
+    for(let pos=0;pos<rawAttrs.length;){
+      if(!rawAttrs.slice(pos).trim())break;
+      attrs.lastIndex=pos;
+      const item=attrs.exec(rawAttrs);if(!item)return null;
+      const k=item[1].toLowerCase();
+      if(values.has(k))return null;
+      values.set(k,{text:item[2]??item[3]??item[4]??'',quoted:item[2]!==undefined||item[3]!==undefined});
+      pos=attrs.lastIndex;
+    }
+    const rel=values.get('rel')?.text.toLowerCase().split(/\s+/).filter(Boolean)??[];
+    if(!rel.includes('canonical'))continue;
+    const href=values.get('href');
+    if(head!==1||result!==null||rel.length!==1||!href?.quoted)return null;
+    try{
+      const u=new URL(href.text);
+      if(u.protocol!=='https:'||u.href!==href.text||u.host!==u.hostname||u.username||u.password||u.search||u.hash||/[?#]/.test(href.text))return null;
+      result=u.href;
+    }catch{return null;}
+  }
+  return seenHead&&head===2&&bodySeen?result:null;
+}
+
+export function scopeOnlyCanonicalPair(oldHtml:string,currentHtml:string,expected:string):string|null {
+  const old=scopeOnlyCanonical(oldHtml),current=scopeOnlyCanonical(currentHtml);
+  return old!==null&&old===expected&&current===expected?expected:null;
+}
+
 type PublicationAttemptIdentity = {
   id: string;
   revision: number;

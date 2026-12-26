@@ -1,13 +1,14 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
 } from '../packages/commands/src/remote-site-operations.js';
-import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from '../packages/commands/src/editorial-legacy-pages-binding.js';
+import { verifiedLegacyPagesTargets, needsLegacyPagesScopeBinding, validateLegacyPagesScopeBinding, type LegacyPagesAliasBinding, type LegacyPagesScopeBinding } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
-import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
+import type { SeoTaskRecord, SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { reportFirestoreQuota } from './seo-delivery-throughput.js';
 import { isSitemapTarget, sitemapXmlContentType, verifySitemapTarget, verifySitemapCompanions, robotsNoindex } from './seo-sitemap-evidence.js';
 
@@ -16,7 +17,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
 });
 import {
   activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
+  legacyPagesHtmlTarget, scopeOnlyCanonicalPair, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -122,24 +123,29 @@ function listPagesProjects(): Promise<PagesProject[]> {
 
 // Use only the currently canonical deployment of a uniquely bound GitHub
 // Pages project. A historical successful deploy cannot prove the live origin.
+async function livePagesIdentity(repository:string,productionUrl:string,requireMain=false):Promise<ProductionProof|null>{
+  if(!cloudflareAccountId||!cloudflareApiToken)return null;
+  const hostname=new URL(productionUrl).hostname;
+  const projects=await listPagesProjects(),candidate=boundGitHubPagesProject(projects,repository,hostname);
+  if(!candidate)return null;
+  const current=await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
+  if(current.name!==candidate.name||!boundGitHubPagesProject([current],repository,hostname)||(requireMain&&current.production_branch!=='main'))return null;
+  const sha=current.canonical_deployment&&completedProductionPagesDeployment(current.canonical_deployment);
+  if(!sha)return null;
+  const proof=exactGitHubPagesProduction(current,sha);
+  if(!proof)return null;
+  const legacyPagesOrigin=boundLegacyPagesOrigin(projects,current,repository,productionUrl);
+  return legacyPagesOrigin?{...proof,legacyPagesOrigin}:proof;
+}
 async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<ProductionProof | null> {
-  if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
-  const hostname = new URL(productionUrl).hostname;
-  const projects = await listPagesProjects();
-  const candidate = boundGitHubPagesProject(projects, task.repo, hostname);
-  if (!candidate) return null;
-  const current = await cloudflare<PagesProject>(`/projects/${encodeURIComponent(candidate.name)}`);
-  if (current.name !== candidate.name || !boundGitHubPagesProject([current], task.repo, hostname)) return null;
-  const sha = current.canonical_deployment && completedProductionPagesDeployment(current.canonical_deployment);
-  if (!sha) return null;
-  const proof = exactGitHubPagesProduction(current, sha);
-  if (!proof) return null;
-  if (sha !== task.resultCommitSha) {
-    const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
-    if (relation.status !== 'ahead') return null;
+  if(!task.resultCommitSha||!/^[a-f0-9]{40}$/.test(task.resultCommitSha))return null;
+  const proof=await livePagesIdentity(task.repo,productionUrl);
+  if(!proof)return null;
+  if(proof.sha!==task.resultCommitSha){
+    const relation=await comparePublicationCommits(task.repo,task.resultCommitSha,proof.sha);
+    if(relation.status!=='ahead')return null;
   }
-  const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
-  return legacyPagesOrigin ? {...proof, legacyPagesOrigin} : proof;
+  return proof;
 }
 
 async function readWorkersProof(path: string): Promise<unknown> {
@@ -308,6 +314,60 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
   observedAliases?.push(...exactMappings);
   const aliasReceipt = mapped.length ? '; bound legacy Pages HTML targets: ' + mapped.join(', ') : '';
   return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}` + aliasReceipt;
+}
+
+// Explicit exact-verification dispatch only. The actual provider/HTML proof
+// identifies the old pending target's canonical hold, not article bytes,
+// grades, a release or permission to start the Task.
+async function verifyPendingPagesScope(task:SeoTaskRecord,site:SiteRecord){
+  if(!needsLegacyPagesScopeBinding(task)||site.id!==task.siteId||site.status!=='active'||
+    site.repository!==task.repo||site.deploymentProvider!=='cloudflare_pages')throw Error('Pending Pages scope is not eligible');
+  const origin=new URL(site.productionUrl).origin;
+  const foreign=task.targetUrls.filter(raw=>new URL(raw).origin!==origin);
+  const foreignOrigins=new Set(foreign.map(raw=>new URL(raw).origin));
+  if((site.productionUrl!==origin&&site.productionUrl!==origin+'/')||!foreign.length||foreign.length>4||
+    foreignOrigins.size!==1||!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test([...foreignOrigins][0]))
+    throw Error('Pending Pages scope target origin/count outside exact bound');
+  const deployed=await livePagesIdentity(task.repo,site.productionUrl,true);
+  if(!deployed?.legacyPagesOrigin||!foreignOrigins.has(deployed.legacyPagesOrigin))
+    throw Error('Pending Pages scope has no unique live production alias');
+  const mappings:{raw:string;source:URL;mapped:URL}[]=[];
+  for(const raw of task.targetUrls){
+    const source=new URL(raw);
+    if(source.origin===origin)continue;
+    const mapped=legacyPagesHtmlTarget(raw,site.productionUrl,deployed.legacyPagesOrigin,false);
+    if(!mapped||mapped.origin!==origin||mapped.pathname!==source.pathname)throw Error('Pending Pages scope target mismatch');
+    mappings.push({raw,source,mapped});
+  }
+  if(!mappings.length||mappings.length>4)throw Error('Pending Pages scope target count outside explicit bound');
+  const targets:LegacyPagesScopeBinding['targets']=[];
+  for(const {raw,source,mapped} of mappings){
+    const oldPage=await fetchPublicTarget(source);
+    const currentPage=await fetchPublicTarget(mapped);
+    for(const page of [oldPage,currentPage])if(!page.response.ok||!page.response.headers.get('content-type')?.includes('text/html'))
+      throw Error('Pending Pages scope public HTML unavailable');
+    const oldHtml=await oldPage.response.text(),currentHtml=await currentPage.response.text();
+    const targetCanonical=scopeOnlyCanonicalPair(oldHtml,currentHtml,currentPage.finalUrl.href);
+    if(!targetCanonical||oldPage.finalUrl.origin!==deployed.legacyPagesOrigin)
+      throw Error('Pending Pages scope public canonical mismatch');
+    targets.push({sourceUrl:raw,targetUrl:mapped.href,canonicalUrl:targetCanonical});
+  }
+  const binding:LegacyPagesScopeBinding={version:2,mode:'scope_only',taskId:task.id,sourceTaskRevision:task.revision,
+    siteId:task.siteId,repository:task.repo,productionUrl:site.productionUrl,observedDeploymentSha:deployed.sha,
+    observedDeploymentAt:new Date(Date.parse(deployed.at)).toISOString(),observedAt:new Date().toISOString(),
+    aliasOrigin:deployed.legacyPagesOrigin,targets};
+  validateLegacyPagesScopeBinding(task,binding,site.id,site.repository,site.productionUrl,Date.now(),true);
+  // The existing internal writer checks the actual stored Task revision and
+  // proof again inside its normal CAS. No extra article registry read/write.
+  await seoTaskUpdate({id:task.id,expectedRevision:task.revision},binding);
+}
+export function pendingPagesScopeReadback(initial:SeoTaskRecord,current:SeoTaskRecord,site:SiteRecord):boolean{
+  const {revision:a,updatedAt:_a,deploymentVerification:av,...ar}=initial;
+  const {revision:b,updatedAt:_b,deploymentVerification:bv,...br}=current;
+  const {legacyPagesAliasBinding:_old,...oldV}=av,{legacyPagesAliasBinding:newBinding,...newV}=bv;
+  if(b!==a+1||newBinding?.mode!=='scope_only'||!isDeepStrictEqual(ar,br)||!isDeepStrictEqual(oldV,newV))return false;
+  try{return verifiedLegacyPagesTargets(current,site.id,site.repository,site.productionUrl).mode==='identity_only';}
+  catch{return false;}
 }
 
 async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
@@ -485,7 +545,23 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   const id = publicationDispatchTarget(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf-8')));
   if (process.env.GITHUB_ACTIONS === 'true') console.log(`::add-mask::${id}`);
   const task = await seoTaskGet({ id });
-  if (task.status !== 'completed') throw Error('Selected SEO Task has not completed');
+  if(task.status!=='completed'){
+    // This exact dispatch may establish a hold for an unstarted pending
+    // legacy Pages target. It cannot verify a release or enter execution.
+    const site=await siteRegistryGet({id:task.siteId});
+    if(site.id!==task.siteId||site.repository!==task.repo||site.status!=='active'||site.deploymentProvider!=='cloudflare_pages')
+      throw Error('Selected pending Pages scope does not match the active registry');
+    if(task.deploymentVerification.legacyPagesAliasBinding?.mode==='scope_only'){
+      if(verifiedLegacyPagesTargets(task,site.id,site.repository,site.productionUrl).mode!=='identity_only')
+        throw Error('Selected pending Pages scope binding is not verified');
+      console.log('Selected Task retains its pending scope-only hold; no publication verification claimed.');
+    }else{
+      await verifyPendingPagesScope(task,site);
+      const current=await seoTaskGet({id});
+      if(!pendingPagesScopeReadback(task,current,site))throw Error('Selected pending Pages scope readback mismatch');
+      console.log('Selected Task pending scope-only hold recorded; no publication verification or editorial grade claimed.');
+    }
+  }else{
   const initialIdentity = {
     id: task.id,
     repo: task.repo,
@@ -508,6 +584,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if(current.deploymentVerification.legacyPagesAliasBinding?.mode==='identity_only')
     console.log('Selected Task retains its prior verified production receipt. Mapped legacy targets are held; current publication was not re-verified.');
   else console.log('Selected SEO Task has verified production evidence.');
+  }
 } else if (token) {
   if (!cloudflareAccountId || !cloudflareApiToken) {
     console.error('::error::Publication verifier is missing CLOUDFLARE_ACCOUNT_ID and/or CLOUDFLARE_API_TOKEN in the keywords Actions environment. Most sites publish via Cloudflare Pages; configure the repository variable and read-only repository secret to enable provider-specific production proof. GitHub deployments alone are not sufficient for these sites.');
