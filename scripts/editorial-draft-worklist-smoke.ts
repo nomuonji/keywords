@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {runDraftWorklist} from './editorial-draft-worklist-cli.js';
 import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
 import { currentEditingSample, currentDispatchSamples, editingWorkReceipt, splitEditorialWorklist } from '../packages/commands/src/editorial-draft-worklist.js';
 const origin='https://fixture.antonbase.com',url=origin+'/articles/example/';
@@ -283,3 +286,77 @@ console.log('Current task/claim input: absent, expired, refused, different owner
  } finally {Date.now=originalNow;}
  console.log('Expired exact editorial pass: no record/release authorization, legacy counts unchanged, explicit renewal diagnostic, same-run renewal and strict stale/refusal/ownership negatives passed.');
  }
+
+
+// Acceptance diagnostics use the same final sample (no provider, DB or writes).
+// A missing literal in actual generated HTML is caught before a request exists;
+// source text remains advisory because normal HTML rendering may differ.
+{
+ const wanted='from the date of manufacture',other=url.replace('example','other');
+ const target=(text:string)=>'<html><head><link rel="canonical" href="'+url+'"></head><body><article>'+plain+' '+text+' <a href="'+other+'">Related</a></article></body></html>';
+ const checks=[{url,containsText:wanted,internalLinks:[other]}];
+ const t={...currentTask,targetUrls:[url,other],acceptanceChecks:checks};
+ const base={version,nonSensitive:true,finalHtml:target(wanted)};
+ const sameTask={currentTask:t,expectedTaskRevision,workerActor};
+ const observed={...base,...sameTask};
+ const legacy:any=runDraftWorklist('sample',base);
+ const newGood:any=runDraftWorklist('sample',observed);
+ assert.deepEqual(newGood,{...legacy,acceptance:{status:'local_generated_assertions_satisfied',assertions:1}});
+ const missing={...observed,finalHtml:target('Dates run from manufacture:')};
+ const blocked:any=runDraftWorklist('sample',missing);
+ assert.equal(blocked.reason,'acceptance_preflight_failed');
+ assert.equal(blocked.acceptance.status,'local_generated_assertions_failed');
+ assert.equal(blocked.request,undefined);
+ for(const finalHtml of [target(wanted).replace('href="'+other+'"','href="https://other.invalid/"'),
+   target(wanted).replace('href="'+url+'"','href="'+other+'"'),
+   target('Dates run from manufacture:').replace('</body>','<!--'+'x'.repeat(2_000_000)+wanted+'--></body>')]){
+  assert.equal((runDraftWorklist('sample',{...observed,finalHtml}) as any).reason,'acceptance_preflight_failed');
+ }
+ // The existing sample/record/dispatch shape stays unchanged without checks.
+ assert.deepEqual(runDraftWorklist('sample',{...base,...sameTask,currentTask:{...t,acceptanceChecks:[]}}),legacy);
+ const elsewhere={...t,acceptanceChecks:[{...checks[0],url:other}]};
+ assert.deepEqual(runDraftWorklist('sample',{...missing,currentTask:elsewhere}),{
+   ...runDraftWorklist('sample',{...base,finalHtml:missing.finalHtml}),acceptance:{status:'no_assertions_for_target'}});
+ for(const change of [
+  {currentTask:{...t,id:'wrong'}},{currentTask:{...t,revision:99}},{currentTask:{...t,siteId:'other'}},
+  {currentTask:{...t,targetUrls:[other]}},{currentTask:{...t,targetUrls:[url,url]}},
+  {currentTask:{...t,acceptanceChecks:[{...checks[0],url:'https://other.invalid/'}]}},
+  {currentTask:{...t,acceptanceChecks:[{...checks[0],internalLinks:null}]}},
+  {currentTask:{...t,history:[{event:'worker_operation_refused'}]}},
+  {currentTask:{...t,gitOperationCheckpoint:{phase:'started',runId:version.workerRun}}},
+  {currentTask:{...t,deliveryHandoff:{state:'pr_open'}}},{workerActor:'different-worker'}
+ ]){
+  const unverified:any=runDraftWorklist('sample',{...observed,...change});
+  assert.deepEqual(unverified,{...legacy,acceptance:{status:'task_scope_unverified'}});
+ }
+ for(const [literal,status] of [
+  [wanted,'source_literal_absent_render_unverified'],
+  ['具体的な条件','source_literal_present_render_unverified'],
+  ['A &amp; B','source_literal_absent_render_unverified']
+ ]){
+  const result:any=runDraftWorklist('sample',{...draft,currentTask:{...currentTask,acceptanceChecks:[{url,containsText:literal,internalLinks:[other]}]}});
+  assert.equal(result.acceptance.status,status);
+  assert.deepEqual(result.request,{nonSensitive:true,excerpts:[ss.excerpt]});
+ }
+ // Encoded and literal source can legitimately differ from final HTML.
+ const encodedText=plain+' A & B';
+ const encodedDraft={...draft,finalText:encodedText,sourceProof:{...sourceProof,rawTextSha:sha(encodedText),fullSha:sha(encodedText.replace(/\s+/g,' ').trim())},
+  currentTask:{...currentTask,acceptanceChecks:[{url,containsText:'A &amp; B',internalLinks:[]}]}};
+ assert.equal((runDraftWorklist('sample',encodedDraft) as any).acceptance.status,'source_literal_absent_render_unverified');
+ const encodedHtml={...observed,finalHtml:target('A &amp; B'),currentTask:encodedDraft.currentTask};
+ assert.equal((runDraftWorklist('sample',encodedHtml) as any).acceptance.status,'local_generated_assertions_satisfied');
+ // Native results previously obtained by an exact sample still go through the
+ // old record path; the new local diagnostic cannot change their receipt.
+ const oldMissingSample:any=runDraftWorklist('sample',{...base,finalHtml:missing.finalHtml});
+ const rec={...missing,source,request:oldMissingSample.request,response};
+ assert.deepEqual(runDraftWorklist('record',rec),runDraftWorklist('record',{...rec,currentTask:undefined}));
+ const dispatchInput={active:raw,siteId:version.siteId,current:[{...rec,state:'awaiting_release',review:(runDraftWorklist('record',rec) as any).review}]};
+ const dispatchBefore=runDraftWorklist('dispatch',dispatchInput);
+ assert.deepEqual(runDraftWorklist('dispatch',{...dispatchInput,current:dispatchInput.current.map(c=>({...c,currentTask:undefined}))}),dispatchBefore);
+ // The actual CLI entry point parses stdin and returns the same block result.
+ const child=spawnSync(process.execPath,[...process.execArgv,fileURLToPath(new URL('./editorial-draft-worklist-cli.ts',import.meta.url)),'sample'],
+  {input:JSON.stringify(missing),encoding:'utf8',timeout:20000});
+ assert.equal(child.status,0,child.stderr);
+ assert.deepEqual(JSON.parse(child.stdout),blocked);
+ console.log('Pre-native same-target acceptance diagnostic: exact generated literal/links, source-only warning, scope/owner/refusal, old records, CLI stdin passed.');
+}
