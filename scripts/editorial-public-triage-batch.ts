@@ -3,7 +3,7 @@ import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persi
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
-import { firestore, field, value } from '../packages/db/src/firestore.js';
+import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
@@ -111,8 +111,13 @@ try{
     const started=Date.now();
     cohortOrder=cohort.length>1?editorialCohortOrder(nativeCohortSites.length,cohortDay):undefined;
     const query=editorialCohortQuery(cohort.map(s=>s.id),cohortOrder);
-    const response=await firestore(':runQuery',{method:'POST',body:JSON.stringify(query)});
-    const evidence=readEditorialCohort(response,cohort,Date.now(),started,query);
+    const init={method:'POST',body:JSON.stringify(query)};
+    // Bind newly inferred capped-prefix absence to the exact existing request
+    // route; deriving this document name is local configuration, not a read.
+    const name=cohortOrder?firestoreDocumentNameFor(routeFirestoreRequest(':runQuery',init),'seoTasks/_cohortProof'):undefined;
+    const expectedParent=name?name.slice(0,name.lastIndexOf('/')):undefined;
+    const response=await firestore(':runQuery',init);
+    const evidence=readEditorialCohort(response,cohort,Date.now(),started,query,expectedParent);
     cohortStatus=evidence.status;cohortCount=evidence.documentCount;
     for(const [siteId,e] of evidence.bySite){
       absorbEvidence(siteId,e);

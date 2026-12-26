@@ -188,7 +188,7 @@ function absorb(target:Evidence,source:Evidence){
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
-export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>){
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string){
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   try{
     const docs=extractVerifiedReleaseDocuments(response);
@@ -198,6 +198,9 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     if(query&&JSON.stringify(query)!==JSON.stringify(editorialCohortQuery(sites.map(s=>s.id),direction)))throw Error('cohort query identity mismatch');
     // Historical/unordered capped responses have no complete subset proof.
     if(capped&&!direction)return {status:'capped' as const,bySite,documentCount:docs.length,completeSiteIds:[] as string[]};
+    // A negative completeness proof must refer to the actually routed project
+    // and database, rather than just a self-consistent foreign collection.
+    if(capped&&direction&&(typeof expectedParent!=='string'||!/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)))throw Error('missing routed cohort parent');
     const rows=response as any[],readTime=rows.at(-1)?.readTime;
     // Firestore string ordering is UTF-8 byte order. Limit this proof to the
     // canonical ASCII site ids in our schema, using ordinary code-unit order.
@@ -232,7 +235,7 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
       ids.add(d.name);
       const parent=d.name.slice(0,d.name.lastIndexOf('/'));
-      if(collection&&collection!==parent)throw Error('inconsistent task collection');
+      if(collection&&collection!==parent||capped&&direction&&parent!==expectedParent)throw Error('inconsistent task collection');
       collection=parent;
       const id=d.fields?.siteId?.stringValue;
       const site=lookup.get(id);

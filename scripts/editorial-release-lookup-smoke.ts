@@ -67,7 +67,7 @@ const fails=createVerifiedReleaseLookup(async()=>{throw new Error('firestore_una
 await assert.rejects(()=>fails(now),/firestore_unavailable/);
 console.log('editorial verified-release lookup smoke: ok');
 
-import { field,FirestoreError } from '../packages/db/src/firestore.js';
+import { field,FirestoreError,routeFirestoreRequest,firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
@@ -342,15 +342,33 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
   const group=['prefix-a','prefix-az','prefix-b','prefix-c','prefix-z'].map(id=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'}));
   const [a,zero,b,c,last]=group;
   const target=(s:typeof a)=>s.productionUrl+'blog/example/';
+  const envKeys=['FIRESTORE_SINGLE_PROJECT','FIREBASE_PROJECT_ID','SITES_FIREBASE_PROJECT_ID','SITES_FIREBASE_SERVICE_ACCOUNT_JSON'];
+  const oldEnvironment=Object.fromEntries(envKeys.map(k=>[k,process.env[k]]));
+  let sitesParent='',singleParent='';
+  try{
+    // Route the real query with synthetic process config only. No OAuth or DB call.
+    const q=editorialCohortQuery(group.map(s=>s.id),'ASCENDING');
+    const init={method:'POST',body:JSON.stringify(q)};
+    process.env.FIREBASE_PROJECT_ID='fixture-keywords';process.env.SITES_FIREBASE_PROJECT_ID='fixture-sites';
+    process.env.SITES_FIREBASE_SERVICE_ACCOUNT_JSON='{}';process.env.FIRESTORE_SINGLE_PROJECT='0';
+    const target=routeFirestoreRequest(':runQuery',init);assert.equal(target,'sites');
+    const name=firestoreDocumentNameFor(target,'seoTasks/_cohortProof');sitesParent=name.slice(0,name.lastIndexOf('/'));
+    process.env.FIRESTORE_SINGLE_PROJECT='1';
+    const single=routeFirestoreRequest(':runQuery',init);assert.equal(single,'keywords');
+    const singleName=firestoreDocumentNameFor(single,'seoTasks/_cohortProof');singleParent=singleName.slice(0,singleName.lastIndexOf('/'));
+  }finally{for(const k of envKeys){const v=oldEnvironment[k];if(v===undefined)delete process.env[k];else process.env[k]=v;}}
+  assert.equal(sitesParent!,'projects/fixture-sites/databases/(default)/documents/seoTasks');
+  assert.equal(singleParent!,'projects/fixture-keywords/databases/(default)/documents/seoTasks');
+  const inParent=(rows:any[],parent:string)=>rows.map(r=>({...r,document:{...r.document,name:parent+'/'+r.document.name.split('/').at(-1)}}));
   const makeRows=(counts:number[])=>group.flatMap((s,i)=>Array.from({length:counts[i]??0},(_,j)=>
     make({...base(target(s),s),...(j===0?{status:'in_progress'}:
       j===1?{history:[{event:'permission_denied'}]}:
       j===2?{status:'completed',deploymentVerification:{status:'verified',productionUrl:s.productionUrl,checkedAt:receiptAt,deployedCommitSha:dsha}}:{})},1000+i*1000+j)));
-  const all=makeRows([100,0,80,80,0]);
+  const all=inParent(makeRows([100,0,80,80,0]),sitesParent!);
   type Direction='ASCENDING'|'DESCENDING';
   const id=(r:any)=>r.document.fields.siteId.stringValue;
   const sorted=(docs:any[],direction:Direction)=>[...docs].sort((x,y)=>(id(x)<id(y)?-1:id(x)>id(y)?1:0)*(direction==='ASCENDING'?1:-1));
-  const read=(docs:any[],direction:Direction,q=editorialCohortQuery(group.map(s=>s.id),direction))=>readEditorialCohort(docs,group,now,now,q);
+  const read=(docs:any[],direction:Direction,q=editorialCohortQuery(group.map(s=>s.id),direction))=>readEditorialCohort(docs,group,now,now,q,sitesParent!);
   for(const direction of ['ASCENDING','DESCENDING'] as const){
     const query=editorialCohortQuery(group.map(s=>s.id),direction);
     const withoutOrder=editorialCohortQuery(group.map(s=>s.id));
@@ -379,6 +397,13 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
     invalid([...docs.slice(0,199),{...docs[199],done:false}]);
     invalid([...docs.slice(0,199),{...docs[199],skippedResults:1}]);
     invalid([...docs.slice(0,199),{...docs[199],document:{...docs[199].document,name:'projects/foreign/databases/d/documents/seoTasks/last'}}]);
+    invalid(inParent(docs,'projects/foreign/databases/(default)/documents/seoTasks'));
+    invalid(inParent(docs,'projects/fixture-sites/databases/foreign/documents/seoTasks'));
+    invalid(inParent(docs,singleParent!));
+    const noParent=readEditorialCohort(docs,group,now,now,query);
+    assert.equal(noParent.status,'unavailable');assert.deepEqual(noParent.completeSiteIds,[]);
+    const singleProof=readEditorialCohort(inParent(docs,singleParent!),group,now,now,query,singleParent!);
+    assert.equal(singleProof.status,'capped');assert.deepEqual(singleProof.completeSiteIds,got.completeSiteIds);
     const missingField={...docs[199],document:{...docs[199].document,fields:{...docs[199].document.fields}}};
     delete missingField.document.fields.siteId;invalid([...docs.slice(0,199),missingField]);
     invalid([...docs].reverse());
@@ -387,17 +412,18 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
     // A bad known prefix site's row invalidates that site only; all its
     // evidence stays quarantined, and unrelated complete scope survives.
     const corruptAt=docs.findIndex(row=>id(row)===b.id);
-    const malformed=[...docs];malformed[corruptAt]=make({...base(target(b),b),history:null},10000);
+    const malformed=[...docs];malformed[corruptAt]=inParent([make({...base(target(b),b),history:null},10000)],sitesParent!)[0];
     const isolated=read(malformed,direction);
     assert.equal(isolated.status,'capped');assert.equal(isolated.bySite.get(b.id)?.valid,false);
     assert.deepEqual(isolated.completeSiteIds,expected.filter(x=>x!==b.id).sort());
     // Under the same hard limit the ordinary complete snapshot still works.
     const small=sorted(makeRows([100,0,40,10,0]),direction);
     assert.deepEqual(read(small,direction).completeSiteIds,group.map(s=>s.id));
+    assert.deepEqual(readEditorialCohort(small,group,now,now,query).completeSiteIds,group.map(s=>s.id)); // old uncapped completeness unchanged
   }
-  const exact=read(sorted(makeRows([199,0,1,0,0]),'ASCENDING'),'ASCENDING');
+  const exact=read(sorted(inParent(makeRows([199,0,1,0,0]),sitesParent!),'ASCENDING'),'ASCENDING');
   assert.deepEqual(exact.completeSiteIds,[a.id,zero.id]); // last site is ambiguous even at exactly 200 total
-  const solo=readEditorialCohort(makeRows([200]),[a],now,now,editorialCohortQuery([a.id],'ASCENDING'));
+  const solo=readEditorialCohort(inParent(makeRows([200]),sitesParent!),[a],now,now,editorialCohortQuery([a.id],'ASCENDING'),sitesParent!);
   assert.equal(solo.status,'capped');assert.deepEqual(solo.completeSiteIds,[]);assert.equal(solo.bySite.size,0);
   for(const day of [0,2,4,6,8]){
     const cycleDays=2*Math.ceil(roster.length/6);
