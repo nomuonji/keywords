@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { changeIndexationRows, readIndexationRows } from './site-indexation-storage.js';
+import { addInspectionObservation, emptyInspectionObservationSummary } from './site-indexation-observation-summary.js';
 import { searchConsoleCredentialsConfigured, searchConsoleInspect } from '../../research/src/index.js';
 import { field, value, firestore, firestoreDocumentName, FirestoreError } from '../../db/src/firestore.js';
 import type { SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -414,7 +415,17 @@ export async function siteIndexationInventorySave(input: unknown) {
   });
 }
 
+// Keep the public command signature, schema and ordinary response shape unchanged.
 export async function siteIndexationInspect(input: unknown) {
+  return inspectWithOptionalObservationSummary(input, false);
+}
+
+// The existing local scheduler is the only caller of this opt-in entrypoint.
+export async function siteIndexationInspectWithObservationSummary(input: unknown) {
+  return inspectWithOptionalObservationSummary(input, true);
+}
+
+async function inspectWithOptionalObservationSummary(input: unknown, reportObservations: boolean) {
   const args = z.object(siteIndexationInspectShape).strict().parse(input);
   const site = await readSite(args.siteId);
   if (!site.searchConsoleProperty) throw new Error('Site ' + site.id + ' has no Search Console property');
@@ -440,6 +451,7 @@ export async function siteIndexationInspect(input: unknown) {
   if (!records.length) return {
     siteId: site.id, property: site.searchConsoleProperty,
     inspected: 0, failed: 0, skipped: 0, reason: 'no_due_urls',
+    ...(reportObservations ? { observationSummary: emptyInspectionObservationSummary() } : {}),
     quota: await readQuota(site.searchConsoleProperty)
   };
   if (!searchConsoleCredentialsConfigured()) {
@@ -452,24 +464,32 @@ export async function siteIndexationInspect(input: unknown) {
   const failures = checked.flatMap((result, index) =>
     'error' in result ? [{ url: selected[index].url, error: result.error }] : []);
   let saved: IndexationUrlRecord[] = [];
+  let observationSummary = emptyInspectionObservationSummary();
   if (successes.length) {
     // Store all successful Google responses atomically as one site-level update.
-    saved = await changeIndexationRows(site.id, decodeRecord, existing => {
+    const committed = await changeIndexationRows(site.id, decodeRecord, existing => {
       const map = new Map(existing.map(record => [record.id, record]));
       const results: IndexationUrlRecord[] = [];
+      // Recreate counters in every CAS attempt. Only the successful attempt is returned.
+      const summary = emptyInspectionObservationSummary();
       for (const { record, observation } of successes) {
-        const current = map.get(record.id) ?? record;
+        const previous = map.get(record.id);
+        const current = previous ?? record;
         const next = applyInspection(site, current, record, observation);
+        if (reportObservations) addInspectionObservation(summary, previous, next);
         map.set(record.id, next);
         results.push(next);
       }
-      return { rows: [...map.values()], result: results };
+      return { rows: [...map.values()], result: { saved: results, summary } };
     });
+    saved = committed.saved;
+    observationSummary = committed.summary;
   }
   return {
     siteId: site.id, property: site.searchConsoleProperty,
     requested: records.length, inspected: saved.length,
     failed: failures.length, skipped: records.length - selected.length,
+    ...(reportObservations ? { observationSummary } : {}),
     quota: reservation,
     results: saved.map(row => ({
       url: row.url, inspectionUrl: row.inspectionUrl, observedIndexState: row.observedIndexState,

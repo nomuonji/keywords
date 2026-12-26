@@ -4,6 +4,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
 import {
   siteIndexationInspect,
+  siteIndexationInspectWithObservationSummary,
   siteIndexationInventorySave,
   siteIndexationList,
   siteIndexationSnapshotSave,
@@ -25,6 +26,10 @@ const root = 'projects/test/databases/(default)/documents/';
 const docs = new Map<string, any>();
 let revision = 0;
 const inspectedUrls: string[] = [];
+const requestTrace: string[] = [];
+let overrideVerdict: string | undefined;
+let replacePriorOnBundleConflict = false;
+let simulatedBundleConflicts = 0;
 const originalFetch = globalThis.fetch;
 
 docs.set(`${root}sites/site-i`, {
@@ -66,6 +71,7 @@ function listCollection(path: string) {
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   const method = String(init?.method ?? 'GET').toUpperCase();
+  requestTrace.push(`${method} ${url}`);
 
   if (url === 'https://oauth2.googleapis.com/token') {
     return Response.json({ access_token: 'firestore-test-token', expires_in: 3600 });
@@ -74,11 +80,15 @@ globalThis.fetch = async (input, init) => {
   if (url === 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect') {
     const body = JSON.parse(String(init?.body ?? '{}'));
     inspectedUrls.push(body.inspectionUrl);
+    if (body.inspectionUrl.endsWith('/fail-request/')) {
+      return Response.json({ error: { message: 'forbidden' } }, { status: 403 });
+    }
+    const verdict = overrideVerdict ?? (body.inspectionUrl.endsWith('/not-indexed/') ? 'FAIL' : 'PASS');
     return Response.json({
       inspectionResult: {
         indexStatusResult: {
-          verdict: body.inspectionUrl.endsWith('/not-indexed/') ? 'FAIL' : 'PASS',
-          coverageState: body.inspectionUrl.endsWith('/not-indexed/') ? 'Crawled - currently not indexed' : 'Submitted and indexed',
+          verdict,
+          coverageState: verdict === 'FAIL' ? 'Crawled - currently not indexed' : 'Submitted and indexed',
           robotsTxtState: 'ALLOWED',
           indexingState: 'INDEXING_ALLOWED',
           pageFetchState: 'SUCCESSFUL',
@@ -94,6 +104,27 @@ globalThis.fetch = async (input, init) => {
   const body = init?.body ? JSON.parse(String(init.body)) : null;
 
   if (url.endsWith(':commit') && method === 'POST') {
+    // Inject one concurrent update of the prior observation. The failed CAS must not
+    // leak its stale comparison into the summary returned by the successful retry.
+    const conflictPath = `${root}sites/site-observation/indexationBundle/current`;
+    if (replacePriorOnBundleConflict && (body.writes ?? []).some((write: any) => write.update.name === conflictPath)) {
+      replacePriorOnBundleConflict = false;
+      simulatedBundleConflicts++;
+      const previous = docs.get(conflictPath);
+      const rows = JSON.parse(gunzipSync(Buffer.from(String(value(previous.fields.data)), 'base64')).toString('utf8'));
+      const row = rows.find((item: any) => item.inspectionUrl.endsWith('/verdict/'));
+      row.verdict = 'PASS';
+      row.observedIndexState = 'indexed';
+      row.coverageState = 'Submitted and indexed';
+      row.lastInspectedAt = new Date(Date.parse(row.lastInspectedAt) + 1).toISOString();
+      revision++;
+      docs.set(conflictPath, {
+        ...previous, fields: {
+          ...previous.fields, data: field(gzipSync(Buffer.from(JSON.stringify(rows)), { level: 6 }).toString('base64'))
+        }, updateTime: `revision-${revision}`
+      });
+      return Response.json({ error: { message: 'precondition mismatch' } }, { status: 412 });
+    }
     // Simulate Firestore's atomic compare-and-set preconditions for bundle writes.
     for (const write of body.writes ?? []) {
       const previous = docs.get(write.update.name);
@@ -438,7 +469,99 @@ try {
   assert.ok(changedHours > 5.9 && changedHours < 6.1,
     'changed source content must be eligible for reinspection after 6h');
 
-  console.log('site indexation smoke passed: initial coverage priority, legacy backlog, 6h fresh grace, idempotent inventory, quota, and snapshot');
+  // Exercise the actual opt-in scheduler entrypoint, including successful and failed CAS.
+  process.env.SITES_INDEXATION_DAILY_BUDGET = '20';
+  docs.set(`${root}sites/site-observation`, {
+    ...sourceSite, name: `${root}sites/site-observation`,
+    fields: { ...sourceSite.fields,
+      id: field('site-observation'),
+      productionUrl: field('https://observations.antonbase.com/'),
+      searchConsoleProperty: field('sc-domain:observations.antonbase.com')
+    }
+  });
+  const target = 'https://observations.antonbase.com/verdict/';
+  const newTarget = 'https://observations.antonbase.com/new/';
+  const failedTarget = 'https://observations.antonbase.com/fail-request/';
+  await siteIndexationInventorySave({
+    siteId: 'site-observation', records: [target, newTarget, failedTarget].map(url => ({ url }))
+  });
+  const input = { siteId: 'site-observation', urls: [target] };
+  const pause = () => new Promise(resolve => setTimeout(resolve, 10));
+  overrideVerdict = 'FAIL';
+  const baseline = await siteIndexationInspect(input);
+  assert.equal(baseline.inspected, 1);
+  assert.ok(!Object.hasOwn(baseline, 'observationSummary'), 'ordinary command response stays unchanged');
+  await assert.rejects(siteIndexationInspect({ ...input, reportObservations: true }), /unrecognized/i);
+
+  await pause();
+  overrideVerdict = 'PASS';
+  let beforeTrace = requestTrace.length;
+  const gain = await siteIndexationInspectWithObservationSummary(input);
+  const withReportingTrace = requestTrace.slice(beforeTrace);
+  assert.equal(gain.inspected, 1);
+  assert.equal(gain.observationSummary?.indexedObserved, 1);
+  assert.equal(gain.observationSummary?.comparedKnown, 1);
+  assert.equal(gain.observationSummary?.gainedIndexedObserved, 1);
+  assert.equal(gain.observationSummary?.notComparable, 0);
+
+  await pause();
+  beforeTrace = requestTrace.length;
+  const ordinaryWithoutReporting = await siteIndexationInspect(input);
+  assert.ok(!Object.hasOwn(ordinaryWithoutReporting, 'observationSummary'));
+  assert.deepEqual(requestTrace.slice(beforeTrace), withReportingTrace,
+    'aggregate reporting must not change Google or Firestore request sequences');
+
+  await pause();
+  overrideVerdict = 'FAIL';
+  const loss = await siteIndexationInspectWithObservationSummary(input);
+  assert.equal(loss.observationSummary?.notIndexedObserved, 1);
+  assert.equal(loss.observationSummary?.lostIndexedObserved, 1);
+  await pause();
+  overrideVerdict = 'PARTIAL';
+  const unknown = await siteIndexationInspectWithObservationSummary(input);
+  assert.equal(unknown.inspected, 1);
+  assert.equal(unknown.observationSummary?.unknownObserved, 1);
+  assert.equal(unknown.observationSummary?.currentUnknown, 1);
+  assert.equal(unknown.observationSummary?.lostIndexedObserved, 0);
+  await pause();
+  overrideVerdict = 'PASS';
+  const fromUnknown = await siteIndexationInspectWithObservationSummary(input);
+  assert.equal(fromUnknown.observationSummary?.priorUnknown, 1);
+  assert.equal(fromUnknown.observationSummary?.comparedKnown, 0);
+  assert.equal(fromUnknown.observationSummary?.gainedIndexedObserved, 0);
+
+  await pause();
+  overrideVerdict = 'FAIL';
+  await siteIndexationInspect(input);
+  await pause();
+  overrideVerdict = 'PASS';
+  replacePriorOnBundleConflict = true;
+  const googleBeforeConflict = inspectedUrls.length;
+  const conflict = await siteIndexationInspectWithObservationSummary(input);
+  assert.equal(simulatedBundleConflicts, 1);
+  assert.equal(inspectedUrls.length - googleBeforeConflict, 1, 'CAS retry must not repeat Google inspection');
+  assert.equal(conflict.inspected, 1);
+  assert.equal(conflict.observationSummary?.inspected, 1);
+  assert.equal(conflict.observationSummary?.unchangedKnown, 1, 'compare against final CAS snapshot, not stale earlier attempt');
+  assert.equal(conflict.observationSummary?.gainedIndexedObserved, 0);
+
+  const partial = await siteIndexationInspectWithObservationSummary({ siteId: 'site-observation', urls: [newTarget, failedTarget] });
+  assert.equal(partial.inspected, 1);
+  assert.equal(partial.failed, 1);
+  assert.equal(partial.observationSummary?.inspected, 1);
+  assert.equal(partial.observationSummary?.priorMissing, 1);
+  assert.equal(partial.observationSummary?.indexedObserved, 1);
+  assert.equal(partial.observationSummary?.unknownObserved, 0, 'failed request is not an unknown Google verdict');
+  // Avoid ordinary due selection of the failed URL; this fixture checks an empty due queue explicitly.
+  await siteIndexationInventorySave({
+    siteId: 'site-observation', records: [{ url: failedTarget, inventoryState: 'removed', indexable: false }]
+  });
+  const noneDue = await siteIndexationInspectWithObservationSummary({ siteId: 'site-observation', limit: 1 });
+  assert.equal(noneDue.inspected, 0);
+  assert.equal(noneDue.observationSummary?.inspected, 0);
+  overrideVerdict = undefined;
+
+  console.log('site indexation smoke passed: initial coverage priority, legacy backlog, 6h fresh grace, idempotent inventory, quota, snapshot, and committed observation summaries');
 } finally {
   globalThis.fetch = originalFetch;
 }
