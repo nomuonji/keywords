@@ -88,6 +88,39 @@ const refreshed=currentEditingSample({...draft,currentTask:{...currentTask,revis
 assert.equal(apply({...srcRec,currentSample:refreshed}).counts.passedAwaitingRelease,1);
 console.log('Current task/claim input: absent, expired, refused, different owner/run/target/revision and changed handoff fail closed.');
 
+
+// Otona's source-text basis is unchanged by numeric HTML amp decoding. A
+// historical V1 record may remain in its ledger but is never relabeled V2 or
+// accepted by current record / dispatch merely because the draft body matches.
+{
+  const otonaOrigin='https://otonano.antonbase.com',otonaUrl=otonaOrigin+'/blog/ampersand-fixture/';
+  const v={...version,siteId:'otona-fixture',canonicalUrl:otonaUrl,origin:otonaOrigin};
+  const t={...currentTask,siteId:v.siteId,targetUrls:[otonaUrl]};
+  const txt='Fixture Q&A. '+plain;
+  const p={...sourceProof,version:v,rawTextSha:sha(txt),fullSha:sha(txt.replace(/\s+/g,' ').trim())};
+  const sample=currentEditingSample({...draft,version:v,currentTask:t,sourceProof:p,finalText:txt})!;
+  assert.ok(sample);assert.equal(sample.fullSha,p.fullSha);
+  const fhtml='<main><article><div class="prose"><div class="title"><h1>Fixture Q&#x26;A.</h1></div>'+
+    '<p>'+plain+'</p><div class="share-section">share</div></div></article></main>';
+  const render=finalDraftSample(otonaUrl,otonaOrigin,fhtml)!;
+  assert.ok(render);assert.equal(render.fullSha,sample.fullSha);assert.equal(render.excerptSha,sample.excerptSha);
+  const v1={...source,bodyExtractorVersion:'otona-blog-body-v1'},v2={...source,bodyExtractorVersion:'otona-blog-body-v2'};
+  const input={version:v,sample,request:{nonSensitive:true,excerpts:[sample.excerpt]},response};
+  assert.equal(editingWorkReceipt({...input,source:v1}),null);
+  const good=editingWorkReceipt({...input,source:v2})!;assert.ok(good);
+  const historical={...good,source:v1},snapshot=JSON.stringify(historical);
+  const row={url:otonaUrl,...v2,valueRisk:.20,claimRisk:.30};
+  const state={state:'awaiting_release' as const,current:v,currentSample:sample};
+  const dispatch=(r:any,review:any)=>splitEditorialWorklist([r],v.siteId,new Map([[otonaUrl,{...state,review}]]));
+  assert.equal(dispatch(row,good).counts.passedAwaitingRelease,1);
+  assert.equal(dispatch({...row,...v1},historical).counts.passedAwaitingRelease,0);
+  assert.equal(dispatch(row,historical).counts.passedAwaitingRelease,0);
+  assert.equal(dispatch({...row,...v1},good).counts.passedAwaitingRelease,0);
+  assert.equal(JSON.stringify(historical),snapshot);
+  assert.equal(currentEditingSample({...draft,version:v,currentTask:{...t,history:[{event:'authorization_denied'}]},sourceProof:p,finalText:txt}),null);
+  console.log('Otona V2 direct receipt: source/body hash parity, no V1 receipt transfer, existing owner/refusal gate');
+}
+
 // A direct #411 caller must prove the corrected source version for these two
 // routes, not create a receipt using an older related-card observation.
 {

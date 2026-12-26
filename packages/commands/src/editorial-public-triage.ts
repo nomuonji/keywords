@@ -128,7 +128,13 @@ export function selectPages(urls:string[],cursor:string|null) {
   const i=cursor?sorted.findIndex(s=>s>cursor):0, offset=i<0?0:i;
   return [...sorted.slice(offset),...sorted.slice(0,offset)].slice(0,MAX_PAGES);
 }
-function decode(s:string){return s.replace(/&(?:amp|lt|gt|quot|#39|nbsp);/g,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??' '));}
+function decode(s:string, numericAmp=false){
+  // Astro can emit the same visible ampersand as &amp;, &#38; or &#x26;.
+  // Scope the new spelling to the Otona v2 reading body, after tag removal.
+  // One pass: a literal &amp;#x26; must remain &#x26;, not become & again.
+  const pattern=numericAmp?/&(?:amp|lt|gt|quot|#39|nbsp|#0*38|#[xX]0*26);/g:/&(?:amp|lt|gt|quot|#39|nbsp);/g;
+  return s.replace(pattern,m=>(({ '&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'",'&nbsp;':' ' } as Record<string,string>)[m]??(numericAmp?'&':' ')));
+}
 function topLevelArticleBodies(html:string):{bodies:string[];ranges:Array<{start:number;end:number}>;malformed:boolean} {
   const bodies:string[]=[],ranges:Array<{start:number;end:number}>=[];
   const tags=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
@@ -593,12 +599,12 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
     if(mainMatch[1].includes(clean.slice(start,end))){
       const reading=otonaReadingBody(articles[0]);
       // Fail closed for this known article layout if its boundaries drift.
-      return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
+      return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' '),requiredExtractor==='otona-blog-body-v2'));
     }
   }
   // A route carrying the Otona body marker must have actually passed the
   // known body layout above. A generic fallback cannot attest that marker.
-  if(requiredExtractor==='otona-blog-body-v1')return null;
+  if(requiredExtractor==='otona-blog-body-v2')return null;
   if(miaiBlog){
     if(articles.length!==1||!mainMatch)return null;
     const {start,end}=extracted.ranges[0];
