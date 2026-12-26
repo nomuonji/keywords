@@ -86,6 +86,24 @@ for(const f of otonaFixtures){
    assert.deepEqual(sample,expectedSample,spelling+' same visible text, exact full/excerpt hashes');
  }
  assert.doesNotMatch(expectedSample.excerpt,/private|Related|Hidden|share shell/);
+ // Valid quoted > and tag-looking attributes are never visible. Include both
+ // quote styles and H1 attributes: the title selector must not leak them either.
+ const quoted=html('&#x26;')
+   .replace('<p title="private &#x26; attribute">','<p title="hidden > SECRET&#x26;ATTRIBUTE <p>fake</p>">')
+   .replace('<em>','<em data-hint=\'hidden > SINGLE&#x26;ATTRIBUTE <h1>fake</h1>\'>')
+   .replace('<h1>Fixture','<h1 title="hidden > HEAD&#x26;ATTRIBUTE <h1>fake</h1>">Fixture');
+ assert.deepEqual(finalDraftSample(url,otonaOrigin,quoted),expectedSample);
+ const rawText=html('&#x26;').replace('Brooks','2 > 1; 1 < 2. Brooks');
+ const rawExpected=samplePlainBody(expected.replace('Brooks','2 > 1; 1 < 2. Brooks'))!;
+ assert.deepEqual(finalDraftSample(url,otonaOrigin,rawText),{...rawExpected,excerptSha:createHash('sha256').update(rawExpected.excerpt).digest('hex')});
+ // No partial-tag stripping: apparent tags with an unterminated quoted
+ // attribute do not become body text under the V2 marker.
+ for(const malformed of [
+   html('&#x26;').replace('<p title="private &#x26; attribute">','<p title="unclosed > SECRET&#x26;ATTRIBUTE'),
+   html('&#x26;').replace('<h1>','<h1 title="unclosed > HEAD&#x26;ATTRIBUTE'),
+   html('&#x26;').replace('<em>','<em data-hint=\'unclosed > SINGLE&#x26;ATTRIBUTE'),
+ ])assert.equal(finalDraftSample(url,otonaOrigin,malformed),null);
+
  // The plain-input basis is already decoded by its caller; never decode again.
  assert.notEqual(samplePlainBody(expected.replace('Q&A','Q&#x26;A'))?.fullSha,plain.fullSha);
  // No marker for a noncanonical/case-variant route; legacy pathless extraction

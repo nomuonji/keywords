@@ -262,7 +262,40 @@ function directDivs(html:string):DirectDiv[]|null {
   }
   return stack.length===0?out:null;
 }
-function otonaReadingBody(article:string):string|null {
+// Only the new Otona marker uses this complete-tag scan. It is not a general
+// HTML parser: the existing body selector still establishes the structural
+// boundaries. Consume each recognized tag, including quoted attributes, once.
+// An apparent tag that cannot be consumed completely fails closed instead of
+// turning an attribute fragment into reading text. Ordinary text '>' (or
+// '< '), and escaped tag-looking text decoded later, remain visible.
+type OtonaVisibleTag={start:number;end:number;name:string;closing:boolean;selfClosing:boolean};
+function otonaVisibleTags(html:string):OtonaVisibleTag[]|null {
+  const starts=/<(?:\/?[a-z]|!|\?)/gi;
+  const tag=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  const out:OtonaVisibleTag[]=[];
+  let start:RegExpExecArray|null;
+  while((start=starts.exec(html))!==null){
+    tag.lastIndex=start.index;
+    const complete=tag.exec(html);
+    if(!complete)return null;
+    out.push({start:start.index,end:tag.lastIndex,name:complete[1].toLowerCase(),closing:/^<\//.test(complete[0]),selfClosing:/\/\s*>$/.test(complete[0])});
+    starts.lastIndex=tag.lastIndex;
+  }
+  return out;
+}
+function otonaVisibleText(html:string):string|null {
+  const tags=otonaVisibleTags(html);
+  if(!tags)return null;
+  let last=0;
+  const out:string[]=[];
+  for(const tag of tags){
+    out.push(html.slice(last,tag.start),' ');
+    last=tag.end;
+  }
+  out.push(html.slice(last));
+  return out.join('');
+}
+function otonaReadingBody(article:string,v2=false):string|null {
   const containers=directDivs(article);
   if(!containers)return null;
   const prose=containers.filter(d=>d.classes.includes('prose'));
@@ -275,11 +308,24 @@ function otonaReadingBody(article:string):string|null {
   if(titles.length!==1||shares.length!==1||recommendations.length>1||
     titles[0].end>=shares[0].start||recommendations.some(d=>d.start<shares[0].end))return null;
   const header=inner.slice(titles[0].bodyStart,titles[0].bodyEnd);
-  const headlines=Array.from(header.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/gi));
-  if(headlines.length!==1)return null;
+  let headline:string;
+  if(v2){
+    const tags=otonaVisibleTags(header);
+    if(!tags)return null;
+    const headings=tags.filter(t=>t.name==='h1');
+    if(headings.length!==2||headings[0].closing||headings[0].selfClosing||!headings[1].closing||headings[1].selfClosing)return null;
+    headline=header.slice(headings[0].end,headings[1].start);
+  }else{
+    const headlines=Array.from(header.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/gi));
+    if(headlines.length!==1)return null;
+    headline=headlines[0][1];
+  }
   const body=inner.slice(titles[0].end,shares[0].start);
-  if(!/<(?:p|h2|table|ul|ol)\b/i.test(body))return null;
-  return headlines[0][1]+' '+body;
+  if(v2){
+    const tags=otonaVisibleTags(body);
+    if(!tags||!tags.some(t=>!t.closing&&['p','h2','table','ul','ol'].includes(t.name)))return null;
+  }else if(!/<(?:p|h2|table|ul|ol)\b/i.test(body))return null;
+  return headline+' '+body;
 }
 // Miai's BlogPost has the H1/date in .title, the Markdown and FAQ in
 // the .prose slot, then automatic sharing and related cards. Do not include
@@ -597,9 +643,11 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
   if(origin==='https://otonano.antonbase.com'&&allowMain&&articles.length===1&&mainMatch){
     const {start,end}=extracted.ranges[0];
     if(mainMatch[1].includes(clean.slice(start,end))){
-      const reading=otonaReadingBody(articles[0]);
+      const v2=requiredExtractor==='otona-blog-body-v2',reading=otonaReadingBody(articles[0],v2);
       // Fail closed for this known article layout if its boundaries drift.
-      return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' '),requiredExtractor==='otona-blog-body-v2'));
+      if(reading===null)return null;
+      const plain=v2?otonaVisibleText(reading):reading.replace(/<[^>]*>/g,' ');
+      return plain===null?null:samplePlainBody(decode(plain,v2));
     }
   }
   // A route carrying the Otona body marker must have actually passed the
