@@ -164,11 +164,20 @@ export function editorialCohortSites<T extends {id:string}>(sites:T[],utcDay:num
   const group=step%Math.ceil(sorted.length/6);
   return sorted.slice(group*6,group*6+6);
 }
-export function editorialCohortQuery(siteIds:string[]) {
-  if(!siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length)throw Error('invalid cohort');
+type CohortOrder='ASCENDING'|'DESCENDING';
+const asciiSiteId=(id:unknown):id is string=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
+// The selected site set and one 200-document cap do not change. Reverse the
+// order only between complete group cycles, never by adding or substituting a site.
+export function editorialCohortOrder(siteCount:number,utcDay:number):CohortOrder {
+  if(!Number.isSafeInteger(siteCount)||siteCount<1||!Number.isSafeInteger(utcDay)||utcDay<0)throw Error('invalid cohort rotation');
+  return utcDay%2===1||Math.floor(Math.floor(utcDay/2)/Math.ceil(siteCount/6))%2===0?'ASCENDING':'DESCENDING';
+}
+export function editorialCohortQuery(siteIds:string[],direction?:CohortOrder) {
+  if(!siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length||
+    (direction!==undefined&&(!['ASCENDING','DESCENDING'].includes(direction)||!siteIds.every(asciiSiteId))))throw Error('invalid cohort');
   return {structuredQuery:{from:[{collectionId:'seoTasks'}],
     where:{fieldFilter:{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:siteIds.map(stringValue=>({stringValue}))}}}},
-    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_COHORT_LIMIT}};
+    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},...(direction?{orderBy:[{field:{fieldPath:'siteId'},direction}]}:{}),limit:EDITORIAL_COHORT_LIMIT}};
 }
 function absorb(target:Evidence,source:Evidence){
   for(const k of source.blocked)target.blocked.add(k);
@@ -179,12 +188,23 @@ function absorb(target:Evidence,source:Evidence){
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
-export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now){
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string){
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   try{
     const docs=extractVerifiedReleaseDocuments(response);
-    if(docs.length>=EDITORIAL_COHORT_LIMIT)return {status:'capped' as const,bySite,documentCount:docs.length};
+    if(docs.length>EDITORIAL_COHORT_LIMIT)throw Error('cohort exceeded limit');
+    const capped=docs.length===EDITORIAL_COHORT_LIMIT;
+    const direction=query?.structuredQuery.orderBy?.[0]?.direction;
+    if(query&&JSON.stringify(query)!==JSON.stringify(editorialCohortQuery(sites.map(s=>s.id),direction)))throw Error('cohort query identity mismatch');
+    // Historical/unordered capped responses have no complete subset proof.
+    if(capped&&!direction)return {status:'capped' as const,bySite,documentCount:docs.length,completeSiteIds:[] as string[]};
+    // A negative completeness proof must refer to the actually routed project
+    // and database, rather than just a self-consistent foreign collection.
+    if(capped&&direction&&(typeof expectedParent!=='string'||!/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)))throw Error('missing routed cohort parent');
     const rows=response as any[],readTime=rows.at(-1)?.readTime;
+    // Firestore string ordering is UTF-8 byte order. Limit this proof to the
+    // canonical ASCII site ids in our schema, using ordinary code-unit order.
+    const before=(a:string,b:string)=>direction==='DESCENDING'?a>b:a<b;
     // Firestore explicitly guarantees earlier documents are unchanged through
     // a later monotonically increasing RunQuery readTime. Reject out-of-order,
     // stale/future and premature-done streams, rather than invent completeness.
@@ -196,10 +216,14 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     let previous='';
     for(const [i,r] of rows.entries()){
       const at=timestamp(r.readTime);
-      if(at<previous||(r.done===true&&i!==rows.length-1))throw Error('inconsistent cohort snapshot');
+      if(at<previous||(r.done===true&&i!==rows.length-1)||
+        (capped&&r.done!==undefined&&r.done!==true)||
+        // A capped prefix is a negative completeness proof, not merely
+        // positive freshness evidence. Use one fixed snapshot only.
+        (capped&&previous&&at!==previous))throw Error('inconsistent cohort snapshot');
       previous=at;
     }
-    const ids=new Set<string>();let collection:string|undefined;
+    const ids=new Set<string>();let collection:string|undefined,lastSite:string|undefined;
     for(const site of sites){
       const e=blank();
       try{if(!site.repository||!site.id)throw Error('missing registry identity');scopedKey(site.productionUrl,new URL(site.productionUrl).origin);}catch{e.valid=false;}
@@ -211,17 +235,27 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
       ids.add(d.name);
       const parent=d.name.slice(0,d.name.lastIndexOf('/'));
-      if(collection&&collection!==parent)throw Error('inconsistent task collection');
+      if(collection&&collection!==parent||capped&&direction&&parent!==expectedParent)throw Error('inconsistent task collection');
       collection=parent;
       const id=d.fields?.siteId?.stringValue;
       const site=lookup.get(id);
-      if(!site||!validField(d.fields.siteId))throw Error('unknown cohort site');
+      if(!site||!validField(d.fields.siteId)||(direction&&(!asciiSiteId(id)||(lastSite!==undefined&&before(id,lastSite)))))throw Error('unknown or unsorted cohort site');
+      lastSite=id;
       const result=bySite.get(id)!;
       try{absorb(result,taskEvidence(decodeTask(d),site,Math.min(Date.parse(readTime),now),true));}
       catch{result.valid=false;}
     }
-    return {status:'sampled' as const,bySite,documentCount:docs.length,readTime};
-  }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null};}
+    // At the limit, only sites strictly before the last returned site in
+    // the exact server order are complete, even when they had zero matches.
+    // The boundary site and all later ones may have arbitrarily many unseen
+    // records. Do not return even a partial release from those sites.
+    if(capped){
+      if(!lastSite)throw Error('missing cohort boundary');
+      for(const id of bySite.keys())if(!before(id,lastSite))bySite.delete(id);
+    }
+    return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,
+      completeSiteIds:[...bySite].filter(([,e])=>e.valid).map(([id])=>id)};
+  }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 // The existing mixed feed is incomplete. Only exact positive receipts from
 // known sites may affect freshness; never count coverage or a release for an

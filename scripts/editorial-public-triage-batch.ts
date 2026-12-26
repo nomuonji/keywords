@@ -3,12 +3,12 @@ import { buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persi
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
-import { firestore, field, value } from '../packages/db/src/firestore.js';
+import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, editorialCohortOrder, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -102,22 +102,31 @@ try{
 // all-status siteId IN query. The same rows prove both holds and releases;
 // the global active lookup remains unchanged. Out-of-cohort sites are partial.
 const nativeCohortSites=editorialNativeCohortSites(sites);
-const cohort=editorialCohortSites(nativeCohortSites,Math.floor(Date.now()/86400000));
+const cohortDay=Math.floor(Date.now()/86400000);
+const cohort=editorialCohortSites(nativeCohortSites,cohortDay);
 let cohortStatus:'sampled'|'capped'|'unavailable'='unavailable',cohortCount:number|null=null;
+let cohortOrder:'ASCENDING'|'DESCENDING'|undefined;
 try{
   if(cohort.length){
     const started=Date.now();
-    const response=await firestore(':runQuery',{method:'POST',body:JSON.stringify(editorialCohortQuery(cohort.map(s=>s.id)))});
-    const evidence=readEditorialCohort(response,cohort,Date.now(),started);
+    cohortOrder=cohort.length>1?editorialCohortOrder(nativeCohortSites.length,cohortDay):undefined;
+    const query=editorialCohortQuery(cohort.map(s=>s.id),cohortOrder);
+    const init={method:'POST',body:JSON.stringify(query)};
+    // Bind newly inferred capped-prefix absence to the exact existing request
+    // route; deriving this document name is local configuration, not a read.
+    const name=cohortOrder?firestoreDocumentNameFor(routeFirestoreRequest(':runQuery',init),'seoTasks/_cohortProof'):undefined;
+    const expectedParent=name?name.slice(0,name.lastIndexOf('/')):undefined;
+    const response=await firestore(':runQuery',init);
+    const evidence=readEditorialCohort(response,cohort,Date.now(),started,query,expectedParent);
     cohortStatus=evidence.status;cohortCount=evidence.documentCount;
     for(const [siteId,e] of evidence.bySite){
       absorbEvidence(siteId,e);
-      if(evidence.status==='sampled'&&e.valid)completeSites.add(siteId);
+      if(evidence.completeSiteIds.includes(siteId)&&e.valid)completeSites.add(siteId);
     }
   }
 }catch{/* no additional read/index/retry; never infer negative coverage */}
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
-  releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortSites:cohort.map(s=>s.id),
+  releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohort.map(s=>s.id),
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
   recentVerifiedSites:recentVerified.size}));
