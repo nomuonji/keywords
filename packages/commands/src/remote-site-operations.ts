@@ -9,7 +9,7 @@ import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, Seo
 import { themeCandidateForTask } from './theme-research.js';
 import { assertSeoTaskEvaluation, seoTaskEvaluationShape } from './seo-evaluation-registry.js';
 import { seoPlanningDigestGet } from './seo-planning-digest.js';
-import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from './editorial-legacy-pages-binding.js';
+import { verifiedLegacyPagesTargets, validateLegacyPagesScopeBinding, type LegacyPagesAliasBinding } from './editorial-legacy-pages-binding.js';
 import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
 import type { SeoPortfolioPolicyRecord } from './seo-portfolio-policy.js';
@@ -300,7 +300,20 @@ const optimizationUpdateSchema = z.object(optimizationEventUpdateShape).strict()
 export const optimizationContextShape = { siteId: entityId, articleId: entityId.optional(), targetUrl: webUrl.optional(), metricLimit: z.number().int().min(1).max(100).default(30), eventLimit: z.number().int().min(1).max(100).default(30) };
 
 const encodeFields = (data: object) => Object.fromEntries(Object.entries(data).map(([key, item]) => [key, field(item)]));
-const decoded = (doc: any) => ({ id: doc.name.split('/').pop(), ...Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key, item]) => [key, value(item)])) });
+function exactStoredTaskId(doc:any,id:string):boolean {
+  const raw=doc.fields?.id;
+  return typeof doc.name==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks\/[^/]+$/.test(doc.name)&&
+    doc.name.slice(doc.name.lastIndexOf('/')+1)===id&&Object.hasOwn(doc.fields??{},'id')&&
+    !!raw&&typeof raw==='object'&&!Array.isArray(raw)&&Object.keys(raw).length===1&&raw.stringValue===id;
+}
+const decoded = (doc: any) => {
+  const id=doc.name.split('/').pop(),record=Object.fromEntries(Object.entries(doc.fields ?? {}).map(([key,item])=>[key,value(item)]));
+  // A previously stamped scope-only receipt cannot acquire a missing ID
+  // by normalizing the path or trust a different document's stored ID.
+  if(record.deploymentVerification?.legacyPagesAliasBinding?.mode==='scope_only'&&!exactStoredTaskId(doc,id))
+    return {...record,id:undefined};
+  return {id,...record};
+};
 const siteRecord = (doc: any) => ({ localProjectId: null, siteShape: 'other', ...decoded(doc) }) as SiteRecord;
 const articleRecord = (doc: any) => ({ localPageId: null, canonicalUrl: null, ...decoded(doc) }) as SiteArticleRecord;
 const now = () => new Date().toISOString();
@@ -1066,18 +1079,24 @@ const executionClaim = (runId: string, actor: string, claimedAt: string, heartbe
   expiresAt: new Date(Date.parse(heartbeatAt) + leaseMinutes * 60_000).toISOString()
 });
 
-const normalizeSeoTask = (task: SeoTaskRecord): SeoTaskRecord => ({
-  ...task,
-  directionId: task.directionId ?? null,
-  evaluation: task.evaluation ?? null,
-  research: task.research ?? null,
-  acceptanceChecks: task.acceptanceChecks ?? [],
-  deploymentVerification: task.deploymentVerification ?? defaultDeploymentVerification(task),
-  executionClaim: task.executionClaim ?? null,
-  gitOperationCheckpointRequired: task.gitOperationCheckpointRequired ?? false,
-  gitOperationCheckpoint: task.gitOperationCheckpoint ?? null,
-  deliveryHandoff: task.deliveryHandoff ?? defaultDeliveryHandoff()
-});
+const normalizeSeoTask = (task: SeoTaskRecord): SeoTaskRecord => {
+  // A scope-only receipt is valid only against the actual unstarted shape.
+  // The existing daily mixed/active readers normalize Tasks, so do not let
+  // missing fields in a corrupted scope receipt become apparent proof.
+  const scope=task.deploymentVerification?.legacyPagesAliasBinding?.mode==='scope_only';
+  return {
+    ...task,
+    directionId: task.directionId ?? null,
+    evaluation: task.evaluation ?? null,
+    research: task.research ?? null,
+    acceptanceChecks: scope?task.acceptanceChecks:task.acceptanceChecks ?? [],
+    deploymentVerification: task.deploymentVerification ?? defaultDeploymentVerification(task),
+    executionClaim: scope?task.executionClaim:task.executionClaim ?? null,
+    gitOperationCheckpointRequired: task.gitOperationCheckpointRequired ?? false,
+    gitOperationCheckpoint: scope?task.gitOperationCheckpoint:task.gitOperationCheckpoint ?? null,
+    deliveryHandoff: scope?task.deliveryHandoff:task.deliveryHandoff ?? defaultDeliveryHandoff()
+  };
+};
 
 export async function seoTaskGet(input: unknown) {
   const args = z.object(seoTaskGetShape).strict().parse(input);
@@ -1342,8 +1361,26 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const args = seoTaskUpdateSchema.parse(input);
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
-  const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
+  const original = decoded(previous) as SeoTaskRecord;
+  const current = normalizeSeoTask(original);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
+  if(internalAliasBinding?.mode==='scope_only'){
+    // The public Task schema cannot supply the internal argument. Only the
+    // explicitly requested verifier may attest this unstarted pending scope.
+    // Inspect the actual stored fields, not defaults inserted by normalize;
+    // never change old status, history, owner, acceptance, article IDs or
+    // publication receipt. This is one ordinary audited CAS, no scan/reconcile.
+    if(Object.keys(args).some(k=>!['id','expectedRevision'].includes(k))||original.id!==args.id||
+      !exactStoredTaskId(previous,args.id)||previous.name!==firestoreDocumentName('seoTasks/'+args.id))
+      throw Error('pending Pages scope binding requires internal identity-only update');
+    const t=now();
+    validateLegacyPagesScopeBinding(original,internalAliasBinding,original.siteId,original.repo,
+      internalAliasBinding.productionUrl,Date.parse(t),true);
+    const record:SeoTaskRecord={...original,revision:args.expectedRevision+1,updatedAt:t,
+      deploymentVerification:{...original.deploymentVerification,legacyPagesAliasBinding:internalAliasBinding}};
+    const runId=await auditWrite('seo_task_update',record.id,{__write:{collection:'seoTasks',id:record.id,fields:record}},previous);
+    return {...normalizeSeoTask(record),runId};
+  }
   // A capability gap in an external runner does not change the Task. Its
   // identical preflight report must not write another document revision every
   // hour (and churn the queue) while the connector is still unavailable.
@@ -1533,7 +1570,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
       current.siteId,current.repo,internalAliasBinding.productionUrl,Date.parse(t));
     deploymentVerification.legacyPagesAliasBinding=internalAliasBinding;
   }else if(current.deploymentVerification.legacyPagesAliasBinding
-      &&(deploymentPatch!==undefined||status!==current.status
+      &&(current.deploymentVerification.legacyPagesAliasBinding.mode==='scope_only'||deploymentPatch!==undefined||status!==current.status
         ||(patch.resultCommitSha!==undefined&&patch.resultCommitSha!==current.resultCommitSha))){
     // Preserve immutable current receipt object until the record copy is made.
     Object.assign(deploymentVerification,{legacyPagesAliasBinding:null});

@@ -73,6 +73,22 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
+// Only the new pending identity lane needs the stronger negative uniqueness
+// proof. The complete listing must identify every project's domain set and
+// count case-equivalent DNS names as the same alias.
+export function completeScopeDomains(projects:PagesProject[]):boolean {
+  const dns=(host:unknown)=>typeof host==='string'&&host.length<=253&&host.split('.').length>=2&&
+    host.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label));
+  return projects.every(p=>Array.isArray(p.domains)&&p.domains.every(dns));
+}
+export function boundPendingScopePagesOrigin(projects:PagesProject[],current:PagesProject,repository:string,productionUrl:string):string|undefined {
+  if(current.production_branch!=='main'||!completeScopeDomains(projects)||!completeScopeDomains([current]))return undefined;
+  const alias=boundLegacyPagesOrigin(projects,current,repository,productionUrl);
+  if(!alias)return undefined;
+  const host=new URL(alias).hostname;
+  return projects.filter(p=>p.domains?.some(d=>d.toLowerCase()===host)).length===1?alias:undefined;
+}
+
 export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string};
 
 /** Resolve only historical HTML targets with no Manager assertions. Never
@@ -87,6 +103,94 @@ export function legacyPagesHtmlTarget(raw: string, productionUrl: string, legacy
   const mapped = new URL(production.origin);
   mapped.pathname = url.pathname;
   return mapped;
+}
+
+/** A scope-only check requires one real absolute canonical link in the head.
+ * Unlike a release assertion, it never compares or scores article prose.
+ * Consume complete tags, skip comments/raw-text containers, reject duplicate
+ * canonical tags, malformed quotes and any canonical outside the real head. */
+export function scopeOnlyCanonical(html:string):string|null {
+  if(html.length<300||html.length>2_000_000)return null;
+  const start=/<(?:\/?[a-z]|!|\?)/gi;
+  const tag=/<\/?([a-z][a-z0-9:-]*)(?=[\s/>])(?:[^<>"']|"[^"]*"|'[^']*')*>/iy;
+  const headVoid=new Set(['base','link','meta']);
+  const rawText=new Set(['script','style','title','textarea','template','noscript']);
+  // Exact explicit html/head/body structure, not browser error recovery.
+  // A late/implicit head or body inside head must not certify a canonical.
+  let documentState=0,doctype=false,last=0,result:string|null=null,next:RegExpExecArray|null;
+  while((next=start.exec(html))!==null){
+    const at=next.index;
+    if(documentState!==4&&html.slice(last,at).trim())return null;
+    if(html.startsWith('<!--',at)){
+      const end=html.indexOf('-->',at+4);if(end<0)return null;start.lastIndex=end+3;last=start.lastIndex;continue;
+    }
+    if(/^<!doctype\s+html\s*>/i.test(html.slice(at,at+32))&&documentState===0&&!doctype){
+      const end=html.indexOf('>',at);if(end<0)return null;doctype=true;start.lastIndex=end+1;last=start.lastIndex;continue;
+    }
+    tag.lastIndex=at;
+    const m=tag.exec(html);if(!m)return null;
+    const name=m[1].toLowerCase(),closing=/^<\//.test(m[0]),self=/\/\s*>$/.test(m[0]);
+    start.lastIndex=tag.lastIndex;last=start.lastIndex;
+    if(name==='html'){
+      if(self||(!closing&&documentState!==0)||(closing&&documentState!==5))return null;
+      documentState=closing?6:1;continue;
+    }
+    if(name==='head'){
+      if(self||(!closing&&documentState!==1)||(closing&&documentState!==2))return null;
+      documentState=closing?3:2;continue;
+    }
+    if(name==='body'){
+      if(self||(!closing&&documentState!==3)||(closing&&documentState!==4))return null;
+      documentState=closing?5:4;continue;
+    }
+    if(documentState!==2&&documentState!==4)return null;
+    // Only real metadata elements are admitted in the explicit head. A
+    // div, template, noscript or free text could trigger parser recovery or
+    // hide a canonical in a different context; do not infer the result.
+    if(documentState===2&&(!headVoid.has(name)&&!['script','style','title'].includes(name)||closing))return null;
+    if(rawText.has(name)){
+      if(closing||self)return null;
+      // Closing script/style/title/textarea are raw-text/RCDATA boundaries.
+      // For template/noscript in body, reject nested apparent containers
+      // rather than interpret hidden content or a premature close.
+      const end=new RegExp('</'+name+'\\s*>','gi');end.lastIndex=start.lastIndex;
+      const found=end.exec(html);if(!found)return null;
+      if((name==='template'||name==='noscript')&&new RegExp('<'+name+'(?=[\\s/>])','i').test(html.slice(start.lastIndex,found.index)))return null;
+      start.lastIndex=end.lastIndex;last=start.lastIndex;continue;
+    }
+    if(name!=='link'||closing)continue;
+    const rawAttrs=m[0].slice(5,-1).replace(/\/\s*$/,'');
+    const attrs=/\s+([^\s=/>"'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/gy;
+    const values=new Map<string,{text:string;quoted:boolean}>();
+    for(let pos=0;pos<rawAttrs.length;){
+      if(!rawAttrs.slice(pos).trim())break;
+      attrs.lastIndex=pos;
+      const item=attrs.exec(rawAttrs);if(!item)return null;
+      const k=item[1].toLowerCase();
+      if(values.has(k))return null;
+      values.set(k,{text:item[2]??item[3]??item[4]??'',quoted:item[2]!==undefined||item[3]!==undefined});
+      pos=attrs.lastIndex;
+    }
+    const rawRel=values.get('rel')?.text??'';
+    // HTML decodes character references in attribute values. A raw encoded
+    // rel could conceal a second canonical; do not guess its interpretation.
+    if(rawRel.includes('&'))return null;
+    const rel=rawRel.toLowerCase().split(/\s+/).filter(Boolean);
+    if(!rel.includes('canonical'))continue;
+    const href=values.get('href');
+    if(documentState!==2||result!==null||rel.length!==1||!href?.quoted||href.text.includes('&'))return null;
+    try{
+      const u=new URL(href.text);
+      if(u.protocol!=='https:'||u.href!==href.text||u.host!==u.hostname||u.username||u.password||u.search||u.hash||/[?#]/.test(href.text))return null;
+      result=u.href;
+    }catch{return null;}
+  }
+  return documentState===6&&!html.slice(last).trim()?result:null;
+}
+
+export function scopeOnlyCanonicalPair(oldHtml:string,currentHtml:string,expected:string):string|null {
+  const old=scopeOnlyCanonical(oldHtml),current=scopeOnlyCanonical(currentHtml);
+  return old!==null&&old===expected&&current===expected?expected:null;
 }
 
 type PublicationAttemptIdentity = {

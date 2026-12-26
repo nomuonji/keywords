@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       task_id:
-        description: 'Optional exact SEO Task ID for delivery replay or publication-only verification'
+        description: 'Optional exact SEO Task ID for delivery replay or publication/scope-only verification'
         type: string
         required: false
         default: ''
@@ -16,7 +16,7 @@ on:
         required: false
         default: false
       verification_only:
-        description: 'Only verify published SEO Tasks; do not run delivery'
+        description: 'Only verify published SEO Task or eligible pending Pages scope; do not run delivery'
         type: boolean
         required: false
         default: false

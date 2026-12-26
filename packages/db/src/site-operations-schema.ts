@@ -193,7 +193,7 @@ export type SeoTaskStatus = 'proposed' | 'ready' | 'issued' | 'in_progress' | 'c
 export type SeoTaskPriority = 'high' | 'medium' | 'low';
 export type SeoTaskDeploymentVerificationStatus = 'pending' | 'verified' | 'failed' | 'not_required';
 /** Internal publication-verifier proof. Not accepted by the public Task update schema. */
-export type SeoTaskLegacyPagesAliasBinding = {
+export type SeoTaskLegacyPagesReleaseBinding = {
   version: 1;
   mode: 'release_verified' | 'identity_only';
   siteId: string;
@@ -209,6 +209,23 @@ export type SeoTaskLegacyPagesAliasBinding = {
   aliasOrigin: string;
   targets: { sourceUrl: string; targetUrl: string }[];
 };
+/** Internal identity-only proof for an unstarted pending bare-Pages target.
+ * It is a hold, not a release or a current editorial observation. */
+export type SeoTaskLegacyPagesScopeBinding = {
+  version: 2;
+  mode: 'scope_only';
+  taskId: string;
+  sourceTaskRevision: number;
+  siteId: string;
+  repository: string;
+  productionUrl: string;
+  observedDeploymentSha: string;
+  observedDeploymentAt: string;
+  observedAt: string;
+  aliasOrigin: string;
+  targets: { sourceUrl: string; targetUrl: string; canonicalUrl: string }[];
+};
+export type SeoTaskLegacyPagesAliasBinding = SeoTaskLegacyPagesReleaseBinding | SeoTaskLegacyPagesScopeBinding;
 export type SeoTaskDeploymentVerification = {
   status: SeoTaskDeploymentVerificationStatus;
   checkedAt: string | null;

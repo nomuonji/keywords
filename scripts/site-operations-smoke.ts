@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { field } from '../packages/db/src/firestore.js';
+import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import {
   metricSnapshotSave,
   optimizationContext,
@@ -687,6 +688,56 @@ try {
   // Generic Task input must not be able to stamp an internal alias receipt.
   await assert.rejects(seoTaskUpdate({id:readyTask.id,expectedRevision:completedTask.revision,
     deploymentVerification:{status:'verified',legacyPagesAliasBinding:{version:1}}}), /legacyPagesAliasBinding/);
+
+  // Internal pending-scope receipt: one ordinary audited task CAS, no
+  // article-registry reconciliation or status/claim/release/owner change.
+  {
+    const id='pending-pages-scope-fixture',target='https://fixture.pages.dev/whisky/one',productionUrl='https://example.com/';
+    const raw={...docs.get(`${root}seoTasks/${readyTask.id}`).fields,
+      id:field(id),revision:field(5),status:field('proposed'),targetUrls:field([target]),articleIds:field(['original-link']),
+      acceptanceChecks:field([]),executionClaim:field(null),gitOperationCheckpoint:field(null),
+      resultCommitSha:field(null),completedAt:field(null),
+      deliveryHandoff:field({state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null}),
+      history:field([{event:'ready',at:'2026-10-01T00:00:00Z',actor:'fixture',detail:'Existing proposal'}]),
+      deploymentVerification:field({status:'pending',checkedAt:null,deployedCommitSha:null,productionUrl:target,detail:'Original pending reason'})};
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:raw,updateTime:'scope-seed'});
+    const before=await seoTaskGet({id});
+    const binding={version:2 as const,mode:'scope_only' as const,taskId:id,sourceTaskRevision:5,siteId:before.siteId,
+      repository:before.repo,productionUrl,observedDeploymentSha:'a'.repeat(40),
+      observedDeploymentAt:new Date(Date.now()-1000).toISOString(),observedAt:new Date().toISOString(),
+      aliasOrigin:'https://fixture.pages.dev',targets:[{sourceUrl:target,targetUrl:'https://example.com/whisky/one',canonicalUrl:'https://example.com/whisky/one/'}]};
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5,deploymentVerification:{status:'pending',legacyPagesAliasBinding:binding}}),/legacyPagesAliasBinding/);
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5,internalAliasBinding:binding}),/internalAliasBinding/);
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5,status:'ready'},binding),/identity-only update/);
+    const beforeQueries=articleRegistryQueries,beforeReads=firestorePointReads.length;
+    const result=await seoTaskUpdate({id,expectedRevision:5},binding);
+    assert.equal(articleRegistryQueries,beforeQueries);
+    assert.equal(firestorePointReads.slice(beforeReads).filter(s=>s===`${root}seoTasks/${id}`).length,1);
+    assert.equal(result.revision,6);
+    const after=await seoTaskGet({id});
+    const {revision:_r,updatedAt:_u,deploymentVerification:oldV,...oldRest}=before;
+    const {revision:_s,updatedAt:_v,deploymentVerification:newV,...newRest}=after;
+    const {legacyPagesAliasBinding:stored,...restV}=newV;
+    assert.deepEqual(stored,binding);assert.deepEqual(restV,oldV);assert.deepEqual(newRest,oldRest);
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5},binding),/Revision conflict/);
+    const storedRaw={...docs.get(`${root}seoTasks/${id}`).fields};delete storedRaw.executionClaim;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:storedRaw,updateTime:'invalid-scope-record'});
+    const malformedScope=await seoTaskGet({id});
+    assert.throws(()=>verifiedLegacyPagesTargets(malformedScope,before.siteId,before.repo,productionUrl),/incomplete pending Pages scope binding/);
+    // A normalized default for an absent raw claim is not evidence of an
+    // unstarted task. The internal CAS inspects the actual stored fields.
+    const missing={...raw};delete missing.executionClaim;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:missing,updateTime:'scope-missing'});
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5},binding),/incomplete pending Pages scope binding/);
+    const missingId={...raw};delete missingId.id;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:missingId,updateTime:'scope-missing-id'});
+    await assert.rejects(seoTaskUpdate({id,expectedRevision:5},binding),/identity-only update/);
+    const corruptId={...storedRaw,executionClaim:field(null)};delete corruptId.id;
+    docs.set(`${root}seoTasks/${id}`,{name:`${root}seoTasks/${id}`,fields:corruptId,updateTime:'scope-missing-stored-id'});
+    const noStoredId=await seoTaskGet({id});
+    assert.throws(()=>verifiedLegacyPagesTargets(noStoredId,before.siteId,before.repo,productionUrl),/incomplete pending Pages scope binding/);
+    docs.delete(`${root}seoTasks/${id}`);
+  }
   const verifiedTask = await seoTaskUpdate({
     id: readyTask.id,
     expectedRevision: completedTask.revision,

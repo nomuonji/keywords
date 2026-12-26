@@ -71,6 +71,81 @@ import { field,FirestoreError,routeFirestoreRequest,firestoreDocumentNameFor } f
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+import { needsLegacyPagesScopeBinding,validateLegacyPagesScopeBinding,verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
+import type { LegacyPagesScopeBinding } from '../packages/commands/src/editorial-legacy-pages-binding.js';
+
+// Synthetic unstarted pending alias (not a previous release). A real exact
+// provider/public-canonical proof is produced only by the internal verifier.
+{
+ const site={id:'scope-fixture',repository:'owner/fixture',productionUrl:'https://fixture.antonbase.com/'};
+ const origin=new URL(site.productionUrl).origin,aliasOrigin='https://fixture.pages.dev';
+ const target=aliasOrigin+'/whisky/one',mapped=origin+'/whisky/one',canonical=mapped+'/',other=origin+'/whisky/two/';
+ const time='2026-12-22T12:00:00Z',now=Date.parse(time),seenAt='2026-12-22T10:00:00Z',capture='2026-12-22T11:00:00Z';
+ const task={id:'old-pending-scope',revision:5,siteId:site.id,repo:site.repository,status:'proposed',targetUrls:[target],
+   history:[{event:'ready',at:seenAt,actor:'fixture',detail:'Initial proposal'},{event:'skipped_cooldown',at:capture,actor:'fixture',detail:'Wait for independent cooldown'}],
+   gitOperationCheckpoint:null,executionClaim:null,resultCommitSha:null,completedAt:null,acceptanceChecks:[],
+   deliveryHandoff:{state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
+   deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null,productionUrl:target,detail:'Pending original receipt'}};
+ const binding:LegacyPagesScopeBinding={version:2,mode:'scope_only',taskId:task.id,sourceTaskRevision:5,
+   siteId:site.id,repository:site.repository,productionUrl:site.productionUrl,
+   observedDeploymentSha:'f'.repeat(40),observedDeploymentAt:seenAt,observedAt:time,aliasOrigin,
+   targets:[{sourceUrl:target,targetUrl:mapped,canonicalUrl:canonical}]};
+ const original=JSON.stringify(task),proof=JSON.stringify(binding);
+ assert.ok(needsLegacyPagesScopeBinding(task,now));
+ assert.deepEqual([...validateLegacyPagesScopeBinding(task,binding,site.id,site.repository,site.productionUrl,now,true)],[[target,mapped]]);
+ assert.throws(()=>validateLegacyPagesScopeBinding(task,binding,site.id,site.repository,site.productionUrl,now+600001,true));
+ assert.throws(()=>validateLegacyPagesScopeBinding(task,binding,site.id,site.repository,site.productionUrl,now,false));
+ const stored={...task,revision:6,deploymentVerification:{...task.deploymentVerification,legacyPagesAliasBinding:binding}};
+ const alias=verifiedLegacyPagesTargets(stored,site.id,site.repository,site.productionUrl,now);
+ assert.equal(alias.mode,'identity_only');assert.deepEqual([...alias.targets],[[target,mapped]]);
+ assert.equal(stored.deploymentVerification.status,'pending');assert.equal(stored.resultCommitSha,null);assert.equal(stored.executionClaim,null);
+ const e=editorialMixedTaskEvidence(stored,site,now)!;assert.ok(e.valid);assert.equal(e.releases.size,0);assert.deepEqual([...e.blocked],[canonicalKey(canonical)]);
+ const row=(url:string)=>({url,observedAt:seenAt,excerptSha:'1'.repeat(64),valueRisk:.22,claimRisk:.15});
+ const queue=[row(canonical),row(other)],raw:any={status:'sampled',inventoryCount:2,capturedAt:capture,queue,
+   visits:queue.map(q=>({key:canonicalKey(q.url),at:seenAt,scoredAt:seenAt,fullSha:'2'.repeat(64),excerptSha:q.excerptSha,valueRisk:q.valueRisk,claimRisk:q.claimRisk,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:capture}})),
+   queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',capturedAt:capture,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+ const doc=(t:any,name=t.id)=>({document:{name:'projects/p/databases/(default)/documents/seoTasks/'+name,fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime:time});
+ let calls=0;
+ const lookup=(row:any)=>siteEditorialWorklist(site.id,site.productionUrl,raw,async query=>{
+   calls++;assert.equal(query.structuredQuery.limit,100);assert.equal(query.structuredQuery.where.fieldFilter.value.stringValue,site.id);return [row];
+ },now,site.repository);
+ const snap=JSON.stringify(raw);
+ assert.equal((await lookup(doc(task))).status,'unavailable');
+ const scoped=await lookup(doc(stored));assert.equal(scoped.status,'site_tasks_verified');
+ assert.deepEqual(scoped.activeReviewQueue,[queue[1]]);assert.deepEqual(scoped.scopedRepairQueue?.counts,{actionable:1,recheck:0,clefPassCurrent:0,held:1});
+ assert.equal(calls,2);assert.equal(JSON.stringify(raw),snap);
+ const cohort=readEditorialCohort([doc(stored)],[site],now);
+ assert.deepEqual(cohort.completeSiteIds,[site.id]);assert.deepEqual([...cohort.bySite.get(site.id)!.blocked],[canonicalKey(mapped)]);
+ assert.equal(cohort.bySite.get(site.id)!.releases.size,0);
+ for(const bad of [
+   {...task,revision:4},{...task,status:'in_progress'},{...task,status:['proposed']},{...task,executionClaim:{actor:'owned'}},
+   {...task,gitOperationCheckpoint:{phase:'started'}},{...task,completedAt:seenAt},{...task,resultCommitSha:'a'.repeat(40)},
+   {...task,acceptanceChecks:[{url:target,containsText:'real assertion'}]},
+   {...task,history:[...task.history,{event:'authorization_denied',at:capture,actor:'fixture',detail:'refused'}]},
+   {...task,history:[...task.history,{event:'worker_claimed',at:capture,actor:'fixture',detail:'previously owned'}]},
+   {...task,targetUrls:[target,target+'/']},{...task,targetUrls:[aliasOrigin+'/whisky/%6Fne']},{...task,targetUrls:[target+'?x=1']},
+   {...task,deliveryHandoff:{...task.deliveryHandoff,state:'push_pending'}},{...task,executionClaim:undefined},
+   {...task,deploymentVerification:{...task.deploymentVerification,status:'verified'}},
+   {...task,deploymentVerification:{...task.deploymentVerification,unknownProof:true}},
+ ])assert.throws(()=>validateLegacyPagesScopeBinding(bad,binding,site.id,site.repository,site.productionUrl,now,true));
+ for(const bad of [
+   {...binding,sourceTaskRevision:3},{...binding,siteId:'elsewhere'},{...binding,repository:'other/repo'},
+   {...binding,taskId:'other-task'},{...binding,productionUrl:'https://other.antonbase.com/'},{...binding,aliasOrigin:'https://other.pages.dev'},
+   {...binding,observedAt:'2026-12-23T12:00:00Z'},{...binding,observedDeploymentSha:'not-a-sha'},
+   {...binding,targets:[{...binding.targets[0],canonicalUrl:'https://other.antonbase.com/whisky/one/'}]},
+   {...binding,targets:[{...binding.targets[0],canonicalUrl:origin+'/whisky/different/'}]},
+   {...binding,targets:[{...binding.targets[0],targetUrl:mapped+'/'}]},
+   {...binding,targets:[...binding.targets,...binding.targets]},{...binding,targets:[]}
+ ]){
+   const invalid={...stored,deploymentVerification:{...stored.deploymentVerification,legacyPagesAliasBinding:bad}};
+   assert.throws(()=>verifiedLegacyPagesTargets(invalid,site.id,site.repository,site.productionUrl,now));
+   assert.equal((await lookup(doc(invalid))).status,'unavailable');
+ }
+ assert.equal((await lookup(doc(stored,'different-task'))).status,'unavailable');
+ assert.equal((await lookup(doc({...stored,revision:7}))).status,'unavailable');
+ assert.equal(JSON.stringify(task),original);assert.equal(JSON.stringify(binding),proof);
+ console.log('Pending Pages scope: exact identity-only hold, no release/grade, strict pending revision/owner/refusal/canonical proof; existing one-query bound');
+}
 
 {
  const origin='https://test.antonbase.com',site='test',url=origin+'/articles/one/',key=canonicalKey(url);
@@ -168,7 +243,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const allSnapshot=JSON.stringify(two);
  const scoped=(rows:any[],input=two)=>siteEditorialWorklist(site,origin,input,async q=>{
    assert.equal(q.structuredQuery.limit,100);
-   assert.deepEqual(q.structuredQuery.select.fields.map((f:any)=>f.fieldPath),['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff']);
+   assert.deepEqual(q.structuredQuery.select.fields.map((f:any)=>f.fieldPath),['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff','id','revision','completedAt','acceptanceChecks']);
    return rows;
  },now,repo);
  const neutral=editorialMixedTaskEvidence(wrong,scope,now)!;
@@ -255,7 +330,7 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.deepEqual(body.structuredQuery.where.fieldFilter,{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:scopes.map(s=>({stringValue:s.id}))}}});
  // No extra queries, no status filter: cancelled, active and verified rows
  // must all share the exact snapshot; the existing mixed100 is still bounded.
- assert.equal(body.structuredQuery.select.fields.length,10);
+ assert.equal(body.structuredQuery.select.fields.length,14);
  assert.throws(()=>editorialCohortQuery(['a','a']));
  const at='2026-12-22T12:00:00Z',now=Date.parse(at);
  const url=scope.productionUrl+'blog/pen-care/',refusal=scope.productionUrl+'blog/refused/',active=scope.productionUrl+'blog/active/';
