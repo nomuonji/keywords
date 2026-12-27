@@ -1,6 +1,6 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
 import { z } from 'zod';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, value } from '../../db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../../db/src/firestore.js';
 import { canonicalKey } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { EDITORIAL_PORTFOLIO_RECEIPT_PATH, readEditorialPortfolioReceipt } from './editorial-portfolio-receipt.js';
@@ -34,8 +34,26 @@ export async function seoPlanningDigestGet(input: unknown) {
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
-      if(editorialWorklist===true && digest.siteId===siteId) digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
-        body=>firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify(body)},scopeSignal!),Date.now(),digest.repository);
+      if(editorialWorklist===true && digest.siteId===siteId) {
+        let taskQueryInit:RequestInit|undefined;
+        digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
+          body=>{
+            const init={method:'POST',body:JSON.stringify(body)};
+            taskQueryInit=init;
+            return firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);
+          },Date.now(),digest.repository,async(source,scope,names)=>{
+            // No extra DB call: bind the complete task snapshot to the actual
+            // routed project/database before a single read-only alias probe.
+            if(!taskQueryInit)return null;
+            const routed=routeFirestoreRequest(':runQuery',taskQueryInit);
+            const expectedParent=firestoreDocumentNameFor(routed,'seoTasks/_scopeProof').slice(0,-'_scopeProof'.length);
+            if(!names.length||!names.every(name=>name.startsWith(expectedParent)&&
+              /^[^/]+$/.test(name.slice(expectedParent.length))))return null;
+            scopeSignal!.throwIfAborted();
+            const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
+            return verifyLivePagesAliasScope(source,scope,scopeSignal!);
+          });
+      }
     }
     return digest;
   } catch (error: any) {

@@ -3,7 +3,40 @@ import { generateKeyPairSync } from 'node:crypto';
 import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT } from '../packages/db/src/firestore.js';
 import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
+import { exactScopeCanonical } from '../packages/commands/src/editorial-live-pages-alias.js';
 import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.js';
+
+
+// Standard HTML parser regression: old handcrafted tokenization failures,
+// implicit/late head, hidden canonical, malformed comments/raw text, Unicode
+// whitespace, duplicate attributes and canonical relations all fail closed.
+{
+ const expected='https://site.example/whisky/one/';
+ const link='<link rel="canonical" href="'+expected+'">';
+ const doc=(s:string)=>'<!doctype html><html><head>'+s+'</head><body><p>x</p></body></html>';
+ assert.equal(exactScopeCanonical(doc(link),expected),true);
+ for(const html of [
+   doc(link+link),doc(link+'<link rel="c&#97;nonical" href="'+expected+'">'),
+   doc(link+'<script>x</script x>'+link+'<script>x</script>'),
+   doc(link+'<!-->'+link+'<!-- -->'),doc(link+'<!--->'+link+'<!-- -->'),
+   doc(link+'<!-- foo --!>'+link+'<!-- -->'),doc(link+'<!-- <!-- '+link+' -->'),
+   doc('<template><template></template>'+link+'</template>'),doc(link+'<template>'+link+'</template>'),
+   doc(link+'<noscript>'+link+'</noscript>'),
+   doc('<link rel="canonical\u00a0" href="'+expected+'">'),
+   doc('<link\u00a0rel="canonical" href="'+expected+'">'),
+   doc('<link rel="canonical" rel="other" href="'+expected+'">'),
+   doc(link+'<base href="https://foreign.example/">'),
+   doc(link+'<meta http-equiv="refresh" content="1;url=https://foreign.example/">'),
+   doc('<link rel="canonical" href="/whisky/one/">'),
+   '<!doctype html><html><body><head>'+link+'</head><p>x</p></body></html>',
+   '<!doctype html><html><head><body>'+link+'</head><p>x</p></body></html>',
+   '<!doctype html><html><head\u00a0>'+link+'</head><body>x</body></html>',
+   '<!doctype html><html>\u00a0<head>'+link+'</head><body>x</body></html>',
+   '<!doctype html><html><head></head><body>'+link+'</body></html>',
+   '<!doctype html><html><head>'+link+'</head><body>x</body>',
+   '<!doctype html><html><head>'+link+'</head><body>'+link+'</body></html>'
+ ])assert.equal(exactScopeCanonical(html,expected),false,html.slice(0,120));
+}
 
 // Deterministic Firestore retry double. Never loads .env or touches production data.
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -92,7 +125,7 @@ try {
 // backoff, rather than returning early while more billed reads can start.
 // All requests use generated fixture credentials and a synthetic fetch.
 {
- const keys=['SITES_FIREBASE_SERVICE_ACCOUNT_JSON','SITES_FIREBASE_PROJECT_ID','FIRESTORE_SINGLE_PROJECT','KEYWORDS_FIRESTORE_RETRY_ATTEMPTS'] as const;
+ const keys=['SITES_FIREBASE_SERVICE_ACCOUNT_JSON','SITES_FIREBASE_PROJECT_ID','FIRESTORE_SINGLE_PROJECT','KEYWORDS_FIRESTORE_RETRY_ATTEMPTS','CLOUDFLARE_ACCOUNT_ID','CLOUDFLARE_API_TOKEN'] as const;
  const saved=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
  const realFetch=globalThis.fetch,realTimeout=AbortSignal.timeout;
  const path='/seoPlanningDigests/synthetic',siteId='synthetic',origin='https://synthetic.antonbase.com',repo='fixture/synthetic',url=origin+'/blog/article/';
@@ -117,7 +150,7 @@ try {
      }).map(([k,v])=>[k,field(v)]))},readTime}));
  };
  let mode='',controller=new AbortController(),dbCalls=0;
- let observed:Array<{kind:'token'|'db';method:string;signal?:AbortSignal|null}>=[];
+ let observed:Array<{kind:'token'|'db'|'provider'|'public';method:string;signal?:AbortSignal|null}>=[];
  let requestedTimeouts:number[]=[],observedTaskLimits:number[]=[];
  const timeout=()=>controller.abort(new DOMException('fixture deadline','TimeoutError'));
  const pending=(signal?:AbortSignal|null)=>new Promise<never>((_,reject)=>{
@@ -132,11 +165,54 @@ try {
  };
  const isTimeout=(e:unknown)=>e instanceof DOMException&&e.name==='TimeoutError';
  const tokenBody={access_token:'scope-fixture',expires_in:3600};
+ const cfAlias='synthetic.pages.dev',aliasTarget='https://'+cfAlias+'/blog/other';
+ const aliasRow=(foreignDb=false,held=false)=>{
+   const readTime=new Date().toISOString(),src=held?'https://'+cfAlias+'/blog/article':aliasTarget;
+   const t={siteId,repo,status:'proposed',targetUrls:[src],resultCommitSha:null,executionClaim:null,gitOperationCheckpoint:null,
+     history:[{event:'ready',at:readTime,actor:'fixture',detail:'legacy old target'}],
+     deliveryHandoff:{state:'none',validationSummary:'',lastError:'',updatedAt:null,handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
+     deploymentVerification:{status:'pending',productionUrl:src,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
+   return [{document:{name:'projects/fixture-'+(foreignDb?'wrong':mode)+'/databases/(default)/documents/seoTasks/legacy',
+     fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime}];
+ };
+ const providerProject=()=>({id:'a0000000-0000-0000-0000-000000000001',name:'synthetic',subdomain:cfAlias,
+   domains:[cfAlias,'synthetic.antonbase.com'],source:{type:'github',config:{owner:'fixture',repo_name:'synthetic'}},
+   production_branch:'main',canonical_deployment:{id:'a0000000-0000-0000-0000-000000000002',environment:'production',
+     is_skipped:false,latest_stage:{name:'deploy',status:'success',ended_on:new Date(Date.now()-1000).toISOString()},
+     deployment_trigger:{type:'github:push',metadata:{branch:'main',commit_hash:'a'.repeat(40),commit_dirty:false}}}});
+ const docHtml=(canonical:string)=>'<!doctype html><html><head><link rel="canonical" href="'+canonical+'"></head><body><p>fixture</p></body></html>';
  const quotaBody={error:{status:'RESOURCE_EXHAUSTED',message:'Quota exceeded for daily free-tier reads'}};
  const assertSameSignal=()=>assert.ok(observed.every(x=>x.signal===controller.signal));
  try{
    globalThis.fetch=async(input,init)=>{
      const u=String(input),token=u==='https://oauth2.googleapis.com/token',signal=init?.signal;
+     if(mode.startsWith('routeAlias')&&u.startsWith('https://api.cloudflare.com/client/v4/accounts/fixture-account/pages/projects')){
+       observed.push({kind:'provider',method:init?.method??'GET',signal});
+       assert.equal(init?.method,'GET');assert.equal(init?.redirect,'error');assert.equal(new Headers(init?.headers).get('authorization'),'Bearer fixture-cf-token');
+       if(mode==='routeAliasProvider429')return Response.json({success:false},{status:429});
+       if(mode==='routeAliasTimeout')return pending(signal);
+       const project=providerProject();
+       if(u.includes('?')){
+         assert.ok(u.endsWith('/pages/projects?page=1&per_page=10'));
+         if(mode==='routeAliasWrongRepo')project.source.config.repo_name='different';
+         const list=mode==='routeAliasAmbiguous'?[project,{...project,name:'other',subdomain:'other.pages.dev',domains:[cfAlias.toUpperCase()]}]:[project];
+         return Response.json({success:true,result:list,result_info:{page:1,per_page:10,count:list.length,total_count:list.length,total_pages:1}});
+       }
+       assert.ok(u.endsWith('/pages/projects/synthetic'));
+       if(mode==='routeAliasWrongCommit')project.canonical_deployment.deployment_trigger.metadata.commit_dirty=true;
+       return Response.json({success:true,result:project});
+     }
+     if(mode.startsWith('routeAlias')&&(u.startsWith('https://'+cfAlias+'/')||u.startsWith(origin+'/'))){
+       observed.push({kind:'public',method:init?.method??'GET',signal});
+       assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');assert.equal(new Headers(init?.headers).get('authorization'),null);
+       if(mode==='routeAliasPublic429')return new Response('',{status:429});
+       const target=mode==='routeAliasHold'?url:origin+'/blog/other/';
+       const oldTarget=mode==='routeAliasHold'?'https://'+cfAlias+'/blog/article':aliasTarget;
+       if(u===oldTarget)return new Response(null,{status:308,headers:{location:mode==='routeAliasBadRedirect'?'/blog/different/':new URL(oldTarget).pathname+'/'}});
+       assert.ok(u===oldTarget+'/'||u===target);
+       const canonical=mode==='routeAliasBadCanonical'?'https://foreign.example/blog/other/':target;
+       return new Response(docHtml(canonical),{status:200,headers:{'content-type':'text/html; charset=utf-8',link:mode==='routeAliasBadHeader'?'<'+target+'>; rel="canonical"':'<https://fonts.googleapis.com>; rel="preconnect"'}});
+     }
      assert.ok(token||u.startsWith('https://firestore.googleapis.com/'));
      observed.push({kind:token?'token':'db',method:init?.method??'GET',signal});
      if(token){
@@ -158,6 +234,7 @@ try {
      // remains a daily circuit; timeout cannot invent a daily quota from a failed parse.
      if(mode==='dailyRace')return {ok:false,status:429,clone:()=>({json:async()=>{timeout();return quotaBody;}})} as unknown as Response;
      if(mode==='routeMissing')return Response.json({}, {status:404});
+     if(mode.startsWith('routeAlias'))return Response.json(u.endsWith(':runQuery')?aliasRow(mode==='routeAliasForeignDb',mode==='routeAliasHold'):digestDoc());
      if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows(mode.startsWith('routeCount')?Number(mode.slice('routeCount'.length)):1):digestDoc());
      return Response.json({ok:true});
    };
@@ -231,6 +308,35 @@ try {
        assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[]);
      }
    }
+   process.env.CLOUDFLARE_ACCOUNT_ID='fixture-account';process.env.CLOUDFLARE_API_TOKEN='fixture-cf-token';
+   for(const [name,provider,publicCount,success] of [
+     ['routeAliasGood',2,3,true],['routeAliasHold',2,3,true],
+     ['routeAliasForeignDb',0,0,false],['routeAliasWrongRepo',1,0,false],['routeAliasAmbiguous',1,0,false],
+     ['routeAliasWrongCommit',2,0,false],['routeAliasProvider429',1,0,false],['routeAliasTimeout',1,0,false],
+     ['routeAliasPublic429',2,1,false],['routeAliasBadRedirect',2,1,false],
+     ['routeAliasBadCanonical',2,2,false],['routeAliasBadHeader',2,2,false],
+   ] as const){
+     reset(name);
+     const scoped=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+     assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
+     assert.deepEqual(observedTaskLimits,[200]);
+     assert.equal(observed.filter(x=>x.kind==='provider').length,provider,name);
+     assert.equal(observed.filter(x=>x.kind==='public').length,publicCount,name);
+     if(success){
+       assert.equal(scoped.editorialWorklist.status,'site_tasks_verified',name);
+       assert.equal(scoped.editorialWorklist.scopedRepairQueue.counts.held,name==='routeAliasHold'?1:0,name);
+       assert.equal(scoped.editorialWorklist.activeReviewQueue.length,name==='routeAliasHold'?0:1,name);
+     }else{
+       assert.equal(scoped.editorialWorklist.status,'unavailable',name);
+       assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[],name);
+     }
+   }
+   reset('routeAliasOrdinary');
+   const aliasOrdinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
+   assert.ok(aliasOrdinary.editorialTriage);assert.equal(aliasOrdinary.editorialWorklist,undefined);
+   assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);
+   assert.equal(observed.filter(x=>x.kind==='provider'||x.kind==='public').length,0);
+   console.log('Live Pages alias scope: existing GET, same 2 DB reads and shared deadline, exact provider/canonical/parent, one held alias only and no writes passed');
    reset('routeQueryTimeout');
    const queryTimeout=await seoPlanningDigestGet({siteId,editorialWorklist:true});
    assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);

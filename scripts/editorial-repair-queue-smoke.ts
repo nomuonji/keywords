@@ -512,6 +512,60 @@ for(const bad of [
   assert.deepEqual(late.scopedRepairQueue?.counts,expected(0,3,1,2));
   const lateAlias=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[...manyRows,row('foreign',{...task,targetUrls:['https://foreign.pages.dev/library/a/']})],time+500,repository);
   if(lateAlias.status!=='unavailable')throw Error('expected late alias hold');assert.equal(lateAlias.reason,'scope_or_alias');
+  // Live scope identity can only add a hold from the complete snapshot. It
+  // may not create a release, mutate raw evidence, or suppress other owners.
+  const legacyUrl='https://books-old.pages.dev/library/b';
+  const legacy={...task,status:'proposed',targetUrls:[legacyUrl],resultCommitSha:null,executionClaim:null,
+    gitOperationCheckpoint:null,history:[{event:'ready',at:capturedAt,actor:'fixture',detail:'old target planning'}],
+    deliveryHandoff:{state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
+    deploymentVerification:{status:'pending',productionUrl:legacyUrl,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
+  let calls=0;
+  const oldProof=async(source:string,site:{id:string;repository:string;productionUrl:string},names:readonly string[])=>{
+    calls++;assert.equal(source,legacyUrl);assert.deepEqual(site,{id,repository,productionUrl:siteOrigin});
+    assert.equal(names.length,1);return urls[1];
+  };
+  const before=JSON.stringify({raw,legacy});
+  const recovered=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('legacy',legacy)],time+500,repository,oldProof);
+  assert.equal(calls,1);assert.equal(recovered.status,'site_tasks_verified');
+  assert.deepEqual(recovered.scopedRepairQueue?.counts,expected(1,2,1,2));
+  assert.deepEqual(recovered.activeReviewQueue.map(q=>q.url),[urls[0]]);
+  assert.equal(JSON.stringify({raw,legacy}),before);
+  // A fresh lookup cannot resurrect other ownership. Aliased target remains
+  // held even if a separate genuine completed receipt exists for that URL.
+  calls=0;
+  const otherOwner=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('legacy',legacy),row('owner',{...task,targetUrls:[urls[0]]})],
+    time+500,repository,async()=>{calls++;return urls[1];});
+  assert.equal(calls,1);assert.equal(otherOwner.status,'site_tasks_verified');assert.deepEqual(otherOwner.activeReviewQueue,[]);
+  for(const bad of [
+    {...legacy,repo:'foreign/repo'},{...legacy,siteId:'foreign'},{...legacy,status:'in_progress'},
+    {...legacy,executionClaim:{runId:'active'}},{...legacy,gitOperationCheckpoint:{phase:'refused'}},
+    {...legacy,resultCommitSha:'b'.repeat(40)},{...legacy,deliveryHandoff:{...legacy.deliveryHandoff,state:'handed_off'}},
+    {...legacy,history:[...legacy.history,{event:'worker_operation_refused',at:readAt,actor:'fixture',detail:'refused'}]},
+    {...legacy,history:[...legacy.history,{event:'unknown',at:readAt,actor:'fixture',detail:'unknown'}]},
+    {...legacy,history:[...legacy.history,{event:'ready',at:'not-a-date',actor:'fixture',detail:'invalid'}]},
+    {...legacy,targetUrls:['https://books-old.pages.dev/library/%62']},
+    {...legacy,targetUrls:[legacyUrl+'?q=x']},{...legacy,targetUrls:[legacyUrl,urls[0]]},
+    {...legacy,deploymentVerification:{...legacy.deploymentVerification,checkedAt:readAt}},
+    {...legacy,deploymentVerification:{...legacy.deploymentVerification,legacyPagesAliasBinding:{fake:true}}}
+  ]){
+    calls=0;
+    const denied=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('bad',bad)],time+500,repository,async()=>{calls++;return urls[1];});
+    assert.equal(calls,0);assert.equal(denied.status,'unavailable');assert.deepEqual(denied.activeReviewQueue,[]);
+  }
+  for(const rows of [
+    [row('legacy',legacy),row('otherlegacy',legacy)],
+    [row('legacy',legacy),row('unknown',{...task,status:'unknown'})],
+    [row('legacy',legacy),row('wrongrepo',{...task,repo:'foreign/repo'})],
+    [row('legacy',legacy),row('legacy',legacy)],
+    [...Array.from({length:199},(_,i)=>row('more'+i,task)),row('legacy',legacy)]
+  ]){
+    calls=0;const denied=await siteEditorialWorklist(id,siteOrigin,raw,async()=>rows,time+500,repository,async()=>{calls++;return urls[1];});
+    assert.equal(calls,0);assert.equal(denied.status,'unavailable');assert.deepEqual(denied.activeReviewQueue,[]);
+  }
+  for(const result of [null,'https://foreign.example/library/b/',urls[0],urls[1]+'?q=1']){
+    calls=0;const denied=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('legacy',legacy)],time+500,repository,async()=>{calls++;return result;});
+    assert.equal(calls,1);assert.equal(denied.status,'unavailable');
+  }
   const lateDuplicate=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[...manyRows,manyRows[0]],time+500,repository);
   if(lateDuplicate.status!=='unavailable')throw Error('expected late duplicate hold');assert.equal(lateDuplicate.reason,'duplicate_doc');
   assert.deepEqual(readEditorialRepairRouting(raw,canonicalKey,time).counts,base.counts);
