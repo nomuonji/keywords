@@ -1229,7 +1229,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
   const v2RunAssessed=new Set(offlineAll?.previouslyAssessedExcerptShas);
   // Only bounded codes, never an upstream body or URL.
   const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const pilot=draftV2?.mode==='offline-target-pilot'?draftV2.context:options.reviewedPilot;
     if(options.reviewedPilot&&(!isReviewedPilotContext(options.reviewedPilot)||draftV2||options.reviewedPilot.entry.origin!==origin||!config.budgetDay))throw Error('inactive_sample_policy');
@@ -1507,7 +1507,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           remember(s.url,{...old});
           qmap.set(k,{...q,observedAt:capturedAt});base.reused!++;
         },(group,answers)=>{
-          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);}
+          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
+            options.onFreshPublicScore?.({url:s.url,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:answers[i].valueRisk,claimRisk:answers[i].claimRisk});}
           base.scored+=group.length;if(releasePriority)base.releasePrioritySingletonScored!+=group.length;
         },(group,failure)=>{
           for(const s of group){history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
@@ -1611,6 +1612,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // Do not let an older/mismatched provider replace a known historic v3 receipt.
             if(options.queueRouting&&!rubric&&history.get(canonicalKey(s.url))?.scoreRubricVersion===CLEF_REPAIR_RUBRIC)continue;
             store(s.url,s,answers[i].valueRisk,answers[i].claimRisk,capturedAt,rubric);
+            // Observation only. V1 review semantics and old/cached accounting stay unchanged.
+            if(rubric&&json.cached===false&&Number.isSafeInteger(json.inputTokens)&&json.inputTokens>0&&
+              json.estimatedNeurons===json.inputTokens*3455/1_000_000)
+              options.onFreshPublicScore?.({url:s.url,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:answers[i].valueRisk,claimRisk:answers[i].claimRisk});
           }
           transientFailures=0;
           // A syntactically valid advisory reply may come from an older or
