@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-27",
-  "generatedAt": "2026-12-26T23:07:19.638Z",
+  "date": "2026-12-28",
+  "generatedAt": "2026-12-27T23:20:02.709Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,19 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 314
+    "historicObservations": 321
   },
   "warnings": [
     {
-      "genreId": "210904",
-      "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "111427",
-      "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "101115",
+      "genreId": "112919",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,16 +26,20 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "100003",
+      "genreId": "112824",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "111427",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "100002",
       "reason": "unsupported_subgenre"
     },
     {
       "genreId": "100000",
       "reason": "Rakuten upstream HTTP 400"
-    },
-    {
-      "genreId": "101954",
-      "reason": "unsupported_subgenre"
     }
   ],
   "observations": [
@@ -20383,6 +20379,485 @@
         "previousDate": "2026-12-26",
         "sameItemCount": 4,
         "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "100005",
+      "rootName": "花・ガーデン・DIY",
+      "genreId": "100012",
+      "genreName": "ガーデニング・農業",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "haige:10016998",
+          "rank": 1
+        },
+        {
+          "itemCode": "greatest-ec:10000325",
+          "rank": 2
+        },
+        {
+          "itemCode": "haige:10016724",
+          "rank": 3
+        },
+        {
+          "itemCode": "haige:10016562",
+          "rank": 4
+        },
+        {
+          "itemCode": "mengfan:10000514",
+          "rank": 5
+        },
+        {
+          "itemCode": "psychicreader:10000127",
+          "rank": 6
+        },
+        {
+          "itemCode": "jesimaik:10000128",
+          "rank": 7
+        },
+        {
+          "itemCode": "kannichisyoji:10002451",
+          "rank": 8
+        },
+        {
+          "itemCode": "haige:10016970",
+          "rank": 9
+        },
+        {
+          "itemCode": "auc-tradingtrade:10004311",
+          "rank": 10
+        },
+        {
+          "itemCode": "haigeplus:10000075",
+          "rank": 11
+        },
+        {
+          "itemCode": "johkou:10000038",
+          "rank": 12
+        },
+        {
+          "itemCode": "haige:10015587",
+          "rank": 13
+        },
+        {
+          "itemCode": "honda-walk:10050533",
+          "rank": 14
+        },
+        {
+          "itemCode": "secondcircle:10000078",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "503190",
+      "rootName": "車用品・バイク用品",
+      "genreId": "503249",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "nankai-brand-shop:10005028",
+          "rank": 1
+        },
+        {
+          "itemCode": "forthon:10001303",
+          "rank": 2
+        },
+        {
+          "itemCode": "showup:10000917",
+          "rank": 3
+        },
+        {
+          "itemCode": "tokyodigimart:10000095",
+          "rank": 4
+        },
+        {
+          "itemCode": "cocohi-nata:10270617",
+          "rank": 5
+        },
+        {
+          "itemCode": "autostyle:16369809",
+          "rank": 6
+        },
+        {
+          "itemCode": "webike-rb:26683087",
+          "rank": 7
+        },
+        {
+          "itemCode": "chuhatsu:10000000",
+          "rank": 8
+        },
+        {
+          "itemCode": "autostyle:16938945",
+          "rank": 9
+        },
+        {
+          "itemCode": "lien0305:10003398",
+          "rank": 10
+        },
+        {
+          "itemCode": "polapola:10000121",
+          "rank": 12
+        },
+        {
+          "itemCode": "kumazou:10054673",
+          "rank": 13
+        },
+        {
+          "itemCode": "kumazou:10054675",
+          "rank": 14
+        },
+        {
+          "itemCode": "paragon78:10002500",
+          "rank": 15
+        },
+        {
+          "itemCode": "niconico0713:10000430",
+          "rank": 16
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-05",
+        "sameItemCount": 2,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "100939",
+      "rootName": "美容・コスメ・香水",
+      "genreId": "100960",
+      "genreName": "ボディケア",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "cetaphil-official-gkk:10000124",
+          "rank": 1
+        },
+        {
+          "itemCode": "mtgec-beauty:10002594",
+          "rank": 2
+        },
+        {
+          "itemCode": "baumjapan:10000029",
+          "rank": 3
+        },
+        {
+          "itemCode": "cetaphil-official-gkk:10000127",
+          "rank": 4
+        },
+        {
+          "itemCode": "ho-br:10002146",
+          "rank": 5
+        },
+        {
+          "itemCode": "yuri-iro:10000003",
+          "rank": 6
+        },
+        {
+          "itemCode": "r-labo:10000032",
+          "rank": 7
+        },
+        {
+          "itemCode": "sk-ii:10003865",
+          "rank": 8
+        },
+        {
+          "itemCode": "hetras:10000001",
+          "rank": 9
+        },
+        {
+          "itemCode": "tsuruha:10089844",
+          "rank": 10
+        },
+        {
+          "itemCode": "mbtt:10000020",
+          "rank": 11
+        },
+        {
+          "itemCode": "akol:10000610",
+          "rank": 12
+        },
+        {
+          "itemCode": "organicscience:10000033",
+          "rank": 13
+        },
+        {
+          "itemCode": "tokyo-giftgarage:10009137",
+          "rank": 14
+        },
+        {
+          "itemCode": "organicscience:10000000",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "551177",
+      "rootName": "メンズファッション",
+      "genreId": "551186",
+      "genreName": "その他",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "funny-western:10011893",
+          "rank": 1
+        },
+        {
+          "itemCode": "stylife:15396490",
+          "rank": 2
+        },
+        {
+          "itemCode": "stylife:15396489",
+          "rank": 3
+        },
+        {
+          "itemCode": "vector-prima:10256509",
+          "rank": 4
+        },
+        {
+          "itemCode": "deff2008:10036796",
+          "rank": 5
+        },
+        {
+          "itemCode": "colantotte-official:10000230",
+          "rank": 6
+        },
+        {
+          "itemCode": "jumblestore:38901180",
+          "rank": 7
+        },
+        {
+          "itemCode": "ypeace2015:10101895",
+          "rank": 8
+        },
+        {
+          "itemCode": "jumblestore:38675801",
+          "rank": 9
+        },
+        {
+          "itemCode": "narukimar:11189367",
+          "rank": 10
+        },
+        {
+          "itemCode": "realmoon:10002850",
+          "rank": 11
+        },
+        {
+          "itemCode": "mansaido-web:10014024",
+          "rank": 12
+        },
+        {
+          "itemCode": "colantotte-official:10000197",
+          "rank": 13
+        },
+        {
+          "itemCode": "fanatics-store:10366970",
+          "rank": 14
+        },
+        {
+          "itemCode": "jumblestore:38727637",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "112493",
+      "rootName": "楽器・音響機器",
+      "genreId": "204228",
+      "genreName": "DJ機器",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "shimamuragakki:10078763",
+          "rank": 1
+        },
+        {
+          "itemCode": "ikeshibu:10118154",
+          "rank": 2
+        },
+        {
+          "itemCode": "ikebe:10249011",
+          "rank": 3
+        },
+        {
+          "itemCode": "shimamuragakki:10228339",
+          "rank": 4
+        },
+        {
+          "itemCode": "mikidj:10015214",
+          "rank": 5
+        },
+        {
+          "itemCode": "shimamuragakki:10249372",
+          "rank": 6
+        },
+        {
+          "itemCode": "mikidj:10021683",
+          "rank": 7
+        },
+        {
+          "itemCode": "ikeshibu:10118113",
+          "rank": 8
+        },
+        {
+          "itemCode": "auc-mhfriend:10133348",
+          "rank": 9
+        },
+        {
+          "itemCode": "formira88:10754563",
+          "rank": 10
+        },
+        {
+          "itemCode": "ikebe:10141393",
+          "rank": 11
+        },
+        {
+          "itemCode": "onlyons:10082607",
+          "rank": 12
+        },
+        {
+          "itemCode": "diskunionrack:10000597",
+          "rank": 13
+        },
+        {
+          "itemCode": "ikebe:10192113",
+          "rank": 14
+        },
+        {
+          "itemCode": "r-kojima:11128893",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 17 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-shopsmart:10058967",
+          "rank": 1
+        },
+        {
+          "itemCode": "k-uniform-original:10004350",
+          "rank": 2
+        },
+        {
+          "itemCode": "irodori-gift:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 4
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-27",
+        "sameItemCount": 4,
+        "denominator": 4
+      }
+    },
+    {
+      "date": "2026-12-28",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Sun, 27 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "denitshop-r:10006105",
+          "rank": 1
+        },
+        {
+          "itemCode": "denitshop-r:10010412",
+          "rank": 2
+        },
+        {
+          "itemCode": "e-kurashi:10047329",
+          "rank": 3
+        },
+        {
+          "itemCode": "souplesse:10001478",
+          "rank": 4
+        },
+        {
+          "itemCode": "growthstore:10000482",
+          "rank": 5
+        },
+        {
+          "itemCode": "chohou:10000093",
+          "rank": 6
+        },
+        {
+          "itemCode": "kounotorinodvd:10009115",
+          "rank": 7
+        },
+        {
+          "itemCode": "skyblue-:10000269",
+          "rank": 8
+        },
+        {
+          "itemCode": "skyworthshop:10000000",
+          "rank": 9
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 10
+        },
+        {
+          "itemCode": "rcmdse:17347749",
+          "rank": 11
+        },
+        {
+          "itemCode": "kounotorinodvd:10007789",
+          "rank": 12
+        },
+        {
+          "itemCode": "brightonshop:10000296",
+          "rank": 13
+        },
+        {
+          "itemCode": "e-kurashi:10047330",
+          "rank": 14
+        },
+        {
+          "itemCode": "biccamera:14719515",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-27",
+        "sameItemCount": 5,
+        "denominator": 15
       }
     }
   ]
