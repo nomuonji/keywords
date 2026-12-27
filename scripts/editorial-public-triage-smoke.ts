@@ -580,6 +580,293 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
  console.log('Bungu stores hub: actual 101 URLs, 87 articles retained, no hub model slot, existing budget/held/visit evidence preserved');
 }
 
+// The 2026-12-27 public Qualification Wiki sitemap has 178 distinct URLs.
+// Nine exact /docs/<category>/ routes are MDX CategoryLanding indexes using the
+// same index-ready listing component at source commit 3489aa528e09325f1d1e724a9b64c897745e5897.
+// /docs/intro/ is prose; all detail, comparison and blog routes remain unchanged.
+{
+  const site='https://shikaku.antonbase.com';
+  const categorySlugs=['business','creative','etc','industry','legal-accounting','lifestyle','medical-welfare','safety-environment','technology'];
+  const hubs=categorySlugs.map(slug=>site+'/docs/'+slug+'/');
+  const sitemap=[
+    "/birumen-shikaku/",
+    "/blog/",
+    "/blog/mos-qualification-guide/",
+    "/blog/smartphone-repair-qualification/",
+    "/cloud-shikaku-hikaku/",
+    "/denki-shoubou-chigai/",
+    "/juken-shikaku/",
+    "/kikenbutsu-kou-juken-shikaku/",
+    "/kikenbutsu-otsu4-kou-chigai/",
+    "/kouri-shikaku/",
+    "/methodology/",
+    "/qualifications/",
+    "/seo-shikaku/",
+    "/shikaku-hikaku/",
+    "/shikaku-shigoto/",
+    "/shoubou-kou4-juken-shikaku/",
+    "/docs/business/",
+    "/docs/business/Finance/bunseki/google-analytics-individual-qualification-gaiq/",
+    "/docs/business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu/",
+    "/docs/business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi/",
+    "/docs/business/Finance/shouken-gaimuin-ni-shu/",
+    "/docs/business/Finance/yoshin/kashikin-gyoumu-toriatsukai-shuninsha/",
+    "/docs/business/General/hisho-ginou-kentei/",
+    "/docs/business/General/web-kaisekishi-basic/",
+    "/docs/business/Health/anzen-eisei/daiichi-shu-eisei-kanrisha/",
+    "/docs/business/Health/kenkou/mental-health-management-kentei-ii-shu/",
+    "/docs/business/HR/jitsumu/mos-powerpoint-associate/",
+    "/docs/business/HR/jitsumu/shouken-gaimuin-isshu/",
+    "/docs/business/Legal/houritsu/business-jitsumu-houmu-kentei/",
+    "/docs/business/Management/keiei/chuushoukigyou-shindanshi/",
+    "/docs/business/Marketing/hanbaishi-retail-marketing-kentei/",
+    "/docs/business/Marketing/hubspot-inbound-marketing/",
+    "/docs/business/Marketing/koukoku/yahoo-koukoku-nintei-shikaku-kensaku/",
+    "/docs/business/Marketing/seo-kentei-2kyuu/",
+    "/docs/creative/",
+    "/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/",
+    "/docs/creative/Design/shikisai-kentei-uckyuu/",
+    "/docs/creative/Design/shikisai/color-coordinator-kentei-3kyuu/",
+    "/docs/creative/Design/shikisai/shikisai-kentei-3kyuu/",
+    "/docs/creative/Media/gijutsu/butai-kikou-chousei-ginoushi-2kyuu/",
+    "/docs/creative/Media/kousei/nippon-go-kentei-2kyuu/",
+    "/docs/creative/shikisai-kentei/",
+    "/docs/creative/youtube-nintei-content-growth/",
+    "/docs/etc/",
+    "/docs/etc/General/anzen/forklift-tokubetsu-kyouiku-1t-miman-shuuryou/",
+    "/docs/etc/General/butsuryuu/tsuukanshi/",
+    "/docs/etc/General/daini-shu-denki-koujishi/",
+    "/docs/etc/General/e-shikaku-jdla/",
+    "/docs/etc/General/g-kentei-jdla/",
+    "/docs/etc/General/iaap-was/",
+    "/docs/etc/General/riyoushi-biyoushi-kokka-shiken/",
+    "/docs/etc/General/shidou/nesta-pft/",
+    "/docs/industry/",
+    "/docs/industry/Construction/kenchiku-sekisanshi/",
+    "/docs/industry/Construction/sekkei/ichikyuu-kenchikushi/",
+    "/docs/industry/Construction/sekkei/kenchiku-cad-kentei-2kyuu/",
+    "/docs/industry/Construction/sekkei/nikyuu-kenchikushi/",
+    "/docs/industry/Construction/shiage/sakan-ginoushi-2kyuu/",
+    "/docs/industry/Construction/shikou/1kyuu-kenchiku-shikou-kanri-gishi/",
+    "/docs/industry/Construction/sokuryou/sokuryoushi/",
+    "/docs/industry/Construction/sokuryou/sokuryoushiho/",
+    "/docs/industry/Construction/tobi-ginoushi-2kyuu/",
+    "/docs/industry/General/bousui-shikou-ginoushi-2kyuu/",
+    "/docs/industry/General/denken-isshu/",
+    "/docs/industry/General/denken-ni-shu/",
+    "/docs/industry/General/setsubi/1kyuu-denki-kouji-shikou-kanri-gishi/",
+    "/docs/industry/Manufacturing/seibi/jitensha-anzen-seibishi/",
+    "/docs/industry/Manufacturing/seibi/jitensha-gishi/",
+    "/docs/industry/Safety/kanri/kanri-gyoumu-shuninsha/",
+    "/docs/industry/Safety/kanri/mansion-kanrishi/",
+    "/docs/intro/",
+    "/docs/legal-accounting/",
+    "/docs/legal-accounting/Accounting/kaikei/nisshou-boki-2kyuu-3kyuu-1kyuu/",
+    "/docs/legal-accounting/Accounting/kaikei/zeirishi/",
+    "/docs/legal-accounting/Accounting/kounin-kaikeishi/",
+    "/docs/legal-accounting/General/kensetsu/kensetsugyou-keirishi-1kyuu/",
+    "/docs/legal-accounting/General/tochi-kaoku-chousashi/",
+    "/docs/legal-accounting/Legal/chizai/benrishi/",
+    "/docs/legal-accounting/Legal/shigyou/gyousei-shoshi/",
+    "/docs/legal-accounting/Legal/shigyou/shihou-shoshi/",
+    "/docs/lifestyle/",
+    "/docs/lifestyle/Culture/bijutsu-kentei-2kyuu/",
+    "/docs/lifestyle/Food/chouri/chourishi/",
+    "/docs/lifestyle/Food/oniku-kentei-2kyuu/",
+    "/docs/lifestyle/General/sensuishi/",
+    "/docs/lifestyle/Health/kenkou/hakkou-kentei/",
+    "/docs/lifestyle/Health/kenkou/yasai-sommelier/",
+    "/docs/lifestyle/Language/eigo/eiken-jun1kyuu/",
+    "/docs/lifestyle/Language/eigo/toefl-ibt-80/",
+    "/docs/lifestyle/Language/eigo/toeic-l-r-800/",
+    "/docs/lifestyle/Language/topik-ii-kankoku-go-4kyuu/",
+    "/docs/medical-welfare/",
+    "/docs/medical-welfare/hoikushi-kokka-shiken/",
+    "/docs/medical-welfare/iryou-hisho-ginou-kentei-2kyuu/",
+    "/docs/medical-welfare/kangoshi/",
+    "/docs/medical-welfare/kanri-eiyoushi/",
+    "/docs/medical-welfare/Medical/kyuukyuu-kyuumeishi/",
+    "/docs/medical-welfare/rigaku-ryouhoushi/",
+    "/docs/medical-welfare/shinryou-jouhou-kanrishi/",
+    "/docs/medical-welfare/touroku-hanbaisha/",
+    "/docs/medical-welfare/Welfare/kaigo/kaigo-fukushishi/",
+    "/docs/medical-welfare/Welfare/kaigo/kaigo-shien-senmonin-care-manager/",
+    "/docs/medical-welfare/Welfare/shakai-fukushishi/",
+    "/docs/medical-welfare/yakuzaishi/",
+    "/docs/safety-environment/",
+    "/docs/safety-environment/Environment/jumokui/",
+    "/docs/safety-environment/Environment/kagaku/kikenbutsu-toriatsukaisha-koushu/",
+    "/docs/safety-environment/Environment/kagaku/kikenbutsu-toriatsukaisha-otsushu-4rui/",
+    "/docs/safety-environment/Environment/kagaku/kikenbutsu-toriatsukaisha/",
+    "/docs/safety-environment/General/ashiba-no-kumitatetou-sagyou-shuninsha/",
+    "/docs/safety-environment/General/bousaishi/",
+    "/docs/safety-environment/General/gogaku/nippon-go-kyoushi-yousei-kouza-420-jikan-shuuryou/",
+    "/docs/safety-environment/General/shisetsu/koushu-bouka-kanrisha/",
+    "/docs/safety-environment/Safety/bousai/shoubou-setsubishi-koushu-4rui/",
+    "/docs/technology/",
+    "/docs/technology/Construction/daini-shu-reitou-kikai-sekininsha/",
+    "/docs/technology/Construction/denki/daiichi-shu-denki-koujishi/",
+    "/docs/technology/Construction/denki/daisan-shu-denki-shunin-gijutsusha/",
+    "/docs/technology/Construction/nintei-denki-kouji-juujisha/",
+    "/docs/technology/Data/toukei/toukei-kentei-2kyuu/",
+    "/docs/technology/Development/ajairu/professional-scrum-master-i-psm-i/",
+    "/docs/technology/Development/ajairu/scrum-master-csm/",
+    "/docs/technology/Development/gitlab-certified-associate/",
+    "/docs/technology/Development/google-ux-design-certificate/",
+    "/docs/technology/Development/kaihatsu/ruby-gijutsusha-nintei-gold/",
+    "/docs/technology/Development/kaihatsu/ruby-gijutsusha-nintei-silver/",
+    "/docs/technology/General/aws-certification-path/",
+    "/docs/technology/General/aws-cloud-practitioner/",
+    "/docs/technology/General/aws-nintei-solution-architect-associate/",
+    "/docs/technology/General/aws-security-specialty/",
+    "/docs/technology/General/bi/power-bi-data-analyst/",
+    "/docs/technology/General/ccna/",
+    "/docs/technology/General/cisa/",
+    "/docs/technology/General/cisco-cyberops-associate/",
+    "/docs/technology/General/cism/",
+    "/docs/technology/General/cissp/",
+    "/docs/technology/General/crm/salesforce-nintei-administrator/",
+    "/docs/technology/General/crm/salesforce-platform-app-builder/",
+    "/docs/technology/General/crowd-neitibu/cka/",
+    "/docs/technology/General/crowd-neitibu/ckad/",
+    "/docs/technology/General/crowd/aws-data-analytics-specialty/",
+    "/docs/technology/General/crowd/aws-developer-associate/",
+    "/docs/technology/General/crowd/aws-solutions-architect-professional/",
+    "/docs/technology/General/crowd/aws-sysops-administrator/",
+    "/docs/technology/General/crowd/azure-administrator-az-104/",
+    "/docs/technology/General/crowd/azure-fundamentals/",
+    "/docs/technology/General/crowd/azure-solutions-architect-expert-az-305/",
+    "/docs/technology/General/crowd/cka-kubernetes-admin/",
+    "/docs/technology/General/crowd/cks-kubernetes-security/",
+    "/docs/technology/General/crowd/google-cloud-associate-cloud-engineer/",
+    "/docs/technology/General/crowd/google-professional-cloud-architect/",
+    "/docs/technology/General/crowd/hashicorp-terraform-associate/",
+    "/docs/technology/General/daisankyuu-rikujou-tokushu-musen-gishi/",
+    "/docs/technology/General/digital/it-passport-i-pass/",
+    "/docs/technology/General/google-cloud-digital-leader/",
+    "/docs/technology/General/google-professional-cloud-security-engineer/",
+    "/docs/technology/General/gyoumu-kaizen/servicenow-csa/",
+    "/docs/technology/General/html5-professional-nintei-level-1/",
+    "/docs/technology/General/jouhou-security-management-sg/",
+    "/docs/technology/General/jouhou-shori-anzen-kakuho-shienshi/",
+    "/docs/technology/General/kihon-jouhou-gijutsusha-fe/",
+    "/docs/technology/General/koukuu-musen-tsuushinshi/",
+    "/docs/technology/General/linuc-level2/",
+    "/docs/technology/General/lpic-2/",
+    "/docs/technology/General/microsoft-dp-900-data-kiso/",
+    "/docs/technology/General/mos/",
+    "/docs/technology/General/netsugen/nikyuu-boiler-gishi/",
+    "/docs/technology/General/ouyou-jouhou-gijutsusha-ap/",
+    "/docs/technology/General/python-3-engineer-nintei/",
+    "/docs/technology/General/rhce/",
+    "/docs/technology/General/rhcsa/",
+    "/docs/technology/General/sc-500-cloud-ai-security-engineer/",
+    "/docs/technology/General/sscp/",
+    "/docs/technology/Infrastructure/network/ccnp-enterprise/",
+    "/docs/technology/Infrastructure/tsuushin/daiichikyuu-rikujou-musen-gijutsushi/",
+    "/docs/technology/Management/pm/prince2-foundation/",
+    "/docs/technology/Management/pm/prince2-practitioner/",
+    "/",
+  ].map(path=>site+path);
+  assert.equal(sitemap.length,178);
+  assert.equal(new Set(sitemap).size,178);
+  const inventory=sitemap.map(url=>publicArticleUrl(url,site)).filter((url):url is string=>url!==null);
+  assert.equal(inventory.length,177);
+  assert.deepEqual(inventory.filter(url=>articleRoute(url)==='utility'),sitemap.filter(url=>url===site+'/blog/'||url===site+'/qualifications/'||hubs.includes(url)));
+  assert.equal(inventory.filter(url=>articleRoute(url)==='unknown').length,164);
+  assert.deepEqual(inventory.filter(url=>articleRoute(url)==='article'),[site+'/blog/mos-qualification-guide/',site+'/blog/smartphone-repair-qualification/']);
+  assert.equal(inventory.filter(url=>url.startsWith(site+'/docs/')&&!hubs.includes(url)).length,152);
+  assert.ok(inventory.filter(url=>url.startsWith(site+'/docs/')&&!hubs.includes(url)).every(url=>articleRoute(url)==='unknown'));
+  assert.equal(articleRoute(site+'/docs/intro/'),'unknown');
+  for(const hub of hubs){
+    assert.equal(articleRoute(hub),'utility');
+    assert.equal(articleRoute(hub.slice(0,-1)),'utility');
+    assert.equal(finalDraftSample(hub,site,'<article>'+sample+'</article>'),null);
+  }
+  for(const slug of categorySlugs){
+    const path='/docs/'+slug+'/';
+    for(const url of [
+      origin+path,site+path+'detail/',site+'/docs/'+slug+'-more/',site+'/docs/'+slug.toUpperCase()+'/',
+      site+'/docs/%'+slug.charCodeAt(0).toString(16)+slug.slice(1)+'/',site+'/docs//'+slug+'/',
+      site+'/x/..'+path,site+path+'?q=1',site+path+'#anchor',site+path+'\n',
+      'https://reader@shikaku.antonbase.com'+path,'https://shikaku.antonbase.com:8443'+path,
+      'https://shikaku.antonbase.com:443'+path,'http://shikaku.antonbase.com'+path,
+    ]) assert.equal(articleRoute(url),'unknown',url);
+    for(const url of [
+      site+path+'?q=1',site+path+'#anchor','https://reader@shikaku.antonbase.com'+path,
+      'https://shikaku.antonbase.com:8443'+path,'http://shikaku.antonbase.com'+path,
+    ]) assert.equal(publicArticleUrl(url,site),null,url);
+  }
+  // Even if all nine hubs are unseen, their slots cannot compete with four
+  // ordinary reader-value candidates; both generic and explicit lanes remain.
+  const twoUnknown=[site+'/docs/business/Finance/bunseki/google-analytics-individual-qualification-gaiq/',site+'/docs/business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu/'];
+  const twoArticles=[site+'/blog/mos-qualification-guide/',site+'/blog/smartphone-repair-qualification/'];
+  const focused=[...hubs,...twoUnknown,...twoArticles];
+  const now=new Date('2026-12-27T01:00:00Z'),at=now.getTime(),capturedAt='2026-12-26T20:57:56.549Z';
+  assert.deepEqual(new Set(selectEligible(focused,null,[],at,4).selected),new Set([...twoUnknown,...twoArticles]));
+  // Preserve the actual business-hub native score history; the held-key and
+  // independent pass/fail rows below are synthetic tests, not live task claims.
+  const hub=hubs[0],hubKey=canonicalKey(hub);
+  assert.equal(hubKey,'deb7fc2a885f16111277bd7f50365330');
+  const hubVisit={key:hubKey,at:capturedAt,scoredAt:capturedAt,fullSha:'46cfd2d81c8acb46e91ab02002fd7eff33f349ecef2e0dbe31c3d97e7e932a0a',excerptSha:'f38410507ac143637c52f0d6cab4983e03b4808ca39912daf0af9aa601eed3be',valueRisk:.1792,claimRisk:.1808,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}};
+  const passUrl=twoUnknown[0],failUrl=twoUnknown[1],heldUrl=site+'/docs/business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi/';
+  const makeVisit=(url:string,valueRisk:number,hex:string)=>({key:canonicalKey(url),at:capturedAt,scoredAt:capturedAt,fullSha:hex.repeat(64),excerptSha:hex.repeat(64),valueRisk,claimRisk:.2,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}});
+  const pass=makeVisit(passUrl,.14,'1'),fail=makeVisit(failUrl,.3,'2'),heldVisit=makeVisit(heldUrl,.4,'3');
+  const queueRows=[[hub,hubVisit],[passUrl,pass],[failUrl,fail],[heldUrl,heldVisit]] as const;
+  const oldVisits=[hubVisit,pass,fail,heldVisit];
+  const blocked=new Set([hubKey,canonicalKey(heldUrl)]);
+  const oldQueue=queueRows.map(([url,v])=>({url,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk}));
+  const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:blocked};
+  const previous=prepareEditorialQueueEvidence({
+    status:'partial',capturedAt,cursor:null,inventoryCount:177,attempted:0,scored:0,queue:oldQueue,visits:oldVisits
+  },new Set(inventory.filter(url=>url!==site+'/blog/'&&url!==site+'/qualifications/').map(canonicalKey)),blocked,undefined,flags,true,canonicalKey);
+  assert.ok(previous.queue.some(q=>q.url===hub));
+  const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(site,sitemap,previous,{blockedKeys:blocked,limit:4,queueRouting:flags});
+  assert.equal(noNetwork.inventoryCount,177);
+  assert.equal(noNetwork.eligibleCount,165);
+  assert.equal(noNetwork.excludedCount,11);
+  assert.equal(noNetwork.taskSuppressed,2);
+  assert.equal(noNetwork.attempted,0);
+  assert.equal(noNetwork.scored,0);
+  assert.equal(noNetwork.reason,'free_ai_configuration_unavailable');
+  assert.deepEqual(noNetwork.queue,oldQueue.filter(q=>q.url!==hub));
+  assert.deepEqual(noNetwork.visits?.find(v=>v.key===hubKey),hubVisit);
+  assert.deepEqual(noNetwork.queueRouting?.manualHoldKeys,[...blocked].sort());
+  assert.deepEqual(noNetwork.queueRouting?.heldScoreKeys,[canonicalKey(heldUrl)]);
+  const fetched:string[]=[],requests:number[]=[];
+  const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+    const url=String(input);
+    if(url.startsWith(site)){
+      fetched.push(url);assert.equal(init?.redirect,'manual');
+      return new Response('<article>'+sample+' '+url.split('/').at(-2)+'</article>',{headers:{'content-type':'text/html'}});
+    }
+    const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
+    assert.ok(!JSON.stringify(body).includes(site));
+    return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
+  },()=>now)(site,sitemap,previous,{blockedKeys:blocked,limit:4,queueRouting:flags});
+  assert.equal(read.inventoryCount,177);
+  assert.equal(read.eligibleCount,165);
+  assert.equal(read.excludedCount,11);
+  assert.equal(read.taskSuppressed,2);
+  assert.equal(read.attempted,4);assert.equal(read.scored,4);
+  assert.deepEqual(fetched.length,4);assert.deepEqual(requests,[4]);
+  assert.ok(fetched.every(url=>!hubs.includes(url)&&!blocked.has(canonicalKey(url))));
+  assert.deepEqual(read.visits?.find(v=>v.key===hubKey),hubVisit);
+  assert.ok(!read.queue.some(q=>q.url===hub));
+  for(const old of [pass,fail,heldVisit]){
+    const actual=read.visits?.find(v=>v.key===old.key);
+    assert.ok(actual);assert.equal(actual.excerptSha,old.excerptSha);assert.equal(actual.fullSha,old.fullSha);
+    assert.equal(actual.scoredAt,old.scoredAt);assert.equal(actual.valueRisk,old.valueRisk);assert.equal(actual.claimRisk,old.claimRisk);
+  }
+  assert.deepEqual(read.queueRouting?.manualHoldKeys,[...blocked].sort());
+  assert.deepEqual(read.queueRouting?.heldScoreKeys,[canonicalKey(heldUrl)]);
+  const routing=readEditorialRepairRouting(read,canonicalKey,at);
+  assert.equal(routing.counts?.clefPassCurrent,1);
+  assert.ok(!routing.activeReviewQueue.some(q=>q.url===hub||q.url===heldUrl));
+  assert.ok(routing.activeReviewQueue.some(q=>q.url===failUrl));
+  console.log('Qualification category hubs: actual 178 URLs, exact nine reclassified; source-backed detail routes and old native/hold evidence retained, no hub slots');
+}
+
 assert.equal(canonicalKey(origin+'/blog/a'),canonicalKey(origin+'/blog/a/'));
 assert.deepEqual([10,70,200,400].map(scanLimit),[4,8,12,20]);
 assert.deepEqual(rotateSites([{id:'a'},{id:'b'},{id:'c'}],1).map(s=>s.id),['b','c','a']);
