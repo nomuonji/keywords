@@ -368,21 +368,22 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
   return {keys,blocked,manual,releases,valid:true};
 }
 export const EDITORIAL_COHORT_LIMIT=200;
-// Stable rotation: cohorts cover the roster every ceil(N/6) group days;
-// interleaved singleton days ensure a large capped neighbor cannot starve a
-// smaller site forever. A site with >=200 of its own rows stays partial.
+// Stable striped rotation: adjacent heavy site IDs no longer fill a single
+// lexicographic group. Every ceil(N/6) consecutive group days still covers
+// the roster exactly once. Independent singleton turns remain unchanged;
+// a site with >=200 of its own rows stays partial.
 export function editorialCohortSites<T extends {id:string}>(sites:T[],utcDay:number):T[] {
   const sorted=[...sites].sort((a,b)=>a.id.localeCompare(b.id));
   if(!sorted.length)return [];
   const step=Math.floor(utcDay/2);
   if(utcDay%2===1)return [sorted[step%sorted.length]];
-  const group=step%Math.ceil(sorted.length/6);
-  return sorted.slice(group*6,group*6+6);
+  const groups=Math.ceil(sorted.length/6),group=step%groups;
+  return sorted.filter((_,i)=>i%groups===group);
 }
 type CohortOrder='ASCENDING'|'DESCENDING';
 const asciiSiteId=(id:unknown):id is string=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id);
-// The selected site set and one 200-document cap do not change. Reverse the
-// order only between complete group cycles, never by adding or substituting a site.
+// Keep the selected striped site set and one 200-document cap unchanged.
+// Reverse the order only between complete group cycles.
 export function editorialCohortOrder(siteCount:number,utcDay:number):CohortOrder {
   if(!Number.isSafeInteger(siteCount)||siteCount<1||!Number.isSafeInteger(utcDay)||utcDay<0)throw Error('invalid cohort rotation');
   return utcDay%2===1||Math.floor(Math.floor(utcDay/2)/Math.ceil(siteCount/6))%2===0?'ASCENDING':'DESCENDING';
