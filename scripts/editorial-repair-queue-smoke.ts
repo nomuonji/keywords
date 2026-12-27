@@ -712,10 +712,10 @@ for(const bad of [
   const full='b'.repeat(64), fake='e'.repeat(64);
   v.fullSha=full; // Distinct full and excerpt hashes: never return excerpt as full.
   let reads=0;
-  const inspect=async(raw:EditorialTriage,siteUrl=origin)=>{
+  const inspect=async(raw:EditorialTriage,siteUrl=origin,at=start)=>{
     const before=JSON.stringify(raw);
-    const normal=readEditorialRepairRouting(raw,canonicalKey,start);
-    const explicit=await siteEditorialWorklist('exact-worklist-fixture',siteUrl,raw,async()=>{reads++;throw Error('unexpected_scope_read');},start,'owner/example');
+    const normal=readEditorialRepairRouting(raw,canonicalKey,at);
+    const explicit=await siteEditorialWorklist('exact-worklist-fixture',siteUrl,raw,async()=>{reads++;throw Error('unexpected_scope_read');},at,'owner/example');
     assert.equal(explicit.status,'digest');assert.equal(reads,0);
     if(explicit.status!=='digest')throw Error('expected_digest');
     assert.deepEqual(explicit.scopedRepairQueue.counts,normal.counts);
@@ -767,5 +767,49 @@ for(const bad of [
     Object.assign(cloned.visits!.find(x=>x.key===key)!,patch);
     assert.equal(await inspect(cloned),undefined);
   }
+
+  // An exact native timestamp is UTC .sssZ with a real calendar date.
+  // These are existing routing selections, not new criteria for that engine:
+  // Date.parse normalizes Feb31 and truncates sub-millisecond differences.
+  const times=(at:string,scoredAt:string,capturedAt:string)=>{
+    const cloned=structuredClone(storedSpoof);
+    cloned.capturedAt=capturedAt;cloned.queueRouting!.capturedAt=capturedAt;
+    cloned.queue.forEach(row=>row.observedAt=at);
+    cloned.visits!.forEach(receipt=>{
+      receipt.at=at;receipt.scoredAt=scoredAt;
+      receipt.routingObservation={inventorySeenAt:capturedAt};
+    });
+    return cloned;
+  };
+  for(const [at,scoredAt,capturedAt] of [
+    ['2026-02-31T03:00:00.000Z','2026-02-31T03:00:00.000Z','2026-02-31T03:00:00.000Z'],
+    ['2026-12-27T03:00:00.000000001Z','2026-12-27T03:00:00.000000002Z','2026-12-27T03:00:00.000000003Z'],
+    ['2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000000001Z','2026-12-27T03:00:00.000Z'],
+    ['2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000000001Z'],
+    ['2026-12-27T12:00:00.000+09:00','2026-12-27T12:00:00.000+09:00','2026-12-27T12:00:00.000+09:00'],
+    ['2026-12-27T03:00:00Z','2026-12-27T03:00:00Z','2026-12-27T03:00:00Z'],
+  ] as const){
+    const row=await inspect(times(at,scoredAt,capturedAt),origin,Date.parse(capturedAt));
+    assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const leap='2024-02-29T03:00:00.000Z';
+  assert.equal((await inspect(times(leap,leap,leap),origin,Date.parse(leap)))?.fullSha,full);
+
+  // Optional release observation is either absent or a positive safe integer
+  // epoch-millisecond timestamp no later than observed/captured. Malformed
+  // values ignored by old routing still cannot prove a full hash.
+  for(const malformed of ['9999999999999',null,undefined,NaN,Infinity,0,-1,start-.5]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!.routingObservation!,{lastKnownReleaseAt:malformed});
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  for(const lastKnownReleaseAt of [start-1,start]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!.routingObservation!,{lastKnownReleaseAt});
+    assert.equal((await inspect(cloned))?.fullSha,full);
+  }
+  const laterRelease=structuredClone(activeRaw);
+  laterRelease.visits!.find(x=>x.key===key)!.routingObservation!.lastKnownReleaseAt=start+1;
+  assert.equal(await inspect(laterRelease),undefined);
   console.log('Scoped editorial body hash: exact unique receipt only; no extra read, mutation, or routing change');
 }
