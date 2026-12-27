@@ -66,7 +66,7 @@ const blob=(s:string)=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\
 const hex=(s:unknown):s is string=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
 const date=(s:unknown):s is string=>typeof s==='string'&&Number.isFinite(Date.parse(s));
 const nonempty=(s:unknown):s is string=>typeof s==='string'&&s.trim()===s&&s.length>0;
-const risk=(x:unknown)=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1;
+const risk=(x:unknown):x is number=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1;
 const object=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const actual=(call:ActualCall|undefined,now:number):any|null=>call&&object(call.args)&&call.result?.isError===false&&object(call.result.structuredContent)&&date(call.receivedAt)&&Date.parse(call.receivedAt)<=now?call.result.structuredContent:null;
 const targetEqual=(a:unknown,b:string,origin:string)=>typeof a==='string'&&publicArticleUrl(a,origin)===a&&(a===b||a.replace(/\/+$/,'')===b.replace(/\/+$/,''));
