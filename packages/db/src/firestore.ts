@@ -283,6 +283,9 @@ export async function firestore(path: string, init?: RequestInit) {
   return firestoreForTarget(routeFirestoreRequest(path, init), path, init);
 }
 
+/** The existing explicitly opted-in, single-site worklist read has one shared cap. */
+export const EDITORIAL_SCOPE_TASK_LIMIT=200;
+
 /** Private editorial GET/worklist only: one same signal covers OAuth, Firestore, body and backoff. */
 export async function firestoreEditorialScopeRead(path:string,init:RequestInit|undefined,signal:AbortSignal) {
   const body=parseBody(init),q=body?.structuredQuery,filter=q?.where?.fieldFilter;
@@ -291,7 +294,7 @@ export async function firestoreEditorialScopeRead(path:string,init:RequestInit|u
   const safeInit=!init||Object.keys(init).every(k=>k==='method'||k==='body');
   const digest=/^\/seoPlanningDigests\/[a-zA-Z0-9_-]{1,100}$/.test(path)&&(!init?.method||init.method==='GET')&&init?.body===undefined;
   // Only the existing equality-scoped capped query shape. An offset can bill
-  // skipped documents despite limit=100; do not admit additional query knobs.
+  // skipped documents despite the explicit single-site cap; no extra knobs.
   const projection=q?.select===undefined||exact(q.select,['fields'])&&Array.isArray(q.select.fields)&&
     q.select.fields.length>0&&q.select.fields.length<=10&&q.select.fields.every((f:any)=>exact(f,['fieldPath'])&&typeof f.fieldPath==='string');
   const tasks=path===':runQuery'&&init?.method==='POST'&&exact(body,['structuredQuery'])&&
@@ -300,7 +303,7 @@ export async function firestoreEditorialScopeRead(path:string,init:RequestInit|u
     exact(q.where,['fieldFilter'])&&exact(filter,['field','op','value'])&&exact(filter.field,['fieldPath'])&&
     filter.field.fieldPath==='siteId'&&filter.op==='EQUAL'&&exact(filter.value,['stringValue'])&&
     typeof filter.value.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(filter.value.stringValue)&&
-    Number.isSafeInteger(q.limit)&&q.limit>0&&q.limit<=100;
+    Number.isSafeInteger(q.limit)&&q.limit>0&&q.limit<=EDITORIAL_SCOPE_TASK_LIMIT;
   if(!safeInit||!digest&&!tasks)throw Error('not_editorial_scope_read');
   try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal);signal.throwIfAborted();return result;}
   catch(error){if(error instanceof FirestoreError&&error.status===429)throw error;signal.throwIfAborted();throw error;}

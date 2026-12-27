@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, field } from '../packages/db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT } from '../packages/db/src/firestore.js';
 import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.js';
@@ -97,7 +97,8 @@ try {
  const realFetch=globalThis.fetch,realTimeout=AbortSignal.timeout;
  const path='/seoPlanningDigests/synthetic',siteId='synthetic',origin='https://synthetic.antonbase.com',repo='fixture/synthetic',url=origin+'/blog/article/';
  const query={method:'POST',body:JSON.stringify({structuredQuery:{from:[{collectionId:'seoTasks'}],
-   where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},limit:100}})};
+   where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},limit:200}})};
+ assert.equal(EDITORIAL_SCOPE_TASK_LIMIT,200);
  const digestDoc=()=>{
    const at=new Date(Date.now()-1000).toISOString(),h='a'.repeat(64),key=canonicalKey(url);
    const triage={status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
@@ -107,19 +108,24 @@ try {
        heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
    return {fields:Object.fromEntries(Object.entries({siteId,productionUrl:origin,repository:repo,editorialTriage:triage}).map(([k,v])=>[k,field(v)]))};
  };
- const taskRows=()=>[{document:{name:'projects/fixture/databases/(default)/documents/seoTasks/one',fields:Object.fromEntries(Object.entries({
-   siteId,repo,status:'in_progress',targetUrls:[url],history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}
- }).map(([k,v])=>[k,field(v)]))},readTime:new Date().toISOString()}];
+ const taskRows=(count=1)=>{
+   const readTime=new Date().toISOString();
+   return Array.from({length:count},(_,i)=>({document:{name:'projects/fixture/databases/(default)/documents/seoTasks/row-'+i,
+     fields:Object.fromEntries(Object.entries({siteId,repo,status:'in_progress',
+       // Only the last row is relevant. It must still hold our target after the former 100-row boundary.
+       targetUrls:[i===count-1?url:origin+'/blog/unrelated-'+i+'/'],history:[],gitOperationCheckpoint:null,deploymentVerification:{status:'pending'}
+     }).map(([k,v])=>[k,field(v)]))},readTime}));
+ };
  let mode='',controller=new AbortController(),dbCalls=0;
  let observed:Array<{kind:'token'|'db';method:string;signal?:AbortSignal|null}>=[];
- let requestedTimeouts:number[]=[];
+ let requestedTimeouts:number[]=[],observedTaskLimits:number[]=[];
  const timeout=()=>controller.abort(new DOMException('fixture deadline','TimeoutError'));
  const pending=(signal?:AbortSignal|null)=>new Promise<never>((_,reject)=>{
    assert.ok(signal);if(signal.aborted){reject(signal.reason);return;}
    signal.addEventListener('abort',()=>reject(signal.reason),{once:true});queueMicrotask(timeout);
  });
  const reset=(name:string)=>{
-   mode=name;controller=new AbortController();dbCalls=0;observed=[];requestedTimeouts=[];
+   mode=name;controller=new AbortController();dbCalls=0;observed=[];requestedTimeouts=[];observedTaskLimits=[];
    delete process.env.FIRESTORE_SINGLE_PROJECT;delete process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS;
    process.env.SITES_FIREBASE_SERVICE_ACCOUNT_JSON=JSON.stringify({client_email:name+'@example.invalid',private_key:privateKey.export({type:'pkcs8',format:'pem'}),project_id:'fixture-'+name});
    process.env.SITES_FIREBASE_PROJECT_ID='fixture-'+name;
@@ -139,6 +145,7 @@ try {
        return Response.json(tokenBody);
      }
      dbCalls++;
+     if(u.endsWith(':runQuery'))observedTaskLimits.push(JSON.parse(String(init?.body)).structuredQuery.limit);
      if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
      if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
      if(mode==='rateBody')return {ok:false,status:429,clone:()=>({json:()=>pending(signal)})} as unknown as Response;
@@ -151,7 +158,7 @@ try {
      // remains a daily circuit; timeout cannot invent a daily quota from a failed parse.
      if(mode==='dailyRace')return {ok:false,status:429,clone:()=>({json:async()=>{timeout();return quotaBody;}})} as unknown as Response;
      if(mode==='routeMissing')return Response.json({}, {status:404});
-     if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows():digestDoc());
+     if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows(mode.startsWith('routeCount')?Number(mode.slice('routeCount'.length)):1):digestDoc());
      return Response.json({ok:true});
    };
    for(const name of ['token','tokenBody','db','dbBody','rateBody','retryWait']){
@@ -184,7 +191,7 @@ try {
    await assert.rejects(firestoreEditorialScopeRead(path,{headers:{authorization:'not-allowed'}},controller.signal),/not_editorial_scope_read/);
    const q0=JSON.parse(query.body).structuredQuery;
    for(const bad of [
-     {...q0,offset:10000},{...q0,startAt:{values:[]}},{...q0,endAt:{values:[]}},{...q0,orderBy:[]},{...q0,limit:101},
+     {...q0,offset:10000},{...q0,startAt:{values:[]}},{...q0,endAt:{values:[]}},{...q0,orderBy:[]},{...q0,limit:201},
      {...q0,from:[{collectionId:'articles'}]},{...q0,from:[{collectionId:'seoTasks',allDescendants:true}]},
      {...q0,where:{...q0.where,compositeFilter:{}}},{...q0,where:{fieldFilter:{...q0.where.fieldFilter,op:'NOT_EQUAL'}}},
      {...q0,where:{fieldFilter:{...q0.where.fieldFilter,value:{stringValue:siteId,integerValue:'1'}}}},
@@ -208,6 +215,22 @@ try {
    const success=await seoPlanningDigestGet({siteId,editorialWorklist:true});
    assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
    assert.equal(success.editorialWorklist.status,'site_tasks_verified');assert.equal(success.editorialWorklist.scopedRepairQueue.counts.held,1);
+   assert.deepEqual(observedTaskLimits,[200]);
+   // Same user-facing boolean and two existing operations. Complete snapshots
+   // of 100..199 rows now work, even when the last row carries the actual owner.
+   // At/full beyond 200, never use partial evidence or issue a second query.
+   for(const count of [99,100,101,199,200,201]){
+     reset('routeCount'+count);
+     const scoped=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+     assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
+     assert.deepEqual(observedTaskLimits,[200]);
+     if(count>=200)assert.deepEqual(scoped.editorialWorklist,{status:'unavailable',activeReviewQueue:[],reason:'cap',scopedRepairQueue:null});
+     else{
+       assert.equal(scoped.editorialWorklist.status,'site_tasks_verified');
+       assert.equal(scoped.editorialWorklist.scopedRepairQueue.counts.held,1);
+       assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[]);
+     }
+   }
    reset('routeQueryTimeout');
    const queryTimeout=await seoPlanningDigestGet({siteId,editorialWorklist:true});
    assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
@@ -229,7 +252,7 @@ try {
    reset('routeOrdinary');
    const ordinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
    assert.ok(ordinary.editorialTriage);assert.equal(ordinary.editorialWorklist,undefined);
-   assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);assert.ok(observed.every(x=>!x.signal));
+   assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);assert.deepEqual(observedTaskLimits,[]);assert.ok(observed.every(x=>!x.signal));
    console.log('Editorial scoped deadline: OAuth/body/fetch/backoff/expiry/query, daily quota race, normal GET/PATCH/commit and explicit unavailable adapter passed');
  }finally{
    globalThis.fetch=realFetch;AbortSignal.timeout=realTimeout;
