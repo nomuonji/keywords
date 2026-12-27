@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
-import { activePublicationTasks, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, settledLiteralFailureAge, LITERAL_FAILURE_MAX_SKIP_MS, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -545,3 +545,76 @@ try {
   }
 } finally {globalThis.fetch=existingFetch;}
 console.log('Publication link acceptance matches actual anchors and generated CI URL identity');
+
+
+// An ordinary two-hour sweep may defer only the exact current immutable Pages
+// release and exact failed scope. There is no new successful receipt.
+const settledSite={id:'settled-site',status:'active',repository:'example/private-repo',productionUrl:'https://docs.example.org/',deploymentProvider:'cloudflare_pages'};
+const settledUrl=settledSite.productionUrl+'article/';
+const settledTask={id:'settled-task',siteId:settledSite.id,repo:settledSite.repository,status:'completed',completedAt:'2026-01-02T00:00:00.000Z',
+  resultCommitSha:sha,executionClaim:null,gitOperationCheckpoint:{phase:'handed_off'},deliveryHandoff:{state:'merged'},targetUrls:[settledUrl],
+  acceptanceChecks:[{url:settledUrl,containsText:'from the date of manufacture',internalLinks:[]}],
+  deploymentVerification:{status:'failed',checkedAt:'2026-01-04T00:00:00.000Z',productionUrl:settledSite.productionUrl,
+    deployedCommitSha:sha,detail:'public_acceptance_text_missing'}};
+const pagesRelease={sha,at:'2026-01-03T00:00:00.123456Z',pagesDeploymentId:'11111111-1111-4111-8111-111111111111'};
+const nextSweep=Date.parse('2026-01-05T00:00:00Z');
+const detail=boundLiteralFailureDetail(settledTask,settledSite,pagesRelease)!;
+assert.match(detail,/^public_acceptance_text_missing; pagesDeployment=[a-f0-9-]+; deployedAt=2026-01-03T00:00:00\.123456000Z; scope=[a-f0-9]{64}$/);
+assert.equal(unchangedSettledLiteralFailure(settledTask,settledSite,pagesRelease,nextSweep),false,'legacy record lacks bound release');
+const storedFailure={...settledTask,deploymentVerification:{...settledTask.deploymentVerification,detail}};
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,nextSweep),true);
+assert.equal(storedFailure.deploymentVerification.status,'failed');
+const lastRealCheck=Date.parse(storedFailure.deploymentVerification.checkedAt);
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS-1),true);
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS),false);
+assert.equal(settledLiteralFailureAge(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS),LITERAL_FAILURE_MAX_SKIP_MS);
+// Daily 04:13 can rotate onto exactly the same half for 24 stable due tasks.
+// Even those never chosen by daily must not be skipped when ordinary selects them
+// beyond the actual receipt age limit. The bounded batch itself is unchanged.
+const dailyClock=Date.parse('2026-01-05T04:13:00Z');
+const rotation24=Array.from({length:24},(_,i)=>{
+ const t={...settledTask,id:'rotation-'+String(i).padStart(2,'0')};
+ return {...t,deploymentVerification:{...t.deploymentVerification,detail:boundLiteralFailureDetail(t,settledSite,pagesRelease)!}};
+});
+const firstDaily=duePublicationBatch(rotation24,dailyClock,12),secondDaily=duePublicationBatch(rotation24,dailyClock+86_400_000,12);
+assert.deepEqual(firstDaily.map(t=>t.id),secondDaily.map(t=>t.id));
+const routine=duePublicationBatch(rotation24,dailyClock+86_400_000+2*60*60*1000,12);
+assert.equal(routine.every(t=>!firstDaily.some(d=>d.id===t.id)&&!unchangedSettledLiteralFailure(t,settledSite,pagesRelease,dailyClock+86_400_000+2*60*60*1000)),true);
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,{...pagesRelease,at:'2026-01-03T00:00:00.123456000+00:00'},nextSweep),true);
+for(const changed of [
+  {...pagesRelease,pagesDeploymentId:'22222222-2222-4222-8222-222222222222'},
+  {...pagesRelease,pagesDeploymentId:undefined},
+  {...pagesRelease,at:'2026-01-03T00:00:00.123457Z'},
+  {...pagesRelease,at:'2026-02-31T00:00:00Z'},
+  {...pagesRelease,at:'2026-01-05T00:00:00Z'},
+  {...pagesRelease,sha:'b'.repeat(40)},
+])assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,changed,nextSweep),false);
+for(const changed of [
+  {...storedFailure,status:'cancelled'}, {...storedFailure,resultCommitSha:'b'.repeat(40)},
+  {...storedFailure,executionClaim:{}}, {...storedFailure,gitOperationCheckpoint:{phase:'review_required'}},
+  {...storedFailure,targetUrls:[settledUrl,settledUrl]}, {...storedFailure,targetUrls:[settledUrl+'?x=1']},
+  {...storedFailure,acceptanceChecks:[]}, {...storedFailure,acceptanceChecks:[{url:settledUrl,containsText:'different',internalLinks:[]}]},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,status:'pending'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,status:'verified'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,checkedAt:'2026-01-03T00:00:00.123455999Z'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,checkedAt:'2026-02-31T00:00:00Z'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,checkedAt:'2026-01-07T00:00:00Z'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,detail:'public_internal_link_missing'}},
+  {...storedFailure,deploymentVerification:{...storedFailure.deploymentVerification,productionUrl:'https://elsewhere.example/'}},
+])assert.equal(unchangedSettledLiteralFailure(changed,settledSite,pagesRelease,nextSweep),false);
+for(const changed of [
+  {...settledSite,repository:'other/repo'}, {...settledSite,id:'other'}, {...settledSite,status:'paused'},
+  {...settledSite,deploymentProvider:'other'}, {...settledSite,productionUrl:'https://elsewhere.example/'},
+])assert.equal(unchangedSettledLiteralFailure(storedFailure,changed,pagesRelease,nextSweep),false);
+// Actual provider adapter carries the optional deployment ID only for
+// explicit CF Pages; the existing ancestry and binding checks remain.
+try{
+  current={...project,canonical_deployment:{...canonical,id:pagesRelease.pagesDeploymentId}};
+  requests.length=0;
+  globalThis.fetch=async input=>{const url=String(input);requests.push(url);assert.equal(url,projects+'/docs-site');return Response.json({success:true,result:current});};
+  assert.deepEqual(await productionDeployment(task,{...site,deploymentProvider:'cloudflare_pages'}),{sha,at:finishedAt,pagesDeploymentId:pagesRelease.pagesDeploymentId});
+  assert.deepEqual(requests,[projects+'/docs-site']);
+  globalThis.fetch=async input=>htmlAt(String(input));
+  await assert.rejects(publicEvidence(settledTask,settledSite.productionUrl),/public_acceptance_text_missing/);
+}finally{globalThis.fetch=existingFetch;}
+console.log('Publication literal failure: legacy unbound, exact same release only; changed deployment ID/time/SHA, task, scope, provider and invalid time retain ordinary proof.');

@@ -272,6 +272,48 @@ export const seoTaskUpdateShape = {
 };
 const seoTaskUpdateSchema = z.object(seoTaskUpdateShape).strict();
 
+// This is only the existing failed-publication heartbeat introduced by the
+// verifier's bounded recheck. It does not link an article, change publication
+// state, recover authority, or grant any permission. A genuine later update
+// (especially verified publication) still reconciles late registry matches.
+function articleLinkNeutralSettledFailureRenewal(raw:SeoTaskRecord,args:z.infer<typeof seoTaskUpdateSchema>,operationAt:string):boolean{
+  const p=args.deploymentVerification,v=raw.deploymentVerification;
+  if(!p||!v||Object.keys(args).length!==3||!Object.keys(args).every(k=>['id','expectedRevision','deploymentVerification'].includes(k))||
+    Object.keys(p).length!==5||!Object.keys(p).every(k=>['status','checkedAt','productionUrl','deployedCommitSha','detail'].includes(k))||
+    raw.status!=='completed'||raw.id!==args.id||raw.revision!==args.expectedRevision||
+    raw.executionClaim!==null||raw.deliveryHandoff?.state!=='merged'||
+    (raw.gitOperationCheckpoint!==null&&raw.gitOperationCheckpoint?.phase!=='handed_off')||
+    !Array.isArray(raw.history)||!raw.history.every(h=>h&&typeof h.event==='string')||hasRecordedSeoTaskRefusal(raw)||
+    v.status!=='failed'||p.status!=='failed'||p.productionUrl!==v.productionUrl||p.deployedCommitSha!==v.deployedCommitSha||
+    p.detail!==v.detail||v.legacyPagesAliasBinding!=null||typeof v.detail!=='string'||
+    !/^[a-f0-9]{40}$/.test(v.deployedCommitSha??'')||!(/^[a-f0-9]{40}$/.test(raw.resultCommitSha??''))||
+    !Array.isArray(raw.articleIds)||new Set(raw.articleIds).size!==raw.articleIds.length||
+    !raw.articleIds.every(id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id))||
+    !Array.isArray(raw.targetUrls)||raw.targetUrls.length!==1||!Array.isArray(raw.acceptanceChecks)||!raw.acceptanceChecks.length)return false;
+  const ms=(x:unknown):number|null=>{
+    if(typeof x!=='string')return null;
+    const d=new Date(x);
+    return Number.isFinite(d.getTime())&&d.toISOString()===x?d.getTime():null;
+  };
+  const before=ms(v.checkedAt),after=ms(p.checkedAt),nowMs=ms(operationAt),completed=ms(raw.completedAt);
+  if(before===null||after===null||nowMs===null||completed===null||completed>before||
+    after-before<48*60*60*1000||after>nowMs)return false;
+  const match=/^public_acceptance_text_missing; pagesDeployment=[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}; deployedAt=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z); scope=([a-f0-9]{64})$/.exec(v.detail);
+  if(!match||ms(match[1].slice(0,23)+'Z')===null||
+    match[1]>(v.checkedAt!.slice(0,23)+'000000Z'))return false;
+  try{
+    const url=raw.targetUrls[0],target=new URL(url),origin=new URL(v.productionUrl!);
+    if(target.href!==url||target.protocol!=='https:'||target.origin!==origin.origin||target.host!==target.hostname||target.username||target.password||
+      target.search||target.hash||/[?#]/.test(url)||target.pathname==='/'||target.pathname.startsWith('//')||/\.xml(?:\.gz)?\/?$/i.test(target.pathname)||
+      origin.protocol!=='https:'||origin.host!==origin.hostname||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash||
+      !raw.acceptanceChecks.every(c=>c&&c.url===url&&typeof c.containsText==='string'&&c.containsText.trim()&&
+        Array.isArray(c.internalLinks)&&c.internalLinks.every(l=>typeof l==='string')))return false;
+    return createHash('sha256').update(JSON.stringify([raw.id,raw.siteId,raw.repo,raw.resultCommitSha,raw.completedAt,v.productionUrl,
+      url,raw.acceptanceChecks.map(c=>[c.url,c.containsText,c.internalLinks])])).digest('hex')===match[2];
+  }catch{return false;}
+}
+
+
 function seoTaskCheckpointClaimRunId(claimRunId: string | undefined, checkpointRunId: string): string {
   if (claimRunId !== undefined && claimRunId !== checkpointRunId) {
     throw new Error('claimRunId must match gitOperationCheckpoint.runId');
@@ -1320,7 +1362,8 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const args = seoTaskUpdateSchema.parse(input);
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
-  const current = normalizeSeoTask(decoded(previous) as SeoTaskRecord);
+  const rawCurrent = decoded(previous) as SeoTaskRecord;
+  const current = normalizeSeoTask(rawCurrent);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
   // A capability gap in an external runner does not change the Task. Its
   // identical preflight report must not write another document revision every
@@ -1573,10 +1616,11 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const checkpointOnly = (checkpointPatch?.phase === 'started' || checkpointPatch?.phase === 'handoff_intent')
     && deliveryPatch === undefined && deploymentPatch === undefined
     && Object.values(patch).every(value => value === undefined);
+  const settledRefreshOnly = internalAliasBinding===undefined && articleLinkNeutralSettledFailureRenewal(rawCurrent,args,t);
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: errorAmendment || checkpointOnly ? current.articleIds : await taskArticleIds(current),
+    articleIds: errorAmendment || checkpointOnly || settledRefreshOnly ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,

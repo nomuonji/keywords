@@ -184,4 +184,10 @@ jobs:
         # Keep publication independent for non-quota failures only. Avoid
         # querying the same throttled database again within this run.
         if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.immediate_publication.outputs.firestore_quota_blocked != 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_publications || inputs.verification_only) && !(inputs.verification_only && inputs.task_id != ''))) }}
+        env:
+          # Only the ordinary 2h sweep may skip a previously proved identical
+          # Pages release with an unchanged literal failure. Daily 04:13 UTC,
+          # exact/manual and push checks retain the ordinary recovery path.
+          # Even ordinary sweeps never defer beyond the 48h real-check age.
+          SEO_PUBLICATION_DEFER_UNCHANGED_FAILURE: ${{ github.event_name == 'schedule' && github.event.schedule == '17 */2 * * *' }}
         run: npx tsx scripts/seo-publication-verifier.ts

@@ -1,6 +1,6 @@
 import {prepareDirectReceipt} from './seo-direct-receipt-plan.mjs';
 import assert from 'node:assert/strict';
-import { createHmac, generateKeyPairSync } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { field } from '../packages/db/src/firestore.js';
 import {
@@ -1449,6 +1449,69 @@ try {
   assert.equal(changedPreflight.revision, firstPreflight.revision + 1,
     'Real state transition must not be suppressed by duplicate-history guard');
 
+
+  // Repeated genuine failed-publication probes may renew the identical
+  // receipt after 48h without rereading all late article registry candidates.
+  // Every genuine state/detail/ordinary metadata change still reconciles.
+  const oldChecked=new Date(Date.now()-49*60*60*1000).toISOString();
+  const oldCompleted=new Date(Date.now()-72*60*60*1000).toISOString();
+  const releaseAt=new Date(Date.now()-60*60*60*1000).toISOString().replace(/Z$/,'000000Z');
+  const failedUrl='https://example.com/article-a';
+  const failedOrigin='https://example.com/';
+  const acceptance=[{url:failedUrl,containsText:'Original literal',internalLinks:[]}];
+  const {runId:_unused,...failedSeed}=verifiedTask;
+  function seedLiteralFailure(id:string,changed:Record<string,unknown>={}){
+    const t={...failedSeed,id,revision:1,status:'completed',completedAt:oldCompleted,executionClaim:null,
+      articleIds:[],targetUrls:[failedUrl],acceptanceChecks:acceptance,history:[],...changed};
+    const scope=createHash('sha256').update(JSON.stringify([t.id,t.siteId,t.repo,t.resultCommitSha,t.completedAt,failedOrigin,failedUrl,
+      acceptance.map(c=>[c.url,c.containsText,c.internalLinks])])).digest('hex');
+    const verification={status:'failed',checkedAt:oldChecked,productionUrl:failedOrigin,deployedCommitSha:t.resultCommitSha,
+      detail:'public_acceptance_text_missing; pagesDeployment=11111111-1111-4111-8111-111111111111; deployedAt='+releaseAt+'; scope='+scope,
+      ...((changed.deploymentVerification??{}) as Record<string,unknown>)};
+    const stored={...t,deploymentVerification:verification};
+    docs.set(root+'seoTasks/'+id,{name:root+'seoTasks/'+id,fields:Object.fromEntries(Object.entries(stored).map(([k,v])=>[k,field(v)])),updateTime:'seed-renewal-'+id});
+    return stored;
+  }
+  const bound=seedLiteralFailure('seo-literal-refresh-valid');
+  const updateAt=new Date().toISOString();
+  const updateReceipt={...bound.deploymentVerification,checkedAt:updateAt};
+  let articleReadBefore=articleRegistryQueries;
+  const refreshed=await seoTaskUpdate({id:bound.id,expectedRevision:bound.revision,deploymentVerification:updateReceipt});
+  assert.equal(articleRegistryQueries,articleReadBefore,'identical completed failed timestamp-only renewal has no article registry query');
+  assert.equal(refreshed.revision,2);
+  assert.equal(refreshed.deploymentVerification.status,'failed');
+  assert.equal(refreshed.deploymentVerification.checkedAt,updateAt);
+  assert.equal(refreshed.deploymentVerification.detail,bound.deploymentVerification.detail);
+  assert.deepEqual(refreshed.articleIds,[]);
+  assert.deepEqual(refreshed.acceptanceChecks,bound.acceptanceChecks);
+  assert.deepEqual(refreshed.targetUrls,bound.targetUrls);
+  assert.deepEqual(refreshed.gitOperationCheckpoint,bound.gitOperationCheckpoint);
+  assert.deepEqual(refreshed.deliveryHandoff,bound.deliveryHandoff);
+  assert.equal(refreshed.executionClaim,null);
+  await assert.rejects(seoTaskUpdate({id:bound.id,expectedRevision:1,deploymentVerification:updateReceipt}),/Revision conflict/);
+  assert.equal(articleRegistryQueries,articleReadBefore);
+  // Registry gained the target already; an actual success must still link it.
+  const recovered=await seoTaskUpdate({id:bound.id,expectedRevision:refreshed.revision,deploymentVerification:{status:'verified',
+    checkedAt:new Date().toISOString(),productionUrl:failedOrigin,deployedCommitSha:bound.resultCommitSha,detail:'public page passed; deployment='+bound.resultCommitSha}});
+  assert.equal(articleRegistryQueries,articleReadBefore+1);
+  assert.deepEqual(recovered.articleIds,['article-a']);
+  assert.equal(recovered.deploymentVerification.status,'verified');
+  for(const [name,overrides,mutate,extra] of [
+    ['unbound',{deploymentVerification:{detail:'public_acceptance_text_missing'}},(v:any)=>v,{}],
+    ['new-detail',{},(v:any)=>({...v,detail:'different actual failure'}),{}],
+    ['early',{},(v:any)=>({...v,checkedAt:new Date(Date.parse(oldChecked)+60*60*1000).toISOString()}),{}],
+    ['metadata',{},(v:any)=>v,{executionSummary:'ordinary real metadata'}],
+    ['scope-change',{acceptanceChecks:[{...acceptance[0],containsText:'Changed literal'}]},(v:any)=>v,{}],
+  ] as const) {
+    const prior=seedLiteralFailure('seo-literal-refresh-'+name,overrides);
+    articleReadBefore=articleRegistryQueries;
+    const ordinary=await seoTaskUpdate({id:prior.id,expectedRevision:prior.revision,
+      deploymentVerification:mutate({...prior.deploymentVerification,checkedAt:new Date().toISOString()}),...extra});
+    assert.equal(articleRegistryQueries,articleReadBefore+1,name+' retains ordinary article registry reconciliation');
+    assert.equal(ordinary.revision,2);
+    assert.deepEqual(ordinary.articleIds,['article-a']);
+  }
+  console.log('Publication failed receipt heartbeat: same immutable scope and >=48h only, exact revision and audit path; 0 registry query vs 1 ordinary, real recovery links late article.');
   console.log('site operations smoke passed: evaluator provenance, run leases, structured centralized delivery handoff, controller-owned completion, separate deployment verification, dedupe, normalized site/article identities, optimization cooldown and updated MCP contract');
 } finally {
   globalThis.fetch = originalFetch;
