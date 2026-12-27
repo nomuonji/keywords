@@ -3,6 +3,7 @@ import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
 import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, SeoRecoverySiteRecord, SeoTaskRecord, SiteArticleRecord, SiteDirectionRecord, SiteRecord } from '../../db/src/site-operations-schema.js';
@@ -1025,29 +1026,6 @@ async function ensureDecidedDirection(directionId: string, siteId: string) {
   if (direction.status !== 'decided') throw new Error('SEO task directionId must reference a decided site direction');
   return direction;
 }
-
-const defaultDeploymentVerification = (task: Partial<SeoTaskRecord>) => ({
-  // The absence of a URL is not evidence that a public check is unnecessary.
-  // An explicit human decision must set not_required.
-  status: 'pending' as const,
-  checkedAt: null,
-  productionUrl: task.targetUrls?.[0] ?? null,
-  deployedCommitSha: null,
-  detail: 'Production verification has not been recorded yet.'
-});
-
-const defaultDeliveryHandoff = () => ({
-  state: 'none' as const,
-  branch: null,
-  headSha: null,
-  baseSha: null,
-  validationSummary: '',
-  handedOffAt: null,
-  prNumber: null,
-  prUrl: null,
-  lastError: '',
-  updatedAt: null
-});
 
 const SEO_TASK_CLAIM_DEFAULT_MINUTES = 75;
 const claimIsActive = (claim: SeoTaskRecord['executionClaim'] | null | undefined, at = Date.now()) =>

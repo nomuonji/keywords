@@ -530,6 +530,23 @@ for(const bad of [
   assert.deepEqual(recovered.scopedRepairQueue?.counts,expected(1,2,1,2));
   assert.deepEqual(recovered.activeReviewQueue.map(q=>q.url),[urls[0]]);
   assert.equal(JSON.stringify({raw,legacy}),before);
+  // The official task reader supplies five absence defaults. The all-status
+  // raw projection can recognize only genuine omission, and only for the
+  // same hold-only candidate. A missing field must not manufacture a release
+  // or unlock the aliased target itself.
+  for(const omitted of [
+    ['acceptanceChecks'],
+    ['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'],
+  ]){
+    const incomplete=Object.fromEntries(Object.entries(legacy).filter(([k])=>!omitted.includes(k)));
+    const original=JSON.stringify(incomplete);calls=0;
+    const inferred=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('legacy',incomplete)],time+500,repository,oldProof);
+    assert.equal(calls,1);assert.equal(inferred.status,'site_tasks_verified');
+    assert.deepEqual(inferred,recovered);
+    assert.deepEqual(inferred.scopedRepairQueue?.counts,expected(1,2,1,2));
+    assert.deepEqual(inferred.activeReviewQueue.map(q=>q.url),[urls[0]]);
+    assert.equal(JSON.stringify(incomplete),original);assert.equal(JSON.stringify({raw,legacy}),before);
+  }
   // A fresh lookup cannot resurrect other ownership. Aliased target remains
   // held even if a separate genuine completed receipt exists for that URL.
   calls=0;
@@ -540,7 +557,8 @@ for(const bad of [
     {...legacy,repo:'foreign/repo'},{...legacy,siteId:'foreign'},{...legacy,status:'in_progress'},
     {...legacy,executionClaim:{runId:'active'}},{...legacy,gitOperationCheckpoint:{phase:'refused'}},
     Object.fromEntries(Object.entries(legacy).filter(([k])=>k!=='completedAt')),
-    Object.fromEntries(Object.entries(legacy).filter(([k])=>k!=='acceptanceChecks')),
+    Object.fromEntries(Object.entries(legacy).filter(([k])=>k!=='resultCommitSha')),
+    {...legacy,acceptanceChecks:null},
     {...legacy,completedAt:readAt},{...legacy,acceptanceChecks:[{url:legacyUrl}]},
     {...legacy,resultCommitSha:'b'.repeat(40)},{...legacy,deliveryHandoff:{...legacy.deliveryHandoff,state:'handed_off'}},
     {...legacy,history:[...legacy.history,{event:'worker_operation_refused',at:readAt,actor:'fixture',detail:'refused'}]},
@@ -554,6 +572,18 @@ for(const bad of [
     calls=0;
     const denied=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[row('bad',bad)],time+500,repository,async()=>{calls++;return urls[1];});
     assert.equal(calls,0);assert.equal(denied.status,'unavailable');assert.deepEqual(denied.activeReviewQueue,[]);
+  }
+  // A field actually present but malformed is not an absent default.
+  const malformedAcceptance=row('malformed-acceptance',legacy);
+  malformedAcceptance.document.fields.acceptanceChecks={arrayValue:{unexpected:[]}};
+  calls=0;
+  const malformedDenied=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[malformedAcceptance],time+500,repository,async()=>{calls++;return urls[1];});
+  assert.equal(calls,0);assert.equal(malformedDenied.status,'unavailable');
+  assert.deepEqual(malformedDenied.activeReviewQueue,[]);
+  if(malformedDenied.status==='unavailable'){
+    assert.equal(malformedDenied.reason,'scope_or_alias');
+    assert.equal(malformedDenied.scopeDiagnostic,'legacy_candidate_ineligible');
+    assert.equal(malformedDenied.candidateDiagnostic,'proof_field_invalid_encoding');
   }
   for(const rows of [
     [row('legacy',legacy),row('otherlegacy',legacy)],

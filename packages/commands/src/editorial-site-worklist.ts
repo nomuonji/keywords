@@ -4,6 +4,7 @@ import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
 const active=new Set(['proposed','ready','issued','in_progress']);
 const states=new Set([...active,'completed','cancelled','superseded']);
@@ -35,8 +36,13 @@ export type ScopeDiagnostic =
   |'provider_detail_unproven'|'provider_deployment_unproven'|'legacy_public_read_unproven'|'legacy_public_canonical_unproven'
   |'current_public_read_unproven'|'current_public_canonical_unproven'|'deadline';
 export type ReportScopeDiagnostic=(stage:ScopeDiagnostic)=>void;
-const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
-  ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{})});
+type CandidateDiagnostic =
+  |'site_or_repo_mismatch'|'target_shape_or_nonlegacy'|'status_not_proposed'
+  |'proof_field_missing'|'proof_field_invalid_encoding'|'ownership_or_completion_unproven'
+  |'acceptance_unproven'|'deployment_shape'|'handoff_shape'|'history_or_refusal';
+const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic,candidateDiagnostic?:CandidateDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
+  ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{}),
+  ...(reason==='scope_or_alias'&&scopeDiagnostic==='legacy_candidate_ineligible'&&candidateDiagnostic?{candidateDiagnostic}:{})});
 const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
@@ -65,28 +71,46 @@ type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;prod
 // Only a genuinely unstarted, unbound, single-target old proposal can use
 // fresh read-only provider identity proof. It will always remain held, never
 // become a release or an actionable target. No optional receipt is fabricated.
-function unstartedLegacyScopeTarget(t:any,site:Scope,now:number):string|null {
+type CandidateDecision={source:string;failure?:never}|{source:null;failure:CandidateDiagnostic};
+function unstartedLegacyScopeTarget(t:any,rawFields:Record<string,unknown>,site:Scope,now:number):CandidateDecision {
+  const fail=(failure:CandidateDiagnostic):CandidateDecision=>({source:null,failure});
   const exact=(x:any,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&
     Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
-  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='proposed'||
-    t.executionClaim!==null||t.gitOperationCheckpoint!==null||t.resultCommitSha!==null||t.completedAt!==null||
-    !Array.isArray(t.acceptanceChecks)||t.acceptanceChecks.length!==0||
-    !Array.isArray(t.targetUrls)||t.targetUrls.length!==1||
-    !Array.isArray(t.history)||!t.history.length||t.history[0]?.event!=='ready'||
-    hasRecordedSeoTaskRefusal(t))return null;
-  const src=t.targetUrls[0], v=t.deploymentVerification,h=t.deliveryHandoff;
+  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository)return fail('site_or_repo_mismatch');
+  if(t.status!=='proposed')return fail('status_not_proposed');
+  if(!Array.isArray(t.targetUrls)||t.targetUrls.length!==1)return fail('target_shape_or_nonlegacy');
+  const src=t.targetUrls[0];
   if(typeof src!=='string'||!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\/?$/.test(src)||
-    new URL(src).origin===new URL(site.productionUrl).origin)return null;
+    new URL(src).origin===new URL(site.productionUrl).origin)return fail('target_shape_or_nonlegacy');
+  const present=(k:string)=>Object.hasOwn(rawFields,k);
+  // Only normalization defaults explicitly defined by the ordinary task
+  // contract may stand in for a definitely missing property. In particular,
+  // decodeTask drops malformed optional proof fields; never confuse that with
+  // a genuinely absent field. Do not mutate t or use these values as evidence
+  // for a release, a claim, an active task, or a write.
+  const normalizedFields=['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'];
+  const explicitFields=['completedAt','resultCommitSha'];
+  if([...normalizedFields,...explicitFields].some(k=>present(k)&&!validField(rawFields[k])))return fail('proof_field_invalid_encoding');
+  if(explicitFields.some(k=>!present(k)))return fail('proof_field_missing');
+  const valueOrAbsentDefault=(k:string,defaultValue:unknown)=>present(k)?t[k]:defaultValue;
+  if(valueOrAbsentDefault('executionClaim',null)!==null||valueOrAbsentDefault('gitOperationCheckpoint',null)!==null||
+    t.resultCommitSha!==null||t.completedAt!==null)return fail('ownership_or_completion_unproven');
+  const checks=valueOrAbsentDefault('acceptanceChecks',[]);
+  if(!Array.isArray(checks)||checks.length!==0)return fail('acceptance_unproven');
+  const v=valueOrAbsentDefault('deploymentVerification',defaultDeploymentVerification(t));
   if(!exact(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||v.status!=='pending'||
-    v.productionUrl!==src||v.deployedCommitSha!==null||v.checkedAt!==null||typeof v.detail!=='string')return null;
+    v.productionUrl!==src||v.deployedCommitSha!==null||v.checkedAt!==null||typeof v.detail!=='string')return fail('deployment_shape');
+  const h=valueOrAbsentDefault('deliveryHandoff',defaultDeliveryHandoff());
   if(!exact(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
     h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
-    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return null;
+    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return fail('handoff_shape');
   const events=new Set(['ready','skipped_cooldown','cooldown_deferred','allocation_classified']);
-  if(t.history.some((h:any,i:number)=>!exact(h,['event','at','actor','detail'])||!events.has(h.event)||
+  if(!Array.isArray(t.history)||!t.history.length||t.history[0]?.event!=='ready'||
+    t.history.some((h:any,i:number)=>!exact(h,['event','at','actor','detail'])||!events.has(h.event)||
     !validDate(h.at)||Date.parse(h.at)>now||i>0&&Date.parse(h.at)<Date.parse(t.history[i-1].at)||
-    typeof h.actor!=='string'||!h.actor.trim()||typeof h.detail!=='string'||!h.detail.trim()))return null;
-  return src;
+    typeof h.actor!=='string'||!h.actor.trim()||typeof h.detail!=='string'||!h.detail.trim())||
+    hasRecordedSeoTaskRefusal(t))return fail('history_or_refusal');
+  return {source:src};
 }
 function scopedKey(url:unknown,origin:string):string {
   if(typeof url!=='string')throw Error('bad target');
@@ -352,10 +376,11 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       // ambiguous scope, and never resolve arbitrary foreign URLs.
       let evidence:Evidence;
       try{evidence=taskEvidence(t,site,evidenceTime,false);}catch{
-        const src=resolveLiveAlias?unstartedLegacyScopeTarget(t,site,evidenceTime):null;
-        if(!src)return unavailable(reason,resolveLiveAlias?'legacy_candidate_ineligible':scopeDiagnostic);
+        if(!resolveLiveAlias)return unavailable(reason,scopeDiagnostic);
+        const candidate=unstartedLegacyScopeTarget(t,d.fields,site,evidenceTime);
+        if(!candidate.source)return unavailable(reason,'legacy_candidate_ineligible',candidate.failure);
         if(pendingAlias)return unavailable(reason,'legacy_candidate_multiple');
-        pendingAlias=src;continue;
+        pendingAlias=candidate.source;continue;
       }
       if(!evidence.valid||t.repo!==repository||t.siteId!==siteId)unprovenOther=true;
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
