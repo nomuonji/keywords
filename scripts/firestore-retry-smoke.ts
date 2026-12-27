@@ -193,6 +193,19 @@ try {
    const rows=[{document:{name:'projects/fixture-'+(foreignDb?'wrong':mode)+'/databases/(default)/documents/seoTasks/legacy',
      fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime}];
    if(mode==='routeAliasMissingFields')delete rows[0]!.document.fields.completedAt;
+   if(mode==='routeAliasMissingResult')delete rows[0]!.document.fields.resultCommitSha;
+   const missing=[['routeAliasMissingClaim','executionClaim'],['routeAliasMissingCheckpoint','gitOperationCheckpoint'],
+     ['routeAliasMissingAcceptance','acceptanceChecks'],['routeAliasMissingHandoff','deliveryHandoff'],
+     ['routeAliasMissingDeployment','deploymentVerification']] as const;
+   for(const [fixture,key] of missing)if(mode===fixture||(mode==='routeAliasLegacyDefaults'||mode==='routeAliasLegacyDefaultsHold'))delete rows[0]!.document.fields[key];
+   if(mode==='routeAliasMalformedClaim')rows[0]!.document.fields.executionClaim={mapValue:{unexpected:[]}};
+   if(mode==='routeAliasMalformedAcceptance')rows[0]!.document.fields.acceptanceChecks={arrayValue:{unexpected:[]}};
+   if(mode==='routeAliasPresentNullHandoff')rows[0]!.document.fields.deliveryHandoff=field(null);
+   if(mode==='routeAliasPresentNullDeployment')rows[0]!.document.fields.deploymentVerification=field(null);
+   if(mode==='routeAliasOwner')rows[0]!.document.fields.executionClaim=field({runId:'old-owner'});
+   if(mode==='routeAliasRefused')rows[0]!.document.fields.history=field([...t.history,{event:'worker_operation_refused',at:readTime,actor:'fixture',detail:'prior refusal'}]);
+   if(mode==='routeAliasNonProposed')rows[0]!.document.fields.status=field('in_progress');
+   if(mode==='routeAliasAcceptance')rows[0]!.document.fields.acceptanceChecks=field([{url:src,containsText:'fixture'}]);
    if(mode==='routeAliasMultiple')rows.push({...rows[0]!,document:{...rows[0]!.document,name:rows[0]!.document.name+'-second'}});
    if(mode==='routeAliasOtherTask'){
      const other=taskRows(1)[0]!;other.readTime=readTime;other.document.fields.repo=field('fixture/different');rows.push(other);
@@ -231,8 +244,8 @@ try {
        observed.push({kind:'public',method:init?.method??'GET',signal});
        assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');assert.equal(new Headers(init?.headers).get('authorization'),null);
        if(mode==='routeAliasPublic429'||(mode==='routeAliasCurrent429'&&u.startsWith(origin+'/')))return new Response('',{status:429});
-       const target=mode==='routeAliasHold'?url:origin+'/blog/other/';
-       const oldTarget=mode==='routeAliasHold'?'https://'+cfAlias+'/blog/article':aliasTarget;
+       const target=(mode==='routeAliasHold'||mode==='routeAliasLegacyDefaultsHold')?url:origin+'/blog/other/';
+       const oldTarget=(mode==='routeAliasHold'||mode==='routeAliasLegacyDefaultsHold')?'https://'+cfAlias+'/blog/article':aliasTarget;
        if(u===oldTarget)return new Response(null,{status:308,headers:{location:mode==='routeAliasBadRedirect'?'/blog/different/':new URL(oldTarget).pathname+'/'}});
        assert.ok(u===oldTarget+'/'||u===target);
        const canonical=mode==='routeAliasBadCanonical'||(mode==='routeAliasCurrentCanonical'&&u===target)?'https://foreign.example/blog/other/':target;
@@ -262,7 +275,7 @@ try {
      // remains a daily circuit; timeout cannot invent a daily quota from a failed parse.
      if(mode==='dailyRace')return {ok:false,status:429,clone:()=>({json:async()=>{timeout();return quotaBody;}})} as unknown as Response;
      if(mode==='routeMissing')return Response.json({}, {status:404});
-     if(mode.startsWith('routeAlias'))return Response.json(u.endsWith(':runQuery')?aliasRow(mode==='routeAliasForeignDb',mode==='routeAliasHold'):digestDoc());
+     if(mode.startsWith('routeAlias'))return Response.json(u.endsWith(':runQuery')?aliasRow(mode==='routeAliasForeignDb',mode==='routeAliasHold'||mode==='routeAliasLegacyDefaultsHold'):digestDoc());
      if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows(mode.startsWith('routeCount')?Number(mode.slice('routeCount'.length)):1):digestDoc());
      return Response.json({ok:true});
    };
@@ -337,17 +350,30 @@ try {
      }
    }
    process.env.CLOUDFLARE_ACCOUNT_ID='fixture-account';process.env.CLOUDFLARE_API_TOKEN='fixture-cf-token';
-   for(const [name,provider,publicCount,success,diagnostic] of [
-     ['routeAliasGood',2,3,true,undefined],['routeAliasHold',2,3,true,undefined],
-     ['routeAliasMissingFields',0,0,false,'legacy_candidate_ineligible'],['routeAliasMultiple',0,0,false,'legacy_candidate_multiple'],
-     ['routeAliasOtherTask',0,0,false,'other_task_unproven'],['routeAliasForeignDb',0,0,false,'task_parent_unproven'],
-     ['routeAliasConfigMissing',0,0,false,'provider_config_unproven'],
-     ['routeAliasWrongRepo',1,0,false,'provider_list_unproven'],['routeAliasAmbiguous',1,0,false,'provider_list_unproven'],
-     ['routeAliasWrongDetail',2,0,false,'provider_detail_unproven'],['routeAliasWrongCommit',2,0,false,'provider_deployment_unproven'],
-     ['routeAliasProvider429',1,0,false,'provider_list_unproven'],['routeAliasTimeout',1,0,false,'deadline'],
-     ['routeAliasPublic429',2,1,false,'legacy_public_read_unproven'],['routeAliasBadRedirect',2,1,false,'legacy_public_read_unproven'],
-     ['routeAliasBadCanonical',2,2,false,'legacy_public_canonical_unproven'],['routeAliasBadHeader',2,2,false,'legacy_public_read_unproven'],
-     ['routeAliasCurrent429',2,3,false,'current_public_read_unproven'],['routeAliasCurrentCanonical',2,3,false,'current_public_canonical_unproven'],
+   for(const [name,provider,publicCount,success,diagnostic,candidate] of [
+     ['routeAliasGood',2,3,true,undefined,undefined],['routeAliasHold',2,3,true,undefined,undefined],
+     ['routeAliasMissingClaim',2,3,true,undefined,undefined],['routeAliasMissingCheckpoint',2,3,true,undefined,undefined],
+     ['routeAliasMissingAcceptance',2,3,true,undefined,undefined],['routeAliasMissingHandoff',2,3,true,undefined,undefined],
+     ['routeAliasMissingDeployment',2,3,true,undefined,undefined],['routeAliasLegacyDefaults',2,3,true,undefined,undefined],['routeAliasLegacyDefaultsHold',2,3,true,undefined,undefined],
+     ['routeAliasMissingFields',0,0,false,'legacy_candidate_ineligible','proof_field_missing'],
+     ['routeAliasMissingResult',0,0,false,'legacy_candidate_ineligible','proof_field_missing'],
+     ['routeAliasMalformedClaim',0,0,false,'legacy_candidate_ineligible','proof_field_invalid_encoding'],
+     ['routeAliasMalformedAcceptance',0,0,false,'legacy_candidate_ineligible','proof_field_invalid_encoding'],
+     ['routeAliasPresentNullHandoff',0,0,false,'legacy_candidate_ineligible','handoff_shape'],
+     ['routeAliasPresentNullDeployment',0,0,false,'legacy_candidate_ineligible','deployment_shape'],
+     ['routeAliasOwner',0,0,false,'legacy_candidate_ineligible','ownership_or_completion_unproven'],
+     ['routeAliasRefused',0,0,false,'legacy_candidate_ineligible','history_or_refusal'],
+     ['routeAliasNonProposed',0,0,false,'legacy_candidate_ineligible','status_not_proposed'],
+     ['routeAliasAcceptance',0,0,false,'legacy_candidate_ineligible','acceptance_unproven'],
+     ['routeAliasMultiple',0,0,false,'legacy_candidate_multiple',undefined],
+     ['routeAliasOtherTask',0,0,false,'other_task_unproven',undefined],['routeAliasForeignDb',0,0,false,'task_parent_unproven',undefined],
+     ['routeAliasConfigMissing',0,0,false,'provider_config_unproven',undefined],
+     ['routeAliasWrongRepo',1,0,false,'provider_list_unproven',undefined],['routeAliasAmbiguous',1,0,false,'provider_list_unproven',undefined],
+     ['routeAliasWrongDetail',2,0,false,'provider_detail_unproven',undefined],['routeAliasWrongCommit',2,0,false,'provider_deployment_unproven',undefined],
+     ['routeAliasProvider429',1,0,false,'provider_list_unproven',undefined],['routeAliasTimeout',1,0,false,'deadline',undefined],
+     ['routeAliasPublic429',2,1,false,'legacy_public_read_unproven',undefined],['routeAliasBadRedirect',2,1,false,'legacy_public_read_unproven',undefined],
+     ['routeAliasBadCanonical',2,2,false,'legacy_public_canonical_unproven',undefined],['routeAliasBadHeader',2,2,false,'legacy_public_read_unproven',undefined],
+     ['routeAliasCurrent429',2,3,false,'current_public_read_unproven',undefined],['routeAliasCurrentCanonical',2,3,false,'current_public_canonical_unproven',undefined],
    ] as const){
      reset(name);
      if(name==='routeAliasConfigMissing')delete process.env.CLOUDFLARE_API_TOKEN;
@@ -359,14 +385,15 @@ try {
      assert.equal(observed.filter(x=>x.kind==='public').length,publicCount,name);
      if(success){
        assert.equal(scoped.editorialWorklist.status,'site_tasks_verified',name);
-       assert.equal(scoped.editorialWorklist.scopedRepairQueue.counts.held,name==='routeAliasHold'?1:0,name);
-       assert.equal(scoped.editorialWorklist.activeReviewQueue.length,name==='routeAliasHold'?0:1,name);
+       assert.equal(scoped.editorialWorklist.scopedRepairQueue.counts.held,(name==='routeAliasHold'||name==='routeAliasLegacyDefaultsHold')?1:0,name);
+       assert.equal(scoped.editorialWorklist.activeReviewQueue.length,(name==='routeAliasHold'||name==='routeAliasLegacyDefaultsHold')?0:1,name);
      }else{
        assert.equal(scoped.editorialWorklist.status,'unavailable',name);
        assert.equal(scoped.editorialWorklist.reason,'scope_or_alias',name);
        assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[],name);
      }
      assert.equal(scoped.editorialWorklist.scopeDiagnostic,diagnostic,name);
+     assert.equal(scoped.editorialWorklist.candidateDiagnostic,candidate,name);
    }
    reset('routeAliasOrdinary');
    const aliasOrdinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
