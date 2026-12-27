@@ -70,12 +70,23 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
     return u.toString();
   } catch{return null;}
 }
+// Qualification Wiki's CategoryLanding templates are navigation/index hubs, not
+// individual qualifications. Exact canonical route identities only; keep all
+// detail pages (including /docs/intro/) and other origins on existing lanes.
+const qualificationCategoryHubUrls = new Set([
+  'business','creative','etc','industry','legal-accounting','lifestyle',
+  'medical-welfare','safety-environment','technology',
+].flatMap(slug=>[
+  'https://shikaku.antonbase.com/docs/'+slug+'/',
+  'https://shikaku.antonbase.com/docs/'+slug,
+]));
 // Exclude utility/index routes before spending a page fetch or model call.
 export function articleRoute(raw:string):'article'|'unknown'|'utility'{
   try{
     // Bungu's public store directory is a navigation hub (PageLayout with PostCards),
     // not a review. Keep all actual store-guide articles and other origins eligible.
     if(raw==='https://bungu.antonbase.com/stores/'||raw==='https://bungu.antonbase.com/stores')return 'utility';
+    if(qualificationCategoryHubUrls.has(raw))return 'utility';
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
     if(!parts.length||(/^(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-(?:use|service))?|disclaimer|affiliate(?:-disclosure)?|advertising|editorial-policy|editorial-guidelines|site-policy|sitemap|search|legal|authors?|tags?|categories?|archives?|feed|rss|faq|glossary-faq|facets?|c|page|tools?|compare|ranking|accessibility|copyright|policy|運営者情報|お問い合わせ|プライバシーポリシー)$/.test(parts[0]))||/^(?:index|404|500)(?:\.html)?$/.test(last))return 'utility';
