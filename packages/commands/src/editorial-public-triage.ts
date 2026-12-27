@@ -911,6 +911,24 @@ function qualificationReadingSample(html:string,pathname:string):{excerpt:string
 // current body includes its H1. This guard attests only the witnessed layout
 // on the exact marker roster; it does not project, remove or rewrite text.
 type KampoTree = import('parse5').DefaultTreeAdapterMap;
+// The two new header markers attest reader-visible headings only. Their
+// actual article-to-document chains contain no hidden/inert or inline-style
+// ancestor. Unknown visibility must not be silently treated as a current
+// observation. Do not apply this check to the older generic extractors.
+function headerWitnessAncestorsVisible(article:KampoTree['element']):boolean {
+  type N=KampoTree['node'];
+  let current:N|null=article,sawBody=false,sawHtml=false;
+  while(current&&'tagName' in current){
+    if(current.attrs.some(a=>!a.namespace&&(
+      a.name==='hidden'||a.name==='inert'||a.name==='style'||
+      a.name==='aria-hidden'&&a.value.trim().toLowerCase()!=='false'
+    )))return false;
+    if(current.tagName==='body')sawBody=true;
+    if(current.tagName==='html')sawHtml=true;
+    current=current.parentNode;
+  }
+  return sawBody&&sawHtml&&current?.nodeName==='#document';
+}
 function kampoKnownHeaderTree(document:KampoTree['document']):boolean {
   type N=KampoTree['node'];type E=KampoTree['element'];
   const isElement=(n:N):n is E=>'tagName' in n;
@@ -933,6 +951,7 @@ function kampoKnownHeaderTree(document:KampoTree['document']):boolean {
   if(mains.length!==1||articles.length!==1||!exact(mains[0],'main',{class:'docMainContainer_TBSr'})||
     !exact(articles[0],'article'))return false;
   const article=articles[0],container=article.parentNode;
+  if(!headerWitnessAncestorsVisible(article))return false;
   if(!exact(container,'div',{class:'docItemContainer_Djhp'}))return false;
   const col=container.parentNode;
   if(!exact(col,'div',{class:'col docItemCol_VOVn'}))return false;
@@ -997,6 +1016,7 @@ function whiskyEnArticleHeaderWitness(html:string,pathname:string):string|null {
       !exact(m[4],'p','source-note article__next')||!exact(m[5],'h2','article__bottles')||!exact(m[6],'div','grid')||!whitespace(m[6])||
       m.some((e,i)=>!onlyAttrs(e,i===1?['class','aria-label']:i===3?['type']:['class']))||attr(m[1],'aria-label')!=='Breadcrumb')return false;
     const article=m[2],parts=elements(article);
+    if(!headerWitnessAncestorsVisible(article))return false;
     if(parts.length!==2||!whitespace(article)||!exact(parts[0],'header','article__head')||!exact(parts[1],'div','article__body prose stack')||parts.some(e=>!onlyAttrs(e,['class'])))return false;
     const head=elements(parts[0]),dates=elements(head[2]??parts[0]);
     if(head.length!==3||!whitespace(parts[0])||!exact(head[0],'p','eyebrow')||!exact(head[1],'h1')||

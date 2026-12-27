@@ -321,6 +321,13 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
      assert.equal(requiredPublicExtractorVersion(other),undefined,other);
    for(const bad of [
      html.replace('rel="canonical"','rel="alternate"'),
+     html.replace('<html>','<html hidden>'),
+     html.replace('<body>','<body hidden="false">'),
+     html.replace('<body>','<body inert>'),
+     html.replace('<body>','<body aria-hidden="true">'),
+     html.replace('<body>','<body aria-hidden="invalid">'),
+     html.replace('<body>','<body style="display:none">'),
+     html.replace('<body>','<body><div aria-hidden="true">').replace('</body>','</div></body>'),
      html.replace('</head>','<link rel="canonical" href="'+url+'"></head>'),
      html.replace('<header><h1>Reader decision title</h1></header>',''),
      html.replace('<h1>','<h1 hidden>'),
@@ -400,6 +407,13 @@ for(const path of ['/article/japanese-whisky-bottle-sizes/','/article/japanese-w
  for(const x of [
  html.replace('rel="canonical"','rel="alternate"'),
  html.replace('</body>','<link rel="canonical" href="'+target+'"></body>'),
+ html.replace('<html lang="en">','<html lang="en" hidden>'),
+ html.replace('<body>','<body hidden="false">'),
+ html.replace('<body>','<body inert>'),
+ html.replace('<body>','<body aria-hidden="true">'),
+ html.replace('<body>','<body aria-hidden="invalid">'),
+ html.replace('<body>','<body style="display:none">'),
+ html.replace('<body>','<body><div aria-hidden="true">').replace('</body>','</div></body>'),
  html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><aside>Important visible warning</aside>'),
  html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><nav>Important visible warning</nav>'),
  html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><footer>Important visible warning</footer>'),
