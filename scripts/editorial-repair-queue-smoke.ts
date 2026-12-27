@@ -939,6 +939,11 @@ for(const bad of [
  await omitted(task,[row('owner',{...task,status:'ready',targetUrls:[target.replace(/\/$/,'')]})]);
  await omitted(task,[row('encoded-owner',{...task,status:'ready',targetUrls:[target.replace('/held/','/%68eld/')]})]);
  await omitted(task,[row('refusal',{...task,status:'cancelled',history:[{event:'worker_operation_refused'}]})]);
+ // A legacy terminal row may not appear in ordinary blocked/manual sets.
+ // Hints require one persisted task for this route, regardless of that row's status.
+ await omitted(task,[row('cancelled-unresolved',{...task,status:'cancelled',history:[{event:'unknown_legacy'}]})]);
+ await omitted(task,[row('superseded-unresolved',{...task,status:'superseded',gitOperationCheckpoint:{phase:'started'}})]);
+ await omitted(task,[row('older-completed',{...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:target,deployedCommitSha:'a'.repeat(40),checkedAt:iso(now-2*86400000)}})]);
  await omitted(task,[row('release',{...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:target,deployedCommitSha:'a'.repeat(40),checkedAt:readAt}})]);
  await omitted(task,[],{...raw,queueRouting:{...raw.queueRouting!,manualHoldKeys:[key]}});
  for(const visitPatch of [{fullSha:'bad'},{excerptSha:'e'.repeat(64)},{scoreRubricVersion:'old'},

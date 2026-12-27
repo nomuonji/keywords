@@ -525,12 +525,12 @@ function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Sco
     const key=canonicalKey(url),path=pathIdentity(url);
     if(!key||!path||e.keys.length!==1||e.keys[0]!==key||!e.blocked.has(key)||
       !holds.has(key)||e.manual.has(key)||manualKeys.has(key))continue;
-    // A previous or current task for the same canonical/decoded route may
-    // still own it or carry a denial. Never remove either hold or assume
-    // that different URLs imply distinct editable files.
+    // Hint only a unique same-task target across the entire proven lookup.
+    // Even another terminal row may carry unresolved legacy ownership or
+    // checkpoint evidence. Leave that ambiguity to ordinary task handling,
+    // and never infer that different URLs imply distinct editable files.
     if(checked.some(other=>other!==entry&&(
-      other.evidence.blocked.has(key)||other.evidence.manual.has(key)||
-      (other.evidence.blocked.size>0||other.evidence.manual.size>0)&&
+      other.evidence.keys.includes(key)||
       other.task.targetUrls.some((u:unknown)=>pathIdentity(u)===path))))continue;
     const q=rows.find(q=>q.url===url);
     if(!q||!canonicalObservationDate(raw.capturedAt)||!canonicalObservationDate(q.observedAt)||
