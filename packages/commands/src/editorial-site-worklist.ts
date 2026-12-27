@@ -44,7 +44,7 @@ type CandidateDiagnostic =
 const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic,candidateDiagnostic?:CandidateDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
   ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{}),
   ...(reason==='scope_or_alias'&&scopeDiagnostic==='legacy_candidate_ineligible'&&candidateDiagnostic?{candidateDiagnostic}:{})});
-const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage,samplePolicyBreakdown:r.samplePolicyBreakdown});
+const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage,...(r.samplePolicyBreakdown?{samplePolicyBreakdown:r.samplePolicyBreakdown}:{})});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
 function distinctReadTimes(rows:any[]):SiteWorklistUnavailableReason {

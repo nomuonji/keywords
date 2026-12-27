@@ -836,7 +836,8 @@ for(const bad of [
     assert.equal(explicit.status,'digest');assert.equal(reads,0);
     if(explicit.status!=='digest')throw Error('expected_digest');
     assert.deepEqual(explicit.scopedRepairQueue.counts,normal.counts);
-    assert.deepEqual(explicit.scopedRepairQueue.samplePolicyBreakdown,normal.samplePolicyBreakdown);
+    assert.deepEqual(explicit.scopedRepairQueue.samplePolicyBreakdown,normal.samplePolicyBreakdown??undefined);
+    assert.equal(Object.hasOwn(explicit.scopedRepairQueue,'samplePolicyBreakdown'),normal.samplePolicyBreakdown!==null);
     const without=(r:any)=>{const {fullSha,...old}=r;return old;};
     assert.deepEqual(explicit.activeReviewQueue.map(without),normal.activeReviewQueue.map(without));
     assert.equal(JSON.stringify(raw),before);
