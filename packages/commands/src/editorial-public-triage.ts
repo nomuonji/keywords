@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { exactScopeCanonical } from './editorial-public-canonical.js';
+import { exactScopeCanonical, exactQualificationCanonical } from './editorial-public-canonical.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
@@ -725,10 +725,196 @@ function omiyageReadingBody(html:string,clean:string,pathname:string):string|nul
   return article;
 }
 
+// The three witnessed QualificationWiki Docusaurus detail routes use a
+// case-sensitive canonical and a complete DocItem. Preserve the actual
+// viewer-visible QuickFacts panel (including its category band) and article
+// in publication order. The site-generated related shelf is not the article.
+// All selection comes from the one strict canonical parser's actual DOM/spans.
+function qualificationReadingSample(html:string,pathname:string):{excerpt:string;fullSha:string}|null {
+  let sample:{excerpt:string;fullSha:string}|null=null;
+  const canonical='https://shikaku.antonbase.com'+pathname.replace(/\/+$/,'')+'/';
+  const tag=(n:any)=>n?.tagName;
+  const attrs=(n:any)=>n?.attrs??[];
+  const attr=(n:any,k:string)=>attrs(n).find((a:any)=>a.name===k&&!a.namespace)?.value;
+  const cls=(n:any)=>attr(n,'class')??'';
+  const text=(n:any):string=>n?.nodeName==='#text'?n.value??'':(n?.childNodes??[]).map((c:any)=>text(c)).join(' ');
+  const normalized=(n:any)=>text(n).replace(/\s+/g,' ').trim();
+  const elements=(n:any):any[]=>(n?.childNodes??[]).filter((c:any)=>typeof tag(c)==='string');
+  const direct=(n:any):any[]|null=>(n?.childNodes??[]).some((c:any)=>typeof tag(c)!=='string'&&(c.nodeName!=='#text'||c.value.trim()))?null:elements(n);
+  const noElements=(n:any)=>!!n&&elements(n).length===0&&(n.childNodes??[]).every((c:any)=>c.nodeName==='#text');
+  const onlyAttrs=(n:any,expected:Record<string,string>)=>!!n&&attrs(n).length===Object.keys(expected).length&&Object.entries(expected).every(([k,v])=>attr(n,k)===v);
+  const is=(n:any,name:string,attributes?:Record<string,string>)=>tag(n)===name&&n.namespaceURI==='http://www.w3.org/1999/xhtml'&&(!attributes||onlyAttrs(n,attributes));
+  const walk=(root:any):any[]=>{
+    const found:any[]=[],stack=[root];
+    while(stack.length){const n=stack.pop();if(!n)continue;found.push(n);stack.push(...(n.childNodes??[]));}
+    return found;
+  };
+  const loc=(n:any)=>{
+    const l=n?.sourceCodeLocation;
+    if(!l?.startTag||!l.endTag||!Number.isSafeInteger(l.startOffset)||!Number.isSafeInteger(l.endOffset)||
+      l.startOffset<0||l.endOffset>html.length||l.startOffset!==l.startTag.startOffset||
+      l.endOffset!==l.endTag.endOffset||l.startTag.endOffset>l.endTag.startOffset)return null;
+    return l;
+  };
+  const raw=(n:any)=>{const l=loc(n);return l?html.slice(l.startOffset,l.endOffset):null;};
+  const isOne=(n:any,name:string,attributes:Record<string,string>,childName:string)=>{
+    const ch=direct(n);return is(n,name,attributes)&&ch?.length===1&&is(ch[0],childName)?ch[0]:null;
+  };
+  const validHttps=(v:unknown)=>{
+    if(typeof v!=='string'||!v.startsWith('https://'))return false;
+    try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password;}catch{return false;}
+  };
+  const knownBreadcrumb=(n:any)=>{
+    const ul=isOne(n,'nav',{'class':'theme-doc-breadcrumbs breadcrumbsContainer_Z_bl','aria-label':'パンくずリストのナビゲーション'},'ul');
+    const list=direct(ul);
+    if(!ul||!onlyAttrs(ul,{class:'breadcrumbs'})||!list||list.length<3||list.length>8)return false;
+    return list.every((li,i)=>{
+      const child=direct(li);if(!is(li,'li',{class:i===list.length-1?'breadcrumbs__item breadcrumbs__item--active':'breadcrumbs__item'})||child?.length!==1)return false;
+      const item=child[0];
+      if(i===0){
+        const svg=direct(item);
+        return is(item,'a',{'aria-label':'ホームページ',class:'breadcrumbs__link',href:'/'})&&svg?.length===1&&tag(svg[0])==='svg'&&normalized(svg[0])==='';
+      }
+      if(is(item,'span',{class:'breadcrumbs__link'}))return noElements(item)&&!!normalized(item);
+      const ch=direct(item),href=attr(item,'href');
+      return is(item,'a')&&attrs(item).length===2&&cls(item)==='breadcrumbs__link'&&typeof href==='string'&&href.startsWith('/docs/')&&
+        ch?.length===1&&is(ch[0],'span',{})&&noElements(ch[0])&&!!normalized(ch[0]);
+    });
+  };
+  const knownFooter=(n:any)=>{
+    const row=isOne(n,'footer',{class:'theme-doc-footer docusaurus-mt-lg'},'div'),cs=direct(row);
+    if(!row||!onlyAttrs(row,{class:'row margin-top--sm theme-doc-footer-edit-meta-row'})||cs?.length!==2||
+      !is(cs[0],'div',{class:'col noPrint_WFHX'})||!is(cs[1],'div',{class:'col lastUpdated_JAkA'}))return false;
+    const one=direct(cs[0]),two=direct(cs[1]);if(one?.length!==1||two?.length!==1)return false;
+    const edit=one[0],update=two[0],svg=elements(edit),bold=elements(update);
+    const expected='https://github.com/nomuonji/shikaku-wiki/tree/main'+pathname.replace(/\/+$/,'')+'.md';
+    if(!is(edit,'a',{href:expected,target:'_blank',rel:'noopener noreferrer',class:'theme-edit-this-page'})||
+      svg.length!==1||tag(svg[0])!=='svg'||normalized(edit)!=='このページを編集'||
+      !is(update,'span',{class:'theme-last-updated'})||bold.length!==1||!is(bold[0],'b',{}))return false;
+    const when=direct(bold[0]);
+    return when?.length===1&&is(when[0],'time')&&attrs(when[0]).length===2&&attr(when[0],'itemprop')==='dateModified'&&
+      Number.isFinite(Date.parse(attr(when[0],'datetime')??''))&&noElements(when[0])&&
+      /^\d{4}年\d{1,2}月\d{1,2}日$/.test(normalized(when[0]))&&normalized(update)===normalized(when[0])+' に 最終更新';
+  };
+  const knownQuickFacts=(n:any)=>{
+    if(!is(n,'aside',{class:'panel_axOf','data-category':'business','aria-label':'資格の要点'}))return false;
+    const p=direct(n);if(p?.length!==4)return false;
+    if(!is(p[0],'div',{class:'visualBand_S2Bk','aria-hidden':'true'})||!is(p[1],'div',{class:'top_sQ6d'})||
+      !is(p[2],'dl',{class:'facts_WDqq'})||!is(p[3],'p',{class:'note_yhia'})||!noElements(p[3])||
+      normalized(p[3])!=='表示値は記事の構造化メタを優先し、未定義項目のみ本文から補助抽出しています。受験前は公式情報を確認してください。')return false;
+    const band=direct(p[0]);if(band?.length!==3||!is(band[0],'div',{class:'visualMark_z_jH'})||
+      !is(band[1],'div',{class:'visualLines_on7U'})||!is(band[2],'span',{class:'visualCategory_OWns'})||!noElements(band[2])||normalized(band[2])!=='ビジネス')return false;
+    const logo=direct(band[0]),lines=direct(band[1]);
+    if(logo?.length!==2||!is(logo[0],'span',{})||!is(logo[1],'small',{})||!noElements(logo[0])||!noElements(logo[1])||
+      normalized(logo[0])!=='BIZ'||normalized(logo[1])!=='Business'||lines?.length!==3||lines.some(x=>!is(x,'i',{})||normalized(x)||!noElements(x)))return false;
+    const top=direct(p[1]);if(top?.length!==2||!is(top[0],'div',{})||!is(top[1],'div',{class:'actions_uMBr'}))return false;
+    const titles=direct(top[0]),actions=direct(top[1]);
+    if(titles?.length!==2||!is(titles[0],'span',{class:'kicker_vkYf'})||!is(titles[1],'strong',{})||
+      !noElements(titles[0])||!noElements(titles[1])||normalized(titles[0])!=='AT A GLANCE'||normalized(titles[1])!=='資格の要点'||
+      actions?.length!==2||!is(actions[0],'a',{href:'/explore/?category=%E3%83%93%E3%82%B8%E3%83%8D%E3%82%B9'})||
+      !is(actions[1],'a')||attrs(actions[1]).length!==3||!validHttps(attr(actions[1],'href'))||attr(actions[1],'target')!=='_blank'||attr(actions[1],'rel')!=='noopener noreferrer'||
+      !noElements(actions[0])||!noElements(actions[1])||normalized(actions[0])!=='同じ分野を比較'||normalized(actions[1])!=='公式情報 ↗')return false;
+    const facts=direct(p[2]);if(!facts||facts.length<1||facts.length>5)return false;
+    const labels=['区分','難易度','勉強時間','試験方式','制度確認'];let prior=-1;
+    for(const row of facts){
+      const pair=direct(row);if(pair?.length!==2||!is(pair[0],'dt',{})||!is(pair[1],'dd',{})||!noElements(pair[0])||!noElements(pair[1])||!normalized(pair[1]))return false;
+      const id=labels.indexOf(normalized(pair[0]));if(id<0||id<=prior||!is(row,'div',id===4?{class:'fresh_qpcM'}:{}))return false;
+      if(id===4&&!/^\d{4}-\d{2}-\d{2}$/.test(normalized(pair[1])))return false;
+      prior=id;
+    }
+    return true;
+  };
+  const knownShelf=(n:any)=>{
+    if(!is(n,'section',{class:'section_SGtX','aria-labelledby':'related-qualifications'}))return false;
+    const p=direct(n);if(p?.length!==2||!is(p[0],'div',{class:'headingRow_D2Ho'})||!is(p[1],'div',{class:'grid_VHM9'}))return false;
+    const h=direct(p[0]);if(h?.length!==2||!is(h[0],'div',{})||!is(h[1],'a',{class:'exploreLink_e6wu',href:'/explore/'})||normalized(h[1])!=='条件から探す →')return false;
+    const arrow=elements(h[1]),titles=direct(h[0]);
+    if(arrow.length!==1||!is(arrow[0],'span',{'aria-hidden':'true'})||!noElements(arrow[0])||normalized(arrow[0])!=='→'||
+      titles?.length!==2||!is(titles[0],'span',{class:'kicker_o8ZR'})||normalized(titles[0])!=='NEXT OPTIONS'||!noElements(titles[0])||
+      !is(titles[1],'h2',{class:'anchor anchorTargetStickyNavbar_Vzrq',id:'related-qualifications'})||normalized(titles[1])!=='この資格とあわせて見る ​')return false;
+    const headingLink=elements(titles[1]);if(headingLink.length!==1||!is(headingLink[0],'a',{href:'#related-qualifications',class:'hash-link','aria-label':'この資格とあわせて見る への直接リンク',title:'この資格とあわせて見る への直接リンク',translate:'no'})||!noElements(headingLink[0])||normalized(headingLink[0])!=='​')return false;
+    const cards=direct(p[1]),seen=new Set<string>();if(!cards?.length||cards.length>4)return false;
+    for(const card of cards){
+      const href=attr(card,'href');
+      if(!is(card,'a')||attrs(card).length!==2||cls(card)!=='card__TMI'||typeof href!=='string'||!/^\/docs\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(href)||href.replace(/\/+$/,'')===pathname.replace(/\/+$/,'')||seen.has(href.replace(/\/+$/,'')))return false;
+      seen.add(href.replace(/\/+$/,''));
+      const c=direct(card);if(c?.length!==4||!is(c[0],'span',{class:'category_Hnk0'})||!is(c[1],'strong',{})||!is(c[2],'dl',{})||!is(c[3],'span',{class:'arrow_rHJp','aria-hidden':'true'})||
+        !noElements(c[0])||!noElements(c[1])||!noElements(c[3])||!normalized(c[0])||!normalized(c[1])||normalized(c[3])!=='→')return false;
+      const facts=direct(c[2]);if(facts?.length!==2||facts.some((row,i)=>{
+        const pair=direct(row);
+        return !is(row,'div',{})||pair?.length!==2||!is(pair[0],'dt',{})||!is(pair[1],'dd',{})||!noElements(pair[0])||!noElements(pair[1])||normalized(pair[0])!==['難易度','勉強時間'][i]||!normalized(pair[1]);
+      }))return false;
+    }
+    return true;
+  };
+  const primaryAllowed=new Set(['header','h1','h2','h3','h4','h5','h6','p','ol','ul','li','table','thead','tbody','tfoot','tr','th','td','strong','em','a','code','pre','blockquote','br','hr','del','sub','sup']);
+  const articleDirectAllowed=new Set(['h2','h3','h4','h5','h6','p','ol','ul','table','pre','blockquote','hr']);
+  const primarySafe=(n:any)=>{
+    for(const child of walk(n)){
+      if(child.nodeName==='#text')continue;
+      if(!primaryAllowed.has(tag(child))||child.namespaceURI!=='http://www.w3.org/1999/xhtml')return false;
+      // Restrict observed heading/list/anchor classes and disallow unknown
+      // widgets, hidden text, executable markup and attribute tag boundaries.
+      for(const a of attrs(child)){
+        if(a.namespace||!['class','id','href','target','rel','aria-label','title','translate','colspan','rowspan'].includes(a.name))return false;
+        if(a.name==='class'&&a.value!==''&&!(is(child,'a')&&a.value==='hash-link')&&
+          !(/^h[2-6]$/.test(tag(child))&&a.value==='anchor anchorTargetStickyNavbar_Vzrq'))return false;
+        if(a.name==='href'&&(!is(child,'a')||!(a.value.startsWith('#')||a.value.startsWith('/')&&!a.value.startsWith('//')||validHttps(a.value))))return false;
+      }
+    }
+    return true;
+  };
+  const plain=(markup:string)=>decode(markup.replace(/<[^>]*>/g,' '));
+  const verified=exactQualificationCanonical(html,canonical,document=>{
+    const nodes=walk(document);
+    // Honor actual DOM metadata, including quoted/encoded attribute variants.
+    if(nodes.some(n=>tag(n)==='meta'&&['robots','googlebot'].includes((attr(n,'name')??'').trim().toLowerCase())&&
+      (attr(n,'content')??'').toLowerCase().split(/[\s,;]+/).some((x:string)=>x==='noindex'||x==='none')))return false;
+    const articles=nodes.filter(n=>tag(n)==='article'),mains=nodes.filter(n=>tag(n)==='main');
+    if(articles.length!==1||mains.length!==1||!walk(mains[0]).includes(articles[0]))return false;
+    const article=articles[0],parts=direct(article);if(!is(article,'article',{})||parts?.length!==4||!knownBreadcrumb(parts[0])||!knownFooter(parts[3]))return false;
+    const toc=parts[1],markdown=parts[2],button=direct(toc);
+    if(!is(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
+      button?.length!==1||!is(button[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||!noElements(button[0])||normalized(button[0])!=='このページの見出し'||
+      !is(markdown,'div',{class:'theme-doc-markdown markdown'}))return false;
+    const body=direct(markdown);if(!body||body.length<5||!knownQuickFacts(body[0])||!is(body[1],'header',{})||!knownShelf(body.at(-1)))return false;
+    const headings=direct(body[1]);if(headings?.length!==1||!is(headings[0],'h1',{})||!noElements(headings[0])||!normalized(headings[0])||
+      walk(article).filter(n=>tag(n)==='h1').length!==1||!body.slice(2,-1).some(n=>tag(n)==='h2')||!body.slice(2,-1).some(n=>tag(n)==='p')||
+      !primarySafe(body[1])||body.slice(2,-1).some(n=>!articleDirectAllowed.has(tag(n))||!primarySafe(n)))return false;
+    if(nodes.filter(n=>attr(n,'id')==='related-qualifications').length!==1||nodes.filter(n=>(attr(n,'aria-labelledby')??'').split(/\s+/).includes('related-qualifications')).length!==1||
+      nodes.filter(n=>attr(n,'href')==='#related-qualifications').length!==1)return false;
+    // The exact source slices, not a fabricated replacement HTML document,
+    // retain every visible QuickFacts value, warning, H1 and article paragraph.
+    // The previous generic path removed all asides; avoid that data loss.
+    const shelf=body.at(-1),ml=loc(markdown),sl=loc(shelf),tl=loc(toc);
+    const shelfRaw=raw(shelf),tocRaw=raw(toc);
+    if(!ml||!sl||!tl||!shelfRaw||!tocRaw||sl.startOffset<ml.startTag.endOffset||sl.endOffset>ml.endTag.startOffset||
+      html.indexOf(shelfRaw)!==sl.startOffset||html.indexOf(shelfRaw,sl.startOffset+1)!==-1||
+      html.slice(sl.endOffset,ml.endTag.startOffset).trim()!=='')return false;
+    // Raw-token projection below is only valid when selected attribute tag
+    // boundaries are literal; reject unknown comments/angle syntax instead
+    // of making a regex extract potentially displaced attributes as prose.
+    for(const n of [...walk(toc),...walk(markdown)]){
+      if(n.nodeName==='#text')continue;
+      const st=n.sourceCodeLocation?.startTag;
+      if(!st||/[<>]/.test(html.slice(st.startOffset+1,st.endOffset-1)))return false;
+    }
+    const complete=tocRaw+' '+html.slice(ml.startTag.endOffset,ml.endTag.startOffset);
+    if(!samplePlainBody(plain(complete)))return false; // existing privacy/minimum gate before shelf removal
+    const selected=tocRaw+' '+html.slice(ml.startTag.endOffset,sl.startOffset);
+    sample=samplePlainBody(plain(selected));
+    return sample!==null;
+  });
+  return verified?sample:null;
+}
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
+  if(requiredExtractor==='qualification-doc-body-v1'){
+    if(origin!=='https://shikaku.antonbase.com'||pathname===undefined)return null;
+    return qualificationReadingSample(html,pathname);
+  }
   if(requiredExtractor==='library-editorial-v1'||requiredExtractor==='whisky-jp-detail-v1'||requiredExtractor==='whisky-en-detail-v1') {
     if(!origin||pathname===undefined)return null;
     const reading=origin==='https://books.antonbase.com'?libraryDossierReadingBody(html,pathname):origin==='https://whisky-jp.antonbase.com'?whiskyJpDetailBody(html,pathname):whiskyEnDetailBody(html,pathname);

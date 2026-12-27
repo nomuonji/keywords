@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -418,4 +419,44 @@ console.log('Current task/claim input: absent, expired, refused, different owner
  assert.equal(child.status,0,child.stderr);
  assert.deepEqual(JSON.parse(child.stdout),blocked);
  console.log('Pre-native same-target acceptance diagnostic: exact generated literal/links, source-only warning, scope/owner/refusal, old records, CLI stdin passed.');
+}
+
+// Qualification detail marker also requires real rendered HTML. Fixture data
+// and synthetic scores below are local tests, never live source or receipts.
+{
+  const qualificationOrigin='https://shikaku.antonbase.com',marker='qualification-doc-body-v1';
+  const fixture=JSON.parse(readFileSync(new URL('./fixtures/qualification-docs-public-html.json',import.meta.url),'utf8')) as {
+    cases:{url:string;htmlGzipBase64:string;oldExcerptSha:string;expectedFullSha:string;expectedExcerptSha:string}[]
+  };
+  for(const c of fixture.cases){
+    const v={...version,siteId:'wiki-shikaku-wiki',canonicalUrl:c.url,origin:qualificationOrigin};
+    const task={...currentTask,siteId:v.siteId,targetUrls:[c.url]};
+    const fakePlain={...draft,version:v,currentTask:task,sourceProof:{...sourceProof,version:v}};
+    assert.equal(currentEditingSample(fakePlain),null);
+    const rendered=currentEditingSample({nonSensitive:true,basis:'rendered_html',version:v,
+      finalHtml:gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')).toString('utf8')});
+    assert.ok(rendered);assert.equal(rendered.fullSha,c.expectedFullSha);assert.equal(rendered.excerptSha,c.expectedExcerptSha);
+    const newSource={...source,excerptSha:c.expectedExcerptSha,bodyExtractorVersion:marker};
+    const oldSource={...source,excerptSha:c.oldExcerptSha};
+    const req={nonSensitive:true,excerpts:[rendered.excerpt]};
+    assert.equal(editingWorkReceipt({version:v,source:oldSource,sample:rendered,request:req,response}),null);
+    assert.equal(editingWorkReceipt({version:v,source:{...newSource,bodyExtractorVersion:'unknown'},sample:rendered,request:req,response}),null);
+    assert.equal(editingWorkReceipt({version:v,source:newSource,sample:ss,request:{nonSensitive:true,excerpts:[ss.excerpt]},response}),null);
+    const good=editingWorkReceipt({version:v,source:newSource,sample:rendered,request:req,response});
+    assert.ok(good);
+    const row={url:c.url,...newSource,valueRisk:.2,claimRisk:.3};
+    const rec={state:'awaiting_release' as const,current:v,currentSample:rendered,review:good};
+    const dispatch=(r:any,record:any)=>splitEditorialWorklist([r],v.siteId,new Map([[c.url,record]]));
+    assert.equal(dispatch(row,rec).counts.passedAwaitingRelease,1);
+    assert.equal(dispatch({...row,bodyExtractorVersion:undefined},rec).counts.passedAwaitingRelease,0);
+    assert.equal(dispatch({...row,...oldSource},rec).counts.passedAwaitingRelease,0);
+    assert.equal(dispatch(row,{...rec,review:{...receipt,...v,source:newSource},currentSample:ss}).counts.passedAwaitingRelease,0);
+    const now=Date.now(),expired={...fakePlain,currentTask:{...task,completedAt:null,resultCommitSha:null,
+      deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},
+      deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null},
+      executionClaim:{...task.executionClaim,claimedAt:new Date(now-180000).toISOString(),expiresAt:new Date(now-60000).toISOString()}}};
+    assert.equal(currentDispatchSamples(expired).currentSample,null);
+    assert.equal(currentDispatchSamples(expired).expiredLeaseSample,null);
+  }
+  console.log('Qualification doc marker is renderer-only: actual three bodies, stale native source, fabricated source receipt, active/expired dispatch blocked');
 }

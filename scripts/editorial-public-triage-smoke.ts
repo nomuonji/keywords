@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,samplePlainBody,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 import {requiredPublicExtractorVersion,readEditorialRepairRouting,prepareEditorialQueueEvidence,CLEF_REPAIR_RUBRIC} from '../packages/commands/src/editorial-repair-queue.js';
 const origin='https://example.antonbase.com',urls=Array.from({length:6},(_,i)=>origin+'/blog/'+i);
@@ -993,10 +994,48 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
   assert.deepEqual(read.queueRouting?.manualHoldKeys,[...blocked].sort());
   assert.deepEqual(read.queueRouting?.heldScoreKeys,[canonicalKey(heldUrl)]);
   const routing=readEditorialRepairRouting(read,canonicalKey,at);
-  assert.equal(routing.counts?.clefPassCurrent,1);
-  assert.ok(!routing.activeReviewQueue.some(q=>q.url===hub||q.url===heldUrl));
-  assert.ok(routing.activeReviewQueue.some(q=>q.url===failUrl));
-  console.log('Qualification category hubs: actual 178 URLs, exact nine reclassified; source-backed detail routes and old native/hold evidence retained, no hub slots');
+  // The two old exact detail rows predate the witnessed qualification body.
+  // Keep the actual stored values/hold above as history, but a missing
+  // extractor marker cannot attest either a current or equivalent old score.
+  assert.equal(routing.counts?.clefPassCurrent,0);
+  assert.ok(!routing.activeReviewQueue.some(q=>[hub,heldUrl,passUrl,failUrl].includes(q.url)));
+  for(const u of [passUrl,failUrl])
+    assert.ok(routing.recheckSample.some(q=>q.url===u&&q.reason==='public_text_unverified'));
+  assert.ok((routing.recheckEvidence?.unknownOrIncompatible??0)>=2);
+  assert.ok(read.queue.some(q=>q.url===passUrl&&q.valueRisk===pass.valueRisk&&q.bodyExtractorVersion===undefined));
+  assert.ok(read.queue.some(q=>q.url===failUrl&&q.valueRisk===fail.valueRisk&&q.bodyExtractorVersion===undefined));
+  // A separate synthetic *new* marked observation demonstrates current
+  // pass/fail handling. No old score is relabelled, and unmarked static
+  // guide receipts and explicit holds keep their ordinary behavior.
+  const nowIso=now.toISOString(),marker='qualification-doc-body-v1';
+  assert.equal(requiredPublicExtractorVersion(passUrl),marker);
+  assert.equal(requiredPublicExtractorVersion(failUrl),marker);
+  assert.equal(requiredPublicExtractorVersion(heldUrl),marker);
+  const staticPass=site+'/shikaku-hikaku/',staticFail=site+'/kouri-shikaku/';
+  assert.equal(requiredPublicExtractorVersion(staticPass),undefined);
+  assert.equal(requiredPublicExtractorVersion(staticFail),undefined);
+  const newRows=[
+    {url:passUrl,score:.12,digit:'7',version:marker},
+    {url:failUrl,score:.23,digit:'8',version:marker},
+    {url:heldUrl,score:.4,digit:'9',version:undefined}, // old held remains protected
+    {url:staticPass,score:.14,digit:'a',version:undefined},
+    {url:staticFail,score:.3,digit:'b',version:undefined},
+  ];
+  const newVisits=newRows.map(r=>({...makeVisit(r.url,r.score,r.digit),at:nowIso,scoredAt:nowIso,
+    routingObservation:{inventorySeenAt:nowIso},...(r.version?{bodyExtractorVersion:r.version}:{})}));
+  const newQueue=newRows.map((r,i)=>({url:r.url,observedAt:nowIso,excerptSha:newVisits[i]!.excerptSha,valueRisk:r.score,claimRisk:.2,
+    ...(r.version?{bodyExtractorVersion:r.version}:{})}));
+  const newHolds=new Set([canonicalKey(heldUrl)]);
+  const marked=prepareEditorialQueueEvidence({status:'sampled',capturedAt:nowIso,cursor:null,inventoryCount:5,
+    attempted:4,scored:4,queue:newQueue,visits:newVisits},
+    new Set(newRows.map(r=>canonicalKey(r.url))),newHolds,undefined,
+    {heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:newHolds},true,canonicalKey);
+  const current=readEditorialRepairRouting(marked,canonicalKey,at);
+  assert.deepEqual(current.counts,{actionable:2,recheck:0,clefPassCurrent:2,held:1});
+  assert.deepEqual(new Set(current.activeReviewQueue.map(q=>q.url)),new Set([failUrl,staticFail]));
+  assert.deepEqual(marked.queueRouting?.heldScoreKeys,[canonicalKey(heldUrl)]);
+  assert.deepEqual(marked.visits?.find(v=>v.key===canonicalKey(heldUrl))?.excerptSha,newVisits[2]!.excerptSha);
+  console.log('Qualification category hubs: exact nine reclassified, old unmarked detail score history retained without current equivalence; fresh marker and static controls preserve routing and holds');
 }
 
 assert.equal(canonicalKey(origin+'/blog/a'),canonicalKey(origin+'/blog/a/'));
@@ -1581,4 +1620,84 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   const bodyChanged=html.replace('130ページ','131ページ');
   assert.notEqual(check(bodyChanged)?.fullSha,first.fullSha);
   console.log('Library dossier metadata excluded as one uniform semantic block; all reading content and privacy/shape/origin defenses preserved');
+}
+
+// Qualification detail fixtures are exact public rendered captures, compressed
+// losslessly. The expected values are independently calculated from the
+// displayed QuickFacts + complete article, excluding only the generated shelf.
+// Never treat these fixture hashes as live observations or Clef receipts.
+{
+  const site='https://shikaku.antonbase.com',marker='qualification-doc-body-v1';
+  const fixture=JSON.parse(readFileSync(new URL('./fixtures/qualification-docs-public-html.json',import.meta.url),'utf8')) as {
+    cases:{url:string;rawSha256:string;htmlGzipBase64:string;oldFullSha:string;oldExcerptSha:string;expectedFullSha:string;expectedExcerptSha:string}[]
+  };
+  assert.equal(fixture.cases.length,3);
+  const sha=(text:string|Buffer)=>createHash('sha256').update(text).digest('hex');
+  for(const c of fixture.cases){
+    const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8');
+    assert.equal(sha(bytes),c.rawSha256);
+    const old=publicExcerpt(html,site); // unmarked legacy extraction only, test comparator
+    assert.ok(old);assert.equal(sha(old),c.oldExcerptSha);
+    assert.equal(requiredPublicExtractorVersion(c.url),marker);
+    assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
+    assert.equal(requiredPublicExtractorVersion(c.url.replace('/Finance/','/finance/')),undefined);
+    assert.equal(requiredPublicExtractorVersion(c.url.replace('/Finance/','/%46inance/')),undefined);
+    assert.equal(requiredPublicExtractorVersion(c.url+'?q=1'),undefined);
+    assert.equal(requiredPublicExtractorVersion(c.url.replace(site,'https://other.antonbase.com')),undefined);
+    assert.equal(requiredPublicExtractorVersion(site+'/docs/business/Finance/unknown/'),undefined);
+    assert.equal(requiredPublicExtractorVersion(site+'/shikaku-hikaku/'),undefined);
+    const first=finalDraftSample(c.url,site,html);
+    assert.ok(first,c.url);
+    assert.equal(first.fullSha,c.expectedFullSha,c.url);
+    assert.equal(first.excerptSha,c.expectedExcerptSha,c.url);
+    assert.notEqual(first.fullSha,c.oldFullSha);
+    assert.notEqual(first.excerptSha,c.oldExcerptSha);
+    assert.deepEqual(finalDraftSample(c.url.slice(0,-1),site,html),first);
+    assert.match(first.excerpt,/資格の要点/);
+    assert.doesNotMatch(first.excerpt,/NEXT OPTIONS|この資格とあわせて見る/);
+
+    const change=(find:string,replacement:string)=>{
+      assert.ok(html.includes(find),find);
+      const changed=html.replace(find,replacement);
+      assert.notEqual(changed,html);
+      return changed;
+    };
+    const check=(h:string)=>finalDraftSample(c.url,site,h);
+    const start=html.indexOf('<section class="section_SGtX" aria-labelledby="related-qualifications">');
+    const end=html.indexOf('</section>',start)+'</section>'.length;
+    assert.ok(start>=0&&end>start);
+    const shelf=html.slice(start,end),card=shelf.match(/<strong>[^<]+<\/strong>/)?.[0];
+    assert.ok(card);
+    const exactChangedShelf=shelf.replace(card,'<strong>別の関連記事表示</strong>');
+    assert.notEqual(exactChangedShelf,shelf);
+    assert.deepEqual(check(change(shelf,exactChangedShelf)),first);
+    assert.equal(check(change(shelf,shelf+shelf)),null);
+    assert.equal(check(change(shelf,'')),null);
+    assert.equal(check(change(shelf,'<section class="unexpected">別の可視情報</section>'+shelf)),null);
+    assert.equal(check(change(shelf,'<div class="unexpected">別の可視UI</div>'+shelf)),null);
+    assert.equal(check(change(shelf,shelf.replace(card,'<strong>reader@example.com</strong>'))),null);
+    const date=html.match(/<dt>制度確認<\/dt><dd>\d{4}-\d{2}-\d{2}<\/dd>/)?.[0];assert.ok(date);
+    const changedDate=change(date,'<dt>制度確認</dt><dd>2026-01-01</dd>');
+    const cf=check(changedDate);assert.ok(cf);assert.notEqual(cf.fullSha,first.fullSha);
+    const qf=html.match(/<aside class="panel_axOf" data-category="business" aria-label="資格の要点">[\s\S]*?<\/aside>/)?.[0];
+    assert.ok(qf);
+    assert.equal(check(change(qf,'')),null);
+    assert.equal(check(change(qf,qf+'<aside>未知の可視情報</aside>')),null);
+    const header=html.indexOf('<header><h1>'),endHeader=html.indexOf('</header>',header);
+    assert.ok(header>=0&&endHeader>header);
+    const paraStart=html.indexOf('<p>',endHeader),paraEnd=html.indexOf('</p>',paraStart);
+    assert.ok(paraStart>=0&&paraEnd>paraStart);
+    const para=html.slice(paraStart,paraEnd+4);
+    const revised=check(change(para,para.replace('</p>',' 新しい本文の説明。</p>')));assert.ok(revised);assert.notEqual(revised.fullSha,first.fullSha);
+    assert.equal(check(change(para,para.replace('</p>',' reader@example.com</p>'))),null);
+    assert.equal(check(change(para,para.replace('<p>','<p style="display:none">'))),null);
+    assert.equal(check(change(para,para.replace('<p>','<p title="a>b">'))),null);
+    const canonical='<link data-rh="true" rel="canonical" href="'+c.url+'">';
+    assert.equal(check(change(canonical,canonical+canonical)),null);
+    assert.equal(check(change(canonical,canonical.replace('/Finance/','/finance/'))),null);
+    assert.equal(check(change('</head>','<meta name="robots" content="no&#105;ndex"></head>')),null);
+    assert.equal(check(change('</head>','<meta name="robots" content="none"></head>')),null);
+    assert.equal(check('<article>'+sample+'</article>'),null);
+  }
+  console.log('Qualification doc actual three public renders: exact source bytes, complete QuickFacts and primary body, only related shelf excluded; raw DOM/canonical/unknown display/privacy fail closed');
 }

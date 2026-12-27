@@ -1,4 +1,5 @@
 import { Parser, type DefaultTreeAdapterMap } from 'parse5';
+import { requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 
 // Public identity only, never a release or Clef receipt. No network, DB,
 // credentials, site configuration, content extraction, or owner state.
@@ -7,6 +8,7 @@ const htmlNamespace = 'http://www.w3.org/1999/xhtml';
 const structural = new Set(['html', 'head', 'body']);
 const prohibited = new Set(['base', 'template', 'noscript']);
 const asciiPath = /^\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\/?$/;
+const mixedCaseAsciiPath = /^\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/;
 const dns = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
 type StartToken = Parameters<Parser<DefaultTreeAdapterMap>['onStartTag']>[0];
 type EndToken = Parameters<Parser<DefaultTreeAdapterMap>['onEndTag']>[0];
@@ -44,19 +46,40 @@ const relation = (value: unknown) => typeof value === 'string'
 const spanKey = (name: string, start: number, end: number) => name.toLowerCase() + ':' + start + ':' + end;
 const validSpan = (t: Span, length: number) => Number.isSafeInteger(t.start) && Number.isSafeInteger(t.end) &&
   t.start >= 0 && t.end > t.start && t.end <= length;
-function exactExpected(expected: string): boolean {
+function exactExpected(expected: string, pathPattern = asciiPath): boolean {
   try {
     const u = new URL(expected);
     return u.href === expected && u.protocol === 'https:' && !u.username && !u.password &&
       !u.port && !u.search && !u.hash && dns.test(u.hostname) &&
-      u.hostname.length <= 253 && u.hostname.split('.').every(p => p.length <= 63) && asciiPath.test(u.pathname);
+      u.hostname.length <= 253 && u.hostname.split('.').every(p => p.length <= 63) && pathPattern.test(u.pathname);
   } catch { return false; }
 }
 
-/** Prove one explicit, unambiguous canonical link inside the explicit head. */
+type DocumentRequirement = (document: DefaultTreeAdapterMap['document']) => boolean;
+
+/** Prove one explicit, unambiguous canonical link inside the explicit head.
+ * The existing public scope/Omiyage entry retains lowercase path validation. */
 export function exactScopeCanonical(html: string, expected: string,
-  requireDocument?: (document: DefaultTreeAdapterMap['document']) => boolean): boolean {
-  if (!html || Buffer.byteLength(html) > MAX_HTML || !exactExpected(expected)) return false;
+  requireDocument?: DocumentRequirement): boolean {
+  return canonicalDocument(html, expected, exactExpected, requireDocument);
+}
+
+/** Qualification's exact proven canonical routes are case-sensitive. The
+ * existing marker classifier is the sole three-route roster; no alias or
+ * other site can widen this wrapper, and its DOM requirement must narrow. */
+export function exactQualificationCanonical(html: string, expected: string,
+  requireDocument: DocumentRequirement): boolean {
+  if (typeof requireDocument !== 'function') return false;
+  return canonicalDocument(html, expected, candidate =>
+    candidate.endsWith('/') && exactExpected(candidate, mixedCaseAsciiPath) &&
+    requiredPublicExtractorVersion(candidate) === 'qualification-doc-body-v1',
+    requireDocument);
+}
+
+function canonicalDocument(html: string, expected: string,
+  allowExpected: (expected: string) => boolean,
+  requireDocument?: DocumentRequirement): boolean {
+  if (!html || Buffer.byteLength(html) > MAX_HTML || !allowExpected(expected)) return false;
   try {
     let errors = 0;
     const parser = new ScopeParser({ onParseError: () => { errors++; }, sourceCodeLocationInfo: true });
