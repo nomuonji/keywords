@@ -4,8 +4,9 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
-import { editorialSampleCohort } from '../packages/commands/src/editorial-sample-policy-cohort.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
+import { reserveV2DigestCapacity } from '../packages/commands/src/editorial-staged-prefix.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
@@ -147,12 +148,12 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       // the V1 writer before a target-scoped trusted producer is integrated.
       // The reviewed compile-time cohort is empty in this compatibility release.
       const configuredV2=site.repository&&site.productionUrl?editorialSampleCohort({id:site.id,repository:site.repository,productionUrl:site.productionUrl},Date.now()):null;
-      if(configuredV2||(previous&&incompatibleV1SampleHistory(previous))){
+      if(!configuredV2&&previous&&incompatibleV1SampleHistory(previous)){
         if(previous){
           const repair=readEditorialRepairRouting(previous,canonicalKey);
           receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
         }else receiptObservations.push({siteId:site.id,status:'partial',capturedAt:null,coverage:'unavailable',counts:null});
-        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'skipped',reason:configuredV2?'sample_policy_cohort_not_admitted':'sample_policy_writer_incompatible',attempted:0,scored:0}));
+        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'skipped',reason:'sample_policy_writer_incompatible',attempted:0,scored:0}));
         continue;
       }
       const previousSource=doc?.fields?.editorialSourceScan?value(doc.fields.editorialSourceScan) as EditorialSourceScan:undefined;
@@ -175,10 +176,37 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const scopedComplete=completeSites.has(site.id)&&!aliasIncomplete.has(site.id)&&taskLookup==='complete';
       const releaseLookup=scopedComplete?'complete':cohortStatus==='capped'&&cohort.some(s=>s.id===site.id)?'capped':'unavailable';
       const releaseLookupReason=scopedComplete?null:!cohort.some(s=>s.id===site.id)?'outside_daily_site_cohort':cohortStatus!=='sampled'?('site_cohort_'+cohortStatus):'site_task_evidence_incomplete';
-      result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:{
-        heldLookupComplete:scopedComplete,
-        releaseLookupComplete:scopedComplete,manuallyHeldKeys:manualHolds.get(site.id),
-      }});
+      const scopeFlags={heldLookupComplete:scopedComplete,releaseLookupComplete:scopedComplete,manuallyHeldKeys:manualHolds.get(site.id)};
+      const validArticle=(url:string,expectedOrigin:string)=>publicArticleUrl(url,expectedOrigin)===url&&articleRoute(url)!=='utility'&&!/\/{2,}/.test(new URL(url).pathname);
+      let pilot:ReturnType<typeof scheduledReviewedEditorialPilot>=null,fullPilotDoc:Record<string,unknown>|undefined;
+      if(configuredV2){
+        // Reuse the exact one existing document and immutable current Task
+        // snapshot. No extra query, public fetch, auth, or caller-controlled
+        // selector. Capacity includes fields excluded from the display view.
+        fullPilotDoc=doc?Object.fromEntries(Object.entries(doc.fields??{}).map(([k,v])=>[k,value(v)])):undefined;
+        const visibleKeys=new Set(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null&&articleRoute(u)!=='utility').map(canonicalKey));
+        pilot=scheduledReviewedEditorialPilot({site:{id:site.id,repository:site.repository!,productionUrl:site.productionUrl},registeredActive:site.status==='active',
+          gscRegistered:typeof site.searchConsoleProperty==='string'&&site.searchConsoleProperty.length>0,now:Date.now(),budgetDay,
+          previous,documentVersion:doc?.updateTime,fullDecodedDoc:fullPilotDoc,rawEncodedFields:doc?.fields,encodedDocBytes:doc?Buffer.byteLength(JSON.stringify({fields:doc.fields}),'utf8'):undefined,
+          inventoryComplete:complete&&!inventoryReason,heldLookupComplete:scopeFlags.heldLookupComplete,releaseLookupComplete:scopeFlags.releaseLookupComplete,
+          visibleKeys,blockedKeys:blocked.get(site.id)??new Set<string>(),manualHoldKeys:manualHolds.get(site.id)??new Set<string>(),
+          latestReleaseAt:configuredV2.pilot?recentVerified.get(site.id)?.get(canonicalKey(configuredV2.pilot.url)):undefined,
+          keyForUrl:canonicalKey,validArticle,encodeField:field});
+        if(!pilot){
+          if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
+          else receiptObservations.push({siteId:site.id,status:'partial',capturedAt:null,coverage:'unavailable',counts:null});
+          console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'skipped',reason:'sample_policy_cohort_not_admitted',attempted:0,scored:0}));
+          continue;
+        }
+      }
+      result=await triage(origin,urls,previous,{blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
+      if(pilot&&['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
+        // No mutation or source fallback on an ambiguous migrated snapshot.
+        if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
+        else receiptObservations.push({siteId:site.id,status:'partial',capturedAt:null,coverage:'unavailable',counts:null});
+        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'skipped',reason:result.reason,attempted:0,scored:0}));
+        continue;
+      }
       if(!urls.length){result.status='partial';result.reason=inventoryReason??'empty_public_inventory';}
       if(!complete&&result.status==='sampled')result.status='partial';
       if(inventoryReason&&!result.reason)result.reason=inventoryReason;
@@ -186,6 +214,19 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       // the existing read-only local Git source rotation; no raw Git text is sent.
       const source=(!site.searchConsoleProperty||!urls.length)?await scanSource(String(site.repository??''),previousSource):undefined;
       const patch=doc?{editorialTriage:result,...(source?{editorialSourceScan:source}:{})}:{siteId:site.id,repository:site.repository??'',productionUrl:site.productionUrl,generatedAt:result.capturedAt,measurementUnavailable:true,inventoryCount:null,selectedCount:0,pages:[],statuses:{},editorialTriage:result,...(source?{editorialSourceScan:source}:{})};
+      // Defensive final size check for a real attempted pilot. Conservative
+      // preflight reserves the whole bounded remaining run; an unexpected
+      // overflow or CAS failure must never lead to a second pilot send. Its
+      // reviewed UTC day and existing day allocation already prohibit replay.
+      const freshPilotAttempt=!!pilot&&result.visits?.some(v=>v.key===canonicalKey(pilot!.proof.url)&&
+        (v.nativeSampleReceipt&&v.scoredAt===result.capturedAt||v.lastNativeAttempt?.at===result.capturedAt));
+      if(freshPilotAttempt&&(!fullPilotDoc||
+        !reserveV2DigestCapacity(fullPilotDoc,field,{success:result,failure:result},0)||
+        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>500_000)){
+        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'pilot_digest_capacity_unverified_after_attempt',attempted:result.attempted,scored:0}));
+        receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});
+        continue;
+      }
       const mask=Object.keys(patch).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
