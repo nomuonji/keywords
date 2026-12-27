@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { exactScopeCanonical } from './editorial-public-canonical.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
@@ -632,6 +633,46 @@ function libraryDossierReadingBody(html:string,pathname:string):string|null {
   return article.slice(0,offset+facts.start)+' '+article.slice(offset+facts.end);
 }
 
+
+// Omiyage moves from historical all-header removal to the current hero-inclusive
+// article text. The marker may be issued only when this exact real site layout
+// is witnessed; preserve the existing extracted bytes (including disclosures).
+function omiyageReadingBody(html:string,clean:string,pathname:string):string|null {
+  if(!/^\/blog\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\/$/.test(pathname)||
+      !exactScopeCanonical(html,'https://omiyage.antonbase.com'+pathname))return null;
+  // Unknown nested reading panels must not disappear in the ordinary
+  // sanitizer and still be treated as this proven layout.
+  const rawMarkup=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|iframe|noscript|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const original=topLevelArticleBodies(rawMarkup);
+  if(original.malformed||original.bodies.length!==1||/<aside\b/i.test(original.bodies[0])||
+    [...original.bodies[0].matchAll(/<h1\b/gi)].length!==1)return null;
+  const mains=Array.from(clean.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
+  const articles=topLevelArticleBodies(clean);
+  if(articles.malformed||articles.bodies.length!==1||mains.length!==1||!/^<main id="main">/.test(mains[0][0]))return null;
+  const range=articles.ranges[0],article=articles.bodies[0],whole=clean.slice(range.start,range.end);
+  if(mains[0][1].trim()!==whole||!whole.startsWith('<article>')||/<article\b/i.test(article))return null;
+  const open=(body:string,e:WhiskyDirectElement)=>body.slice(e.start,e.bodyStart);
+  const inner=(body:string,e:WhiskyDirectElement)=>body.slice(e.bodyStart,e.bodyEnd);
+  const parts=whiskyDirectElements(article);
+  if(!parts||parts.length!==2||open(article,parts[0])!=='<header class="article-hero">'||
+      open(article,parts[1])!=='<div class="section section--tight">')return null;
+  const hero=inner(article,parts[0]),section=inner(article,parts[1]);
+  const headings=[...hero.matchAll(/<h1 class="article-hero__title">([\s\S]*?)<\/h1\s*>/g)];
+  if(headings.length!==1||[...article.matchAll(/<h1\b/gi)].length!==1||!decode(headings[0][1].replace(/<[^>]*>/g,' ')).trim())return null;
+  const layout=whiskyDirectElements(section);
+  if(!layout||layout.length!==1||open(section,layout[0])!=='<div class="container container--narrow article-body">')return null;
+  const body=inner(section,layout[0]),bodyParts=whiskyDirectElements(body);
+  if(!bodyParts||!/<p\b/i.test(body)||!/<h2\b/i.test(body))return null;
+  const disclosures=bodyParts.filter(e=>open(body,e)==='<div class="disclosure">');
+  if(disclosures.length!==1||decode(inner(body,disclosures[0]).replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim()!==
+      'This page may contain affiliate links. If OMIYAGE can earn a commission from a link, the link is treated as sponsored and the purchase does not cost you more. A commercial link does not mean OMIYAGE personally bought, tested, or endorses the product unless the article explicitly documents that experience.')return null;
+  // A known complete DOM must yield exactly the current generic legacy bytes.
+  // Do not claim the marker on malformed or quoted angle-bracket tag leakage.
+  const plain=otonaVisibleText(article);
+  if(plain===null||plain!==article.replace(/<[^>]*>/g,' '))return null;
+  return article;
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
@@ -654,6 +695,11 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
   // article markup or explicit article metadata; known detail routes can use main.
   if(articles.length>1&&!structured)return null;
   const mainMatch=clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i);
+  if(requiredExtractor==='omiyage-blog-body-v1'){
+    if(!pathname)return null;
+    const reading=omiyageReadingBody(html,clean,pathname);
+    return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
+  }
   if(origin==='https://otonano.antonbase.com'&&allowMain&&articles.length===1&&mainMatch){
     const {start,end}=extracted.ranges[0];
     if(mainMatch[1].includes(clean.slice(start,end))){
