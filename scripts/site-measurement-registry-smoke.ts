@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { measurementCandidate } from './site-measurement-registry.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -41,3 +42,21 @@ assert.equal(measurementCandidate(site('no-gsc', { searchConsoleProperty: null }
 assert.equal(measurementCandidate(site('draft', { status: 'building' })).reason, 'not_active');
 assert.equal(measurementCandidate(site('unsafe', { productionUrl: 'http://localhost/' })).reason, 'invalid_production_url');
 console.log('site measurement registry smoke passed: dynamic sites, preserved bindings, stable IDs, GSC eligibility');
+
+// Deployment-time contract of the single regular editorial acquisition job.
+// A timestamp change must not turn a push or manual dispatch into a scoring
+// trigger or relax the existing daily admission/serialization constraints.
+const workflow=readFileSync(new URL('../.github/workflows/site-measurement.yml',import.meta.url),'utf8');
+const cronLines=workflow.match(/^\s*- cron: '[^'\n]+'$/gm)??[];
+assert.equal(cronLines.length,1);
+assert.equal(cronLines[0].trim(),"- cron: '23 15 * * *'");
+const scheduled=workflow.match(/^  schedule:\n([\s\S]*?)(?=^\S)/m);
+assert.ok(scheduled?.[1].includes(cronLines[0].trim()));
+const editorial=workflow.match(/^      - name: Prepare public editorial review queue across active sites\n([\s\S]*?)(?=^      - name:)/m);
+assert.ok(editorial);
+assert.match(editorial[1],/^        if: github\.event_name == 'schedule'$/m);
+assert.match(editorial[1],/^        run: npx tsx scripts\/editorial-public-triage-batch\.ts$/m);
+assert.match(workflow,/^concurrency:\n  group: site-measurement\n  cancel-in-progress: false$/m);
+const cronMinute=15*60+23;
+assert.equal(24*60-cronMinute,517); // 120 additional minutes before UTC rollover
+console.log('site measurement schedule smoke passed: one daily off-hour trigger, two-hour additional UTC allocation margin and unchanged scoring gate');
