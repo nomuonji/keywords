@@ -442,6 +442,62 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
     assert.equal(editorialCohortOrder(roster.length,day),'ASCENDING');
     assert.equal(editorialCohortOrder(roster.length,day+cycleDays),'DESCENDING');
   }
+  // Full-cycle attendance, including remainder groups. The independent
+  // singleton and number of group turns per site are precisely unchanged.
+  for(let n=1;n<=80;n++){
+    const allSites=Array.from({length:n},(_,i)=>({id:'site-'+String(i).padStart(3,'0')}));
+    const groups=Math.ceil(n/6),ids=allSites.map(s=>s.id);
+    for(let start=0;start<4*groups;start++){
+      const members:string[]=[];
+      for(let g=0;g<groups;g++){
+        const day=2*(start+g);
+        const cohort=editorialCohortSites([...allSites].reverse(),day);
+        assert.ok(cohort.length>=1&&cohort.length<=6);
+        assert.equal(new Set(cohort.map(s=>s.id)).size,cohort.length);
+        members.push(...cohort.map(s=>s.id));
+        assert.equal(editorialCohortOrder(n,day),Math.floor((start+g)/groups)%2===0?'ASCENDING':'DESCENDING');
+        assert.equal(editorialCohortQuery(cohort.map(s=>s.id),editorialCohortOrder(n,day)).structuredQuery.limit,200);
+      }
+      assert.deepEqual(members.sort(),ids);
+    }
+    for(let day=1;day<4*n;day+=2)assert.deepEqual(editorialCohortSites([...allSites].reverse(),day),[allSites[Math.floor(day/2)%n]]);
+  }
+
+  // Real December 25 roster and group selection; public workflow logs show
+  // the original six wiki sites capped at 200 (completeSites=[] before ordered
+  // prefix deployment). Per-site historical evidence: manner 11 on Dec 26,
+  // omiyage/shikaku/otona on-demand reached cap. The rest of this distribution
+  // is synthetic, deliberately NOT a reconstruction of the production table.
+  const actualRoster=['bloom-life','edutoy','free-consult','hobbipedia','kachigumi','kaerimichi','manner','miai-no-atode',
+    'moteru-lab','neet','otonano-reset','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki',
+    'wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku']
+    .map(id=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'}));
+  const date=Math.floor(Date.parse('2026-12-25T00:00:00Z')/86400000);
+  const oldGroup=actualRoster.slice(12,18),newGroup=editorialCohortSites(actualRoster,date);
+  assert.deepEqual(oldGroup.map(s=>s.id),['wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en']);
+  assert.deepEqual(newGroup.map(s=>s.id),['free-consult','manner','otonano-reset','wiki-kampo-wiki','wiki-whisky-media-jp']);
+  const counts:Record<string,number>={'manner':11,'wiki-omiyage':200,'wiki-shikaku-wiki':200,'otonano-reset':200,'wiki-kampo-wiki':200};
+  const ambiguous=new Set(['wiki-bungu','wiki-job-world','free-consult']);
+  const sample=(selected:typeof actualRoster,direction:Direction)=>{
+    const docs=inParent(selected.flatMap(s=>Array.from({length:counts[s.id]??20},(_,j)=>
+      make({...base(target(s),s),...(j===0&&ambiguous.has(s.id)?{history:null}:{})},1000*actualRoster.findIndex(x=>x.id===s.id)+j+1))),sitesParent!);
+    const query=editorialCohortQuery(selected.map(s=>s.id),direction);
+    const prefix=sorted(docs,direction).slice(0,query.structuredQuery.limit);
+    return readEditorialCohort(prefix,selected,now,now,query,sitesParent!);
+  };
+  const before=sample(oldGroup,'ASCENDING'),after=sample(newGroup,'ASCENDING');
+  // The fixed prefix engine alternates directions as before; test the same
+  // group in its ASC turn (not a claim about the actual old unordered run).
+  const ascTurn=date+2*Math.ceil(actualRoster.length/6);
+  assert.equal(editorialCohortOrder(actualRoster.length,ascTurn),'ASCENDING');
+  assert.deepEqual(editorialCohortSites(actualRoster,ascTurn),newGroup);
+  assert.equal(before.status,'capped');assert.equal(after.status,'capped');
+  assert.equal(before.documentCount,200);assert.equal(after.documentCount,200);
+  assert.deepEqual(before.completeSiteIds,[]);
+  assert.deepEqual(after.completeSiteIds,['manner']);
+  assert.equal(after.bySite.get('free-consult')?.valid,false);
+  assert.equal(after.bySite.has('otonano-reset'),false); // capped boundary stays excluded
+  console.log('Striped cohort layout: actual roster/rotation, synthetic capped ASC fixture 0→1 complete at 200 docs; rolling attendance and singleton unchanged.');
   assert.throws(()=>editorialCohortQuery(['非ASCII'],'ASCENDING'));
   console.log('Ordered capped cohort: exact prior site scopes, zero rows, opposite direction, unchanged read cap and strict boundary isolation passed.');
  }
