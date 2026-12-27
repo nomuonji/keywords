@@ -1,4 +1,4 @@
-import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT } from '../../db/src/firestore.js';
+import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
@@ -46,8 +46,39 @@ const fields=['siteId','repo','status','targetUrls','resultCommitSha','history',
 // decoding/routing behavior if the extra fields are absent or malformed.
 const wrongTargetProofFields=['executionClaim','deliveryHandoff'];
 const projectionFields=[...fields,...wrongTargetProofFields];
+// These two additional fields are required only for the live identity-only
+// exception, never for ordinary worklist or daily task evidence.
+const liveAliasProofFields=['completedAt','acceptanceChecks'];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
+type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[])=>Promise<string|null>;
+
+// Only a genuinely unstarted, unbound, single-target old proposal can use
+// fresh read-only provider identity proof. It will always remain held, never
+// become a release or an actionable target. No optional receipt is fabricated.
+function unstartedLegacyScopeTarget(t:any,site:Scope,now:number):string|null {
+  const exact=(x:any,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&
+    Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
+  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='proposed'||
+    t.executionClaim!==null||t.gitOperationCheckpoint!==null||t.resultCommitSha!==null||t.completedAt!==null||
+    !Array.isArray(t.acceptanceChecks)||t.acceptanceChecks.length!==0||
+    !Array.isArray(t.targetUrls)||t.targetUrls.length!==1||
+    !Array.isArray(t.history)||!t.history.length||t.history[0]?.event!=='ready'||
+    hasRecordedSeoTaskRefusal(t))return null;
+  const src=t.targetUrls[0], v=t.deploymentVerification,h=t.deliveryHandoff;
+  if(typeof src!=='string'||!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\/?$/.test(src)||
+    new URL(src).origin===new URL(site.productionUrl).origin)return null;
+  if(!exact(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||v.status!=='pending'||
+    v.productionUrl!==src||v.deployedCommitSha!==null||v.checkedAt!==null||typeof v.detail!=='string')return null;
+  if(!exact(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
+    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return null;
+  const events=new Set(['ready','skipped_cooldown','cooldown_deferred','allocation_classified']);
+  if(t.history.some((h:any,i:number)=>!exact(h,['event','at','actor','detail'])||!events.has(h.event)||
+    !validDate(h.at)||Date.parse(h.at)>now||i>0&&Date.parse(h.at)<Date.parse(t.history[i-1].at)||
+    typeof h.actor!=='string'||!h.actor.trim()||typeof h.detail!=='string'||!h.detail.trim()))return null;
+  return src;
+}
 function scopedKey(url:unknown,origin:string):string {
   if(typeof url!=='string')throw Error('bad target');
   const u=new URL(url);
@@ -62,7 +93,7 @@ function decodeTask(d:any):any {
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
   return Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
-    ...wrongTargetProofFields.filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+    ...[...wrongTargetProofFields,...liveAliasProofFields].filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
 }
 // Only an explicitly cancelled, never-delivered, wholly foreign mistaken
 // target can be neutral evidence. This is not an alias or a release: no URL
@@ -268,7 +299,7 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
 }
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
-  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string) {
+  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver) {
   let reason:SiteWorklistUnavailableReason='precheck_invalid';
   try {
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
@@ -281,7 +312,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
+      select:{fields:(resolveLiveAlias?EDITORIAL_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);
@@ -297,15 +328,38 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     if(response.some(r=>r.readTime!==readTime))return unavailable(distinctReadTimes(response));
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
+    const site={id:siteId,repository,productionUrl:siteUrl}, evidenceTime=Math.min(Date.parse(readTime),Date.now());
+    let pendingAlias:string|null=null,unprovenOther=false;
     for(const d of docs as any[]){
       reason='invalid_task_encoding';
       const t=decodeTask(d);
       if(ids.has(d.name))return unavailable('duplicate_doc');
       ids.add(d.name);
       reason='scope_or_alias';
-      const evidence=taskEvidence(t,{id:siteId,repository,productionUrl:siteUrl},Math.min(Date.parse(readTime),Date.now()),false);
+      // Defer the single exceptional candidate until all other rows and the
+      // complete response have been validated. No external I/O on partial or
+      // ambiguous scope, and never resolve arbitrary foreign URLs.
+      let evidence:Evidence;
+      try{evidence=taskEvidence(t,site,evidenceTime,false);}catch{
+        const src=resolveLiveAlias?unstartedLegacyScopeTarget(t,site,evidenceTime):null;
+        if(!src||pendingAlias)return unavailable(reason);
+        pendingAlias=src;continue;
+      }
+      if(!evidence.valid||t.repo!==repository||t.siteId!==siteId)unprovenOther=true;
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
+    }
+    if(pendingAlias){
+      if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason);
+      const target=await resolveLiveAlias(pendingAlias,{id:siteId,repository,productionUrl:siteUrl},[...ids]);
+      if(!target)return unavailable(reason);
+      // Restrict the result itself even though it comes only from the private
+      // server resolver. The canonical path may differ by a final slash only.
+      const src=new URL(pendingAlias), mapped=new URL(target);
+      if(mapped.href!==target||mapped.origin!==origin||mapped.username||mapped.password||mapped.search||mapped.hash||
+        mapped.pathname.replace(/\/$/,'')!==src.pathname.replace(/\/$/,''))return unavailable(reason);
+      const k=keyFor(target);
+      if(scoredKeys.has(k))holds.add(k);
     }
     reason='repair_invalid';
     const visits=raw.visits.map(v=>{

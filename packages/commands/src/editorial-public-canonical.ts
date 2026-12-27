@@ -1,0 +1,136 @@
+import { Parser, type DefaultTreeAdapterMap } from 'parse5';
+
+// Public identity only, never a release or Clef receipt. No network, DB,
+// credentials, site configuration, content extraction, or owner state.
+const MAX_HTML = 256 * 1024;
+const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const structural = new Set(['html', 'head', 'body']);
+const prohibited = new Set(['base', 'template', 'noscript']);
+const asciiPath = /^\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\/?$/;
+const dns = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
+type StartToken = Parameters<Parser<DefaultTreeAdapterMap>['onStartTag']>[0];
+type EndToken = Parameters<Parser<DefaultTreeAdapterMap>['onEndTag']>[0];
+type DoctypeToken = Parameters<Parser<DefaultTreeAdapterMap>['onDoctype']>[0];
+type Span = { name: string; start: number; end: number };
+type Opening = Span & { attrs: { name: string; value: string }[] };
+
+// Observe tokens from the same standard parser that constructs the HTML
+// tree. Some HTML recovery (duplicate body/head, ignored tags in select,
+// stray end tags) is intentionally silent in parse5's onParseError callback.
+// Do not use a parallel regex tokenizer or change the parser's raw-text state.
+class ScopeParser extends Parser<DefaultTreeAdapterMap> {
+  readonly starts: Opening[] = [];
+  readonly ends: Span[] = [];
+  readonly doctypes: Span[] = [];
+  override onStartTag(token: StartToken): void {
+    this.starts.push({ name: token.tagName.toLowerCase(),
+      start: token.location?.startOffset ?? -1, end: token.location?.endOffset ?? -1,
+      attrs: token.attrs.map(a => ({ name: a.name, value: a.value })) });
+    super.onStartTag(token);
+  }
+  override onEndTag(token: EndToken): void {
+    this.ends.push({ name: token.tagName.toLowerCase(),
+      start: token.location?.startOffset ?? -1, end: token.location?.endOffset ?? -1 });
+    super.onEndTag(token);
+  }
+  override onDoctype(token: DoctypeToken): void {
+    this.doctypes.push({ name: token.name?.toLowerCase() ?? '',
+      start: token.location?.startOffset ?? -1, end: token.location?.endOffset ?? -1 });
+    super.onDoctype(token);
+  }
+}
+const relation = (value: unknown) => typeof value === 'string'
+  ? value.split(/[\t\n\f\r ]+/).filter(Boolean).map(v => v.toLowerCase()) : [];
+const spanKey = (name: string, start: number, end: number) => name.toLowerCase() + ':' + start + ':' + end;
+const validSpan = (t: Span, length: number) => Number.isSafeInteger(t.start) && Number.isSafeInteger(t.end) &&
+  t.start >= 0 && t.end > t.start && t.end <= length;
+function exactExpected(expected: string): boolean {
+  try {
+    const u = new URL(expected);
+    return u.href === expected && u.protocol === 'https:' && !u.username && !u.password &&
+      !u.port && !u.search && !u.hash && dns.test(u.hostname) &&
+      u.hostname.length <= 253 && u.hostname.split('.').every(p => p.length <= 63) && asciiPath.test(u.pathname);
+  } catch { return false; }
+}
+
+/** Prove one explicit, unambiguous canonical link inside the explicit head. */
+export function exactScopeCanonical(html: string, expected: string): boolean {
+  if (!html || Buffer.byteLength(html) > MAX_HTML || !exactExpected(expected)) return false;
+  try {
+    let errors = 0;
+    const parser = new ScopeParser({ onParseError: () => { errors++; }, sourceCodeLocationInfo: true });
+    parser.tokenizer.write(html, true);
+    const doc = parser.document as any;
+    if (errors || doc.mode !== 'no-quirks' ||
+      [...parser.starts, ...parser.ends, ...parser.doctypes].some(t => !validSpan(t, html.length))) return false;
+    const explicit = [
+      ...parser.starts.filter(t => structural.has(t.name)).map(t => ({ ...t, kind: 'start' })),
+      ...parser.ends.filter(t => structural.has(t.name)).map(t => ({ ...t, kind: 'end' })),
+    ].sort((a, b) => a.start - b.start);
+    const expectedStructure = ['start:html','start:head','end:head','start:body','end:body','end:html'];
+    if (explicit.length !== 6 || explicit.some((t, i) => t.kind + ':' + t.name !== expectedStructure[i]) ||
+      parser.doctypes.length !== 1 || parser.doctypes[0]!.name !== 'html' || parser.doctypes[0]!.end > explicit[0]!.start) return false;
+
+    const roots = doc.childNodes?.filter((n: any) => n.tagName === 'html' && n.namespaceURI === htmlNamespace) ?? [];
+    if (roots.length !== 1) return false;
+    const root = roots[0];
+    const heads = root.childNodes?.filter((n: any) => n.tagName === 'head' && n.namespaceURI === htmlNamespace) ?? [];
+    const bodies = root.childNodes?.filter((n: any) => n.tagName === 'body' && n.namespaceURI === htmlNamespace) ?? [];
+    if (heads.length !== 1 || bodies.length !== 1) return false;
+    const head = heads[0], body = bodies[0];
+    const rootLoc = root.sourceCodeLocation, headLoc = head.sourceCodeLocation, bodyLoc = body.sourceCodeLocation;
+    const spans = [rootLoc?.startTag, headLoc?.startTag, headLoc?.endTag, bodyLoc?.startTag, bodyLoc?.endTag, rootLoc?.endTag];
+    if (spans.some((loc, i) => !loc || loc.startOffset !== explicit[i]!.start || loc.endOffset !== explicit[i]!.end)) return false;
+
+    // Check tokens even if the tree builder ignores them. There may be only
+    // one canonical relation (one token, exact decoded absolute URL, literal
+    // attributes rather than encoded spellings), no base/refresh/opaque
+    // template contexts. HTML script contents are not start/end tags.
+    const rawCandidates: Opening[] = [];
+    for (const t of parser.starts) {
+      const attr = (name: string) => t.attrs.find(a => a.name === name)?.value;
+      if (prohibited.has(t.name) || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
+      if (t.name === 'link' && relation(attr('rel')).includes('canonical')) {
+        if (relation(attr('rel')).length !== 1 || attr('href') !== expected || html.slice(t.start, t.end).includes('&')) return false;
+        rawCandidates.push(t);
+      }
+    }
+    if (rawCandidates.length !== 1) return false;
+    const candidate = rawCandidates[0]!;
+
+    // An explicit token must survive in the actual tree at that exact source
+    // span. Silent ignored tokens, malformed adoption/reconstruction and
+    // duplicate spans are not a proof. Implicit nodes without a token are
+    // permissible apart from required html/head/body above.
+    const opened = new Map<string, number>(), closed = new Map<string, number>();
+    const note = (m: Map<string, number>, n: any, loc: any) => {
+      if (typeof n.tagName === 'string' && loc) {
+        const k = spanKey(n.tagName, loc.startOffset, loc.endOffset);
+        m.set(k, (m.get(k) ?? 0) + 1);
+      }
+    };
+    let matches = 0;
+    const stack = [doc];
+    while (stack.length) {
+      const n = stack.pop()!;
+      note(opened, n, n.sourceCodeLocation?.startTag);
+      note(closed, n, n.sourceCodeLocation?.endTag);
+      const attr = (name: string) => n.attrs?.find((a: any) => a.name === name && !a.namespace)?.value;
+      if (prohibited.has(n.tagName) ||
+        (n.tagName === 'meta' && typeof attr('http-equiv') === 'string' && attr('http-equiv').trim().toLowerCase() === 'refresh')) return false;
+      if (n.tagName === 'link' && relation(attr('rel')).includes('canonical')) {
+        matches++;
+        const l = n.sourceCodeLocation?.startTag;
+        if (n.namespaceURI !== htmlNamespace || n.parentNode !== head || !l ||
+          l.startOffset !== candidate.start || l.endOffset !== candidate.end ||
+          l.startOffset < headLoc.startTag.endOffset || l.endOffset > headLoc.endTag.startOffset ||
+          attr('href') !== expected) return false;
+      }
+      if (Array.isArray(n.childNodes)) stack.push(...n.childNodes);
+      if (n.content?.childNodes) stack.push(n.content);
+    }
+    return matches === 1 &&
+      parser.starts.every(t => opened.get(spanKey(t.name, t.start, t.end)) === 1) &&
+      parser.ends.every(t => closed.get(spanKey(t.name, t.start, t.end)) === 1);
+  } catch { return false; }
+}

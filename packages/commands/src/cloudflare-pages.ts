@@ -198,6 +198,60 @@ async function resolveProject(site: SiteTarget) {
   throw new Error(`Cloudflare Pages project could not be resolved for repository ${site.repository} and production host ${productionHost}`);
 }
 
+// Scope-only legacy Pages alias identity. Uses the existing Pages read credential
+// and complete bounded pagination; never calls a deployment/write endpoint.
+// This does not attest a Task's historical release or any Clef score.
+export async function readCloudflarePagesAliasScope(repository:string,productionHost:string,aliasHost:string,signal:AbortSignal):Promise<boolean> {
+  const dns=(x:unknown):x is string=>typeof x==='string'&&x.length<=253&&
+    /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(x)&&
+    x.split('.').every(part=>part.length<=63);
+  const parts=repository.split('/');
+  if(parts.length!==2||parts.some(x=>!x||x==='.'||x==='..'||!/^[A-Za-z0-9_.-]+$/.test(x))||
+    !dns(productionHost)||productionHost!==productionHost.toLowerCase()||!dns(aliasHost)||aliasHost===productionHost||
+    !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test(aliasHost))return false;
+  const name=aliasHost.slice(0,-'.pages.dev'.length);
+  const config=cloudflareConfiguration();if(!config.configured)return false;
+  const read=async<T>(path:string)=>{
+    signal.throwIfAborted();
+    const result=await cloudflare<T>(path,{method:'GET',redirect:'error',signal});
+    signal.throwIfAborted();
+    if(result.success!==true||result.result==null)throw Error('invalid_pages_scope_response');
+    return result;
+  };
+  const domains=(p:any):string[]=>{
+    if(!p||!dns(p.subdomain)||!Array.isArray(p.domains)||!p.domains.every(dns))throw Error('invalid_pages_scope_domains');
+    const normalized=p.domains.map((d:string)=>d.toLowerCase());
+    if(new Set(normalized).size!==normalized.length)throw Error('duplicate_pages_scope_domains');
+    return normalized;
+  };
+  const hosts=(p:any)=>new Set([...domains(p),p.subdomain.toLowerCase()]);
+  const bound=(p:any)=>p?.name===name&&p?.subdomain===aliasHost&&typeof p.id==='string'&&
+    /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(p.id)&&
+    domains(p).includes(aliasHost)&&domains(p).includes(productionHost)&&
+    p.source?.type==='github'&&typeof p.source.config?.owner==='string'&&typeof p.source.config?.repo_name==='string'&&
+    p.source.config.owner.toLowerCase()===parts[0]!.toLowerCase()&&p.source.config.repo_name.toLowerCase()===parts[1]!.toLowerCase()&&
+    p.production_branch==='main';
+  const projects=await readCompletePagesProjects<any>((page,perPage)=>read<any[]>(`/pages/projects?page=${page}&per_page=${perPage}`));
+  const aliasMatches=projects.filter(p=>hosts(p).has(aliasHost)),prodMatches=projects.filter(p=>hosts(p).has(productionHost));
+  if(aliasMatches.length!==1||prodMatches.length!==1||aliasMatches[0]!==prodMatches[0]||!bound(aliasMatches[0]))return false;
+  const listed=aliasMatches[0];
+  const current=(await read<any>(`/pages/projects/${encodeURIComponent(name)}`)).result;
+  if(!bound(current)||current.id!==listed.id)return false;
+  const dep=current.canonical_deployment,trigger=dep?.deployment_trigger;
+  const at=dep?.latest_stage?.ended_on??dep?.created_on;
+  if(!dep||typeof dep.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(dep.id)||
+    dep.environment!=='production'||(dep.is_skipped!==undefined&&dep.is_skipped!==false)||(dep.skipped!==undefined&&dep.skipped!==false)||
+    dep.latest_stage?.name!=='deploy'||dep.latest_stage.status!=='success'||
+    trigger?.type!=='github:push'||trigger.metadata?.branch!=='main'||trigger.metadata?.commit_dirty!==false||
+    typeof trigger.metadata?.commit_hash!=='string'||!/^[a-f0-9]{40}$/.test(trigger.metadata.commit_hash)||
+    typeof at!=='string'||!Number.isFinite(Date.parse(at))||Date.parse(at)>Date.now()+1000)return false;
+  // If listing exposes the production deployment, it cannot disagree with the
+  // more precise detail. No historical deployment or preview alias is proof.
+  if(listed.canonical_deployment!=null&&(listed.canonical_deployment.id!==dep.id||
+    listed.canonical_deployment.deployment_trigger?.metadata?.commit_hash!==trigger.metadata.commit_hash))return false;
+  signal.throwIfAborted();return true;
+}
+
 function safeProject(project: any) {
   return {
     id: project?.id ?? null,
