@@ -163,6 +163,100 @@ function cancelledWrongTarget(t:any,site:Scope,origin:string,now:number):boolean
     return urls.length>0&&new Set(t.targetUrls).size===urls.length&&urls.every((u:URL)=>u.origin===proof.origin);
   }catch{return false;}
 }
+
+// A structured, never-started wrong-domain cancellation with a subsequently
+// completed canonical replacement can no longer poison an entire site's query.
+// This is not alias or release proof. The old record contributes only holds
+// for the already independently verified replacement scope.
+type CorrectedWrongTarget={paths:string[];at:number};
+function strictCorrectionPaths(targets:unknown,origin:string,foreign:boolean):string[]|null {
+  if(!Array.isArray(targets)||!targets.length)return null;
+  try{
+    const urls=targets.map(s=>{
+      if(typeof s!=='string'||!/^https:\/\/(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(s))throw Error('target');
+      const u=new URL(s);
+      if(u.href!==s||u.protocol!=='https:'||u.host!==u.hostname||u.username||u.password||u.search||u.hash||
+        (u.origin!==origin)!==foreign||/(?:^|\.)pages\.dev$/i.test(u.hostname))throw Error('target');
+      return u;
+    });
+    const paths=urls.map(u=>u.pathname.replace(/\/$/,'')).sort();
+    if(!urls.every(u=>u.origin===urls[0].origin)||new Set(paths).size!==paths.length)return null;
+    return paths;
+  }catch{return null;}
+}
+const correctionExactKeys=(x:any,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&
+  Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
+function correctionHistory(t:any,now:number):boolean{
+  return Array.isArray(t.history)&&t.history.length>0&&t.history.every((h:any,i:number)=>
+    correctionExactKeys(h,['event','at','actor','detail'])&&typeof h.event==='string'&&!!h.event.trim()&&
+    validDate(h.at)&&Date.parse(h.at)<=now&&(i===0||Date.parse(h.at)>=Date.parse(t.history[i-1].at))&&
+    typeof h.actor==='string'&&!!h.actor.trim()&&typeof h.detail==='string'&&!!h.detail.trim())&&
+    !hasRecordedSeoTaskRefusal(t);
+}
+function correctedWrongTarget(t:any,rawFields:Record<string,unknown>,site:Scope,now:number):CorrectedWrongTarget|null {
+  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='cancelled'||
+    !correctionHistory(t,now)||t.history.length!==2||t.history[0].event!=='ready'||
+    t.history[1].event!=='target_url_correction'||t.history[0].actor!==t.history[1].actor||
+    Date.parse(t.history[1].at)<=Date.parse(t.history[0].at))return null;
+  const paths=strictCorrectionPaths(t.targetUrls,new URL(site.productionUrl).origin,true);
+  if(!paths)return null;
+  const present=(k:string)=>Object.hasOwn(rawFields,k);
+  const defaults=['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'];
+  const explicit=['completedAt','resultCommitSha'];
+  if([...defaults,...explicit].some(k=>present(k)&&!validField(rawFields[k]))||explicit.some(k=>!present(k)))return null;
+  const valueOrAbsentDefault=(k:string,d:unknown)=>present(k)?t[k]:d;
+  if(valueOrAbsentDefault('executionClaim',null)!==null||valueOrAbsentDefault('gitOperationCheckpoint',null)!==null||
+    t.completedAt!==null||t.resultCommitSha!==null)return null;
+  const checks=valueOrAbsentDefault('acceptanceChecks',[]);
+  if(!Array.isArray(checks)||checks.length!==0)return null;
+  const v=valueOrAbsentDefault('deploymentVerification',defaultDeploymentVerification(t));
+  if(!correctionExactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||v.status!=='pending'||
+    !t.targetUrls.includes(v.productionUrl)||v.deployedCommitSha!==null||v.checkedAt!==null||typeof v.detail!=='string')return null;
+  const h=valueOrAbsentDefault('deliveryHandoff',defaultDeliveryHandoff());
+  if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
+    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return null;
+  return {paths,at:Date.parse(t.history[1].at)};
+}
+function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence}[],
+  site:Scope,now:number):string[]|null{
+  const origin=new URL(site.productionUrl).origin;
+  const matches=records.filter(({task:t})=>t.status==='completed'&&
+    JSON.stringify(strictCorrectionPaths(t.targetUrls,origin,false))===JSON.stringify(candidate.paths));
+  if(matches.length!==1)return null;
+  const {name,task:t,rawFields,evidence}=matches[0]!;
+  const present=(k:string)=>Object.hasOwn(rawFields,k);
+  if(t.siteId!==site.id||t.repo!==site.repository||!evidence.valid||!correctionHistory(t,now)||
+    t.history[0].event!=='ready'||Date.parse(t.history[0].at)<=candidate.at||
+    !validDate(t.completedAt)||Date.parse(t.completedAt)<Date.parse(t.history[0].at)||
+    !present('completedAt')||!validField(rawFields.completedAt)||!present('resultCommitSha')||!validField(rawFields.resultCommitSha)||
+    typeof t.resultCommitSha!=='string'||!/^[a-f0-9]{40}$/.test(t.resultCommitSha)||
+    present('executionClaim')&&(!validField(rawFields.executionClaim)||t.executionClaim!==null)||
+    t.gitOperationCheckpoint?.phase!=='handed_off'||t.deliveryHandoff?.state!=='merged'||
+    t.deliveryHandoff?.lastError!==''||t.history.at(-1)?.event!=='delivery_merged'||
+    t.history.at(-1)?.actor!=='seo_delivery_controller'||t.history.at(-1)?.at!==t.completedAt)return null;
+  const cp=t.gitOperationCheckpoint,h=t.deliveryHandoff,branch='seo/'+name.split('/').at(-1);
+  if(!correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
+    cp.branch!==branch||cp.transport!=='prepared'||typeof cp.runId!=='string'||!cp.runId.trim()||
+    ![cp.baseSha,cp.headSha].every(x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x))||
+    !Array.isArray(cp.paths)||!cp.paths.length||cp.paths.some((x:any)=>typeof x!=='string'||!x.trim())||
+    new Set(cp.paths).size!==cp.paths.length||!validDate(cp.updatedAt)||Date.parse(cp.updatedAt)<Date.parse(t.history[0].at)||
+    Date.parse(cp.updatedAt)>Date.parse(t.completedAt)||typeof cp.detail!=='string'||
+    !correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.branch!==branch||h.baseSha!==cp.baseSha||h.headSha!==cp.headSha||h.updatedAt!==t.completedAt||
+    !validDate(h.handedOffAt)||Date.parse(h.handedOffAt)<Date.parse(cp.updatedAt)||Date.parse(h.handedOffAt)>Date.parse(t.completedAt)||
+    !Number.isSafeInteger(h.prNumber)||h.prNumber<=0||h.prUrl!=='https://github.com/'+t.repo+'/pull/'+h.prNumber||
+    typeof h.validationSummary!=='string'||!h.validationSummary.trim())return null;
+  // The replacement is accepted only by the ordinary release validator, its
+  // own completed commit and the already-established canonical evidence.
+  try{validateVerifiedReleaseTasks([t],now);scopedKey(t.deploymentVerification.productionUrl,origin);}catch{return null;}
+  if(t.deploymentVerification.deployedCommitSha!==t.resultCommitSha||
+    Date.parse(t.deploymentVerification.checkedAt)<Date.parse(t.completedAt)||
+    evidence.keys.length!==candidate.paths.length||evidence.releases.size!==candidate.paths.length||
+    evidence.keys.some(k=>!evidence.releases.has(k)||evidence.manual.has(k)||evidence.blocked.has(k)))return null;
+  return evidence.keys;
+}
+
 // Shared exact target and receipt validator. In a complete daily cohort require
 // the registered repository too; local legacy worklist keeps its conservative
 // known-target quarantine semantics.
@@ -332,7 +426,7 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
 }
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
-  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver) {
+  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver, proveTaskParent?:(names:readonly string[])=>boolean) {
   let reason:SiteWorklistUnavailableReason='precheck_invalid';
   let scopeDiagnostic:ScopeDiagnostic|undefined;
   const report:ReportScopeDiagnostic=stage=>{scopeDiagnostic=stage;};
@@ -364,7 +458,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
     const site={id:siteId,repository,productionUrl:siteUrl}, evidenceTime=Math.min(Date.parse(readTime),Date.now());
-    let pendingAlias:string|null=null,unprovenOther=false;
+    let pendingAlias:string|null=null,unprovenOther=false,wrongTarget:CorrectedWrongTarget|null=null;
+    const checked:{name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence}[]=[];
     for(const d of docs as any[]){
       reason='invalid_task_encoding';
       const t=decodeTask(d);
@@ -377,14 +472,27 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       let evidence:Evidence;
       try{evidence=taskEvidence(t,site,evidenceTime,false);}catch{
         if(!resolveLiveAlias)return unavailable(reason,scopeDiagnostic);
+        const corrected=proveTaskParent&&correctedWrongTarget(t,d.fields,site,evidenceTime);
+        if(corrected){
+          if(wrongTarget||pendingAlias)return unavailable(reason,'legacy_candidate_multiple');
+          wrongTarget=corrected;continue;
+        }
         const candidate=unstartedLegacyScopeTarget(t,d.fields,site,evidenceTime);
         if(!candidate.source)return unavailable(reason,'legacy_candidate_ineligible',candidate.failure);
-        if(pendingAlias)return unavailable(reason,'legacy_candidate_multiple');
+        if(pendingAlias||wrongTarget)return unavailable(reason,'legacy_candidate_multiple');
         pendingAlias=candidate.source;continue;
       }
       if(!evidence.valid||t.repo!==repository||t.siteId!==siteId)unprovenOther=true;
+      checked.push({name:d.name,task:t,rawFields:d.fields,evidence});
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
+    }
+    if(wrongTarget){
+      if(!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
+      if(!proveTaskParent?.([...ids]))return unavailable(reason,'task_parent_unproven');
+      const replacement=correctionReplacement(wrongTarget,checked,site,evidenceTime);
+      if(!replacement)return unavailable(reason,'task_scope_unproven');
+      for(const k of replacement)if(scoredKeys.has(k))holds.add(k);
     }
     if(pendingAlias){
       if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason,'other_task_unproven');

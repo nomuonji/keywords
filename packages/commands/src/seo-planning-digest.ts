@@ -36,6 +36,13 @@ export async function seoPlanningDigestGet(input: unknown) {
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
       if(editorialWorklist===true && digest.siteId===siteId) {
         let taskQueryInit:RequestInit|undefined;
+        const proveTaskParent=(names:readonly string[])=>{
+          if(!taskQueryInit)return false;
+          const routed=routeFirestoreRequest(':runQuery',taskQueryInit);
+          const expectedParent=firestoreDocumentNameFor(routed,'seoTasks/_scopeProof').slice(0,-'_scopeProof'.length);
+          return names.length>0&&names.every(name=>name.startsWith(expectedParent)&&
+            /^[^/]+$/.test(name.slice(expectedParent.length)));
+        };
         digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
           body=>{
             const init={method:'POST',body:JSON.stringify(body)};
@@ -44,18 +51,14 @@ export async function seoPlanningDigestGet(input: unknown) {
           },Date.now(),digest.repository,async(source,scope,names,report)=>{
             // No extra DB call: bind the complete task snapshot to the actual
             // routed project/database before a single read-only alias probe.
-            if(!taskQueryInit)return null;
-            const routed=routeFirestoreRequest(':runQuery',taskQueryInit);
-            const expectedParent=firestoreDocumentNameFor(routed,'seoTasks/_scopeProof').slice(0,-'_scopeProof'.length);
-            if(!names.length||!names.every(name=>name.startsWith(expectedParent)&&
-              /^[^/]+$/.test(name.slice(expectedParent.length))))return null;
+            if(!proveTaskParent(names))return null;
             try{
               scopeSignal!.throwIfAborted();
               report('alias_source_unproven');
               const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
               return await verifyLivePagesAliasScope(source,scope,scopeSignal!,report);
             }finally{if(scopeSignal!.aborted)report('deadline');}
-          });
+          },proveTaskParent);
       }
     }
     return digest;
