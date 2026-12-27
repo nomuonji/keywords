@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 export type PagesProject = {
   name: string;
   subdomain?: string;
@@ -8,6 +9,7 @@ export type PagesProject = {
 };
 
 export type PagesDeployment = {
+  id?: string;
   environment?: string;
   skipped?: boolean;
   is_skipped?: boolean;
@@ -73,7 +75,7 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
-export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string};
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string};
 
 /** Resolve only historical HTML targets with no Manager assertions. Never
  * rewrite sitemap, query, path, links or stored Task target identity. */
@@ -87,6 +89,59 @@ export function legacyPagesHtmlTarget(raw: string, productionUrl: string, legacy
   const mapped = new URL(production.origin);
   mapped.pathname = url.pathname;
   return mapped;
+}
+
+
+// Routine retry suppression is not publication evidence. The old failure
+// remains failed. Only a real new check can write this exact deployment-bound
+// detail, using the existing receipt/CAS; older unbound details still recheck.
+const LITERAL_FAILURE = 'public_acceptance_text_missing';
+const pagesId = (v:unknown):v is string => typeof v==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+function exactUtcInstant(raw:unknown):string|null{
+  if(typeof raw!=='string')return null;
+  const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)$/.exec(raw);
+  if(!m)return null;
+  const iso=new Date(m[1]+'.'+(m[2]??'').padEnd(3,'0').slice(0,3)+'Z');
+  if(!Number.isFinite(iso.getTime())||iso.toISOString().slice(0,19)!==m[1])return null;
+  return m[1]+'.'+(m[2]??'').padEnd(9,'0')+'Z';
+}
+type LiteralFailureTask = {
+  id:string; siteId:string; repo:string; status:string; completedAt?:string|null; resultCommitSha:string|null;
+  executionClaim?:unknown; gitOperationCheckpoint?:{phase:string}|null;
+  targetUrls:readonly string[]; acceptanceChecks?:readonly {url:string;containsText:string;internalLinks:readonly string[]}[];
+  deploymentVerification:{status:string;checkedAt?:string|null;productionUrl?:string|null;deployedCommitSha?:string|null;detail:string;legacyPagesAliasBinding?:unknown};
+};
+type LiteralFailureSite = {id:string;status:string;repository:string;productionUrl:string;deploymentProvider:string};
+export function boundLiteralFailureDetail(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof):string|null{
+  if(task.status!=='completed'||!task.id||task.siteId!==site.id||site.status!=='active'||site.repository!==task.repo||
+     site.deploymentProvider!=='cloudflare_pages'||task.executionClaim!==null||
+     (task.gitOperationCheckpoint!==null&&task.gitOperationCheckpoint?.phase!=='handed_off')||
+     !exactUtcInstant(task.completedAt)||!(/^[a-f0-9]{40}$/.test(task.resultCommitSha??''))||
+     !/^[a-f0-9]{40}$/.test(deployed.sha)||!pagesId(deployed.pagesDeploymentId)||
+     task.deploymentVerification.legacyPagesAliasBinding!=null||
+     !Array.isArray(task.targetUrls)||task.targetUrls.length!==1||!Array.isArray(task.acceptanceChecks)||!task.acceptanceChecks.length)return null;
+  const deployedAt=exactUtcInstant(deployed.at);
+  if(!deployedAt)return null;
+  try{
+    const raw=task.targetUrls[0],u=new URL(raw),origin=new URL(site.productionUrl);
+    if(u.href!==raw||u.protocol!=='https:'||u.origin!==origin.origin||u.host!==u.hostname||u.username||u.password||
+       u.search||u.hash||/[?#]/.test(raw)||u.pathname==='/'||u.pathname.startsWith('//')||/\.xml(?:\.gz)?\/?$/i.test(u.pathname)||
+       origin.protocol!=='https:'||origin.host!==origin.hostname||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash||
+       !task.acceptanceChecks.every(c=>c&&c.url===raw&&typeof c.containsText==='string'&&c.containsText.trim()&&
+         Array.isArray(c.internalLinks)&&c.internalLinks.every(l=>typeof l==='string')))return null;
+    const scope=createHash('sha256').update(JSON.stringify([task.id,task.siteId,task.repo,task.resultCommitSha,task.completedAt,site.productionUrl,
+      raw,task.acceptanceChecks.map(c=>[c.url,c.containsText,c.internalLinks])])).digest('hex');
+    return LITERAL_FAILURE+'; pagesDeployment='+deployed.pagesDeploymentId+'; deployedAt='+deployedAt+'; scope='+scope;
+  }catch{return null;}
+}
+export function unchangedSettledLiteralFailure(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof,now:number):boolean{
+  const receipt=task.deploymentVerification;
+  if(receipt.status!=='failed'||receipt.productionUrl!==site.productionUrl||
+     receipt.deployedCommitSha!==deployed.sha||!Number.isFinite(now))return false;
+  const checked=exactUtcInstant(receipt.checkedAt),at=exactUtcInstant(deployed.at);
+  if(!checked||!at||at>checked||Date.parse(checked)>now)return false;
+  const expected=boundLiteralFailureDetail(task,site,deployed);
+  return expected!==null&&receipt.detail===expected;
 }
 
 type PublicationAttemptIdentity = {

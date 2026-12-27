@@ -15,7 +15,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  activePublicationTasks, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
   legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
@@ -139,7 +139,8 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
     if (relation.status !== 'ahead') return null;
   }
   const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
-  return legacyPagesOrigin ? {...proof, legacyPagesOrigin} : proof;
+  const pagesDeploymentId=current.canonical_deployment?.id;
+  return {...proof,...(typeof pagesDeploymentId==='string'?{pagesDeploymentId}:{}),...(legacyPagesOrigin?{legacyPagesOrigin}:{})};
 }
 
 async function readWorkersProof(path: string): Promise<unknown> {
@@ -325,7 +326,7 @@ async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
 }
 
 type PublicationResult = 'verified' | 'identity_only' | 'pending' | 'failed' | 'skipped';
-async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = false): Promise<PublicationResult> {
+export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = false, deferUnchangedFailure = false): Promise<PublicationResult> {
   if (task.status !== 'completed' || (task.deploymentVerification.status === 'verified' && !(enrichAlias&&needsLegacyPagesBinding(task)))) return 'skipped';
   // Enrichment is confined to the explicitly requested immutable previous release.
   if(enrichAlias&&(!needsLegacyPagesBinding(task)||hasRecordedSeoTaskRefusal(task)||task.gitOperationCheckpoint?.phase==='review_required'))return 'skipped';
@@ -338,6 +339,16 @@ async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = fals
   if (!deployed) {
     console.log(`${task.id}: no successful production deployment with matching/descendant SHA; pending.`);
     return 'pending';
+  }
+  // Skip only redundant routine probes of a *proved* identical release.
+  // The existing daily sweep, exact manual verification and immediate path
+  // always retain ordinary checking, including same-release catch-up.
+  const canBindLiteralFailure = (candidate:SeoTaskRecord) => Array.isArray(candidate.history)
+    && candidate.history.every(h=>h&&typeof h.event==='string')
+    && !hasRecordedSeoTaskRefusal(candidate) && candidate.gitOperationCheckpoint?.phase!=='review_required';
+  if(deferUnchangedFailure&&!immediate&&!enrichAlias&&canBindLiteralFailure(task)&&unchangedSettledLiteralFailure(task,site,deployed,Date.now())){
+    console.log(`${task.id}: unchanged production deployment; prior literal acceptance failure retained for daily/exact recheck.`);
+    return 'skipped';
   }
   if(enrichAlias&&(site.productionUrl!==task.deploymentVerification.productionUrl||!deployed.legacyPagesOrigin)){
     console.log(`${task.id}: existing production origin/alias no longer exact; preserving historical receipt.`);
@@ -400,9 +411,13 @@ async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = fals
       console.log(`${task.id}: immediate page evidence not ready (${detail}); keeping pending.`);
       return 'pending';
     }
-    if (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== detail) {
+    const boundFailure = detail==='public_acceptance_text_missing' && nextStatus==='failed' && canBindLiteralFailure(task) && canBindLiteralFailure(current)
+      ? boundLiteralFailureDetail(current,site,deployed) : null;
+    const persistedDetail = boundFailure ?? detail;
+    if (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== persistedDetail
+      || (boundFailure!==null&&(current.deploymentVerification.deployedCommitSha!==deployed.sha||current.deploymentVerification.productionUrl!==site.productionUrl))) {
       await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
-        deploymentVerification: { status: nextStatus, checkedAt: new Date().toISOString(), productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail }
+        deploymentVerification: { status: nextStatus, checkedAt: new Date().toISOString(), productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: persistedDetail }
       });
     }
     console.log(`${task.id}: deployment exists but publication check failed: ${detail}`);
@@ -535,7 +550,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
     const due = duePublicationBatch(eligible, Date.now(), 12);
     let quotaStopped = false;
     for (const task of due) {
-      try { await verify(task); }
+      try { await verify(task,false,false,process.env.SEO_PUBLICATION_DEFER_UNCHANGED_FAILURE==='true'); }
       catch (error) {
         if (publicationQuotaBlocked(error)) { console.warn('Firestore 429: publication batch stopped.'); quotaStopped = true; break; }
         console.error(`${task.id}: publication evidence unavailable: ${String(error)}`);
