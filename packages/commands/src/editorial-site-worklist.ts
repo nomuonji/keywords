@@ -285,6 +285,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);
+    // Firestore's done continuation marker, when present, is terminal. Preserve
+    // the existing response shape without it, but never infer complete scope
+    // from an explicit false marker or from documents after a terminal marker.
+    if(response.some((r,i)=>Object.hasOwn(r,'done')&&(r.done!==true||i!==response.length-1)))return unavailable(reason);
     if(!docs.length)return unavailable('empty');
     // Exactly a full result is ambiguous. Never retry or infer absence beyond it.
     if(docs.length>=EDITORIAL_SCOPE_TASK_LIMIT)return unavailable('cap');
