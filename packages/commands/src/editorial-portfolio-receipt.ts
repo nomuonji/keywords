@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { EditorialTriage } from './editorial-public-triage.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
@@ -37,18 +37,37 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
       try{
         if(!validCount(result.scored)||!result.scored||result.scored>64||!['sampled','partial'].includes(result.status)||
           !isRecord(saved)||saved.status!==result.status||saved.capturedAt!==result.capturedAt||saved.scored!==result.scored||
-          !Array.isArray(saved.visits)||!Array.isArray(saved.queue))return;
+          !Array.isArray(saved.visits)||!Array.isArray(saved.queue)||!Array.isArray(result.visits)||!Array.isArray(result.queue))return;
         let aboveThreshold=0,atOrBelowThreshold=0;
         for(const [k,row] of rows){
           if(!row)continue;
+          const sourceVs=result.visits.filter(v=>v.key===k);
+          const sourceQs=result.queue.filter(q=>canonical(q.url)===k);
           const vs=saved.visits.filter(v=>isRecord(v)&&v.key===k);
           const qs=saved.queue.filter(q=>isRecord(q)&&typeof q.url==='string'&&canonical(q.url)===k);
-          const v=vs[0],q=qs[0];
-          if(vs.length!==1||qs.length!==1||q.url!==row.url||v.at!==result.capturedAt||
-            v.scoredAt!==result.capturedAt||q.observedAt!==result.capturedAt||v.unavailable||v.pendingScoreReason||
-            v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||v.fullSha!==row.fullSha||
-            v.excerptSha!==row.excerptSha||q.excerptSha!==row.excerptSha||
-            v.valueRisk!==row.valueRisk||q.valueRisk!==row.valueRisk||v.claimRisk!==row.claimRisk||q.claimRisk!==row.claimRisk)continue;
+          if(sourceVs.length!==1||sourceQs.length!==1||vs.length!==1||qs.length!==1)continue;
+          const [sv]=sourceVs,[sq]=sourceQs,[v]=vs,[q]=qs;
+          const capture=Date.parse(result.capturedAt);
+          // Both the current in-memory result AND its persisted pair must satisfy
+          // the normal native-policy and extractor gate, with identical markers.
+          const originalPolicy=verifiedNativeReceiptPolicy(sq,sv,capture);
+          if(originalPolicy===null||verifiedNativeReceiptPolicy(q,v,capture)!==originalPolicy||
+            q.samplePolicyVersion!==sq.samplePolicyVersion||v.samplePolicyVersion!==sv.samplePolicyVersion||
+            q.bodyExtractorVersion!==sq.bodyExtractorVersion||v.bodyExtractorVersion!==sv.bodyExtractorVersion)continue;
+          // V2 carries a bounded native meter/witness; reject a replacement
+          // even if the replacement independently satisfies the native schema.
+          const originalWitness=sv.nativeSampleReceipt,savedWitness=v.nativeSampleReceipt;
+          if(originalWitness!==undefined||savedWitness!==undefined){
+            if(!isRecord(originalWitness)||!isRecord(savedWitness)||
+              Object.keys(originalWitness).length!==Object.keys(savedWitness).length||
+              Object.keys(originalWitness).some(key=>!Object.hasOwn(savedWitness,key)||originalWitness[key]!==savedWitness[key]))continue;
+          }
+          const matches=(candidate:typeof sq,visit:typeof sv)=>candidate.url===row.url&&visit.at===result.capturedAt&&
+            visit.scoredAt===result.capturedAt&&candidate.observedAt===result.capturedAt&&!visit.unavailable&&!visit.pendingScoreReason&&
+            visit.scoreRubricVersion===CLEF_REPAIR_RUBRIC&&visit.fullSha===row.fullSha&&visit.excerptSha===row.excerptSha&&
+            candidate.excerptSha===row.excerptSha&&visit.valueRisk===row.valueRisk&&candidate.valueRisk===row.valueRisk&&
+            visit.claimRisk===row.claimRisk&&candidate.claimRisk===row.claimRisk;
+          if(!matches(sq,sv)||!matches(q,v))continue;
           if(row.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)aboveThreshold++;else atOrBelowThreshold++;
         }
         const n={returned:result.scored,aboveThreshold,atOrBelowThreshold,unverified:result.scored-aboveThreshold-atOrBelowThreshold};

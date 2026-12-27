@@ -207,6 +207,26 @@ console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListRea
   ])assert.deepEqual(make().confirmed(returned as any,altered),{...expected,aboveThreshold:0,unverified:2});
   for(const bad of [undefined,{...returned,scored:0},{...returned,status:'failed'},{...returned,capturedAt:'old'},{...returned,visits:null}])
     assert.equal(make().confirmed(returned as any,bad),undefined);
+  // The real source identity cannot be replaced with another letter-for-letter
+  // score and timestamp, even if both records are independently valid.
+  const v2='full-if-fits-balanced-v2' as const;
+  const v1='bounded-excerpt-v1' as const;
+  const witness={cached:false,inputTokens:100,estimatedNeurons:.3455,requestSha:'c'.repeat(64),responseSha:'d'.repeat(64),cardinality:1,ordinal:0};
+  const withV2={...returned,queue:returned.queue.map((q,i)=>i===1?{...q,samplePolicyVersion:v2}:q),
+    visits:returned.visits.map((v,i)=>i===1?{...v,samplePolicyVersion:v2,nativeSampleReceipt:witness}:v)};
+  assert.deepEqual(make().confirmed(withV2 as any,withV2),expected);
+  for(const bad of [
+    returned,
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:undefined}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,responseSha:'e'.repeat(64)}}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,ordinal:1}}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,extra:true}}:v)}
+  ]) assert.deepEqual(make().confirmed(withV2 as any,bad),{...expected,aboveThreshold:0,unverified:2});
+  // Missing legacy marker is legitimate, but no retroactive marker injection.
+  const markV1={...returned,queue:returned.queue.map((q,i)=>i===1?{...q,samplePolicyVersion:v1}:q),
+    visits:returned.visits.map((v,i)=>i===1?{...v,samplePolicyVersion:v1}:v)};
+  assert.deepEqual(make().confirmed(returned as any,markV1),{...expected,aboveThreshold:0,unverified:2});
+  assert.deepEqual(make().confirmed(markV1 as any,markV1),expected);
   const duplicate=make();duplicate.observe(rows[1]);
   assert.deepEqual(duplicate.confirmed(returned as any,returned),{...expected,aboveThreshold:0,unverified:2});
   const input={runId:'current-observation',startedAt:'2026-12-22T18:59:59.000Z',completedAt:'2026-12-22T19:00:01.000Z',roster:roster.slice(0,2),
@@ -244,6 +264,15 @@ console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListRea
     assert.equal(calls,1);assert.equal(result.scored,1);
     assert.deepEqual(observation.confirmed(result,JSON.parse(JSON.stringify(result))),{returned:1,aboveThreshold:isFresh?1:0,atOrBelowThreshold:0,unverified:isFresh?0:1});
     assert.equal(observation.confirmed(result,undefined),undefined); // native success without saved body is not a count
+    // Independent QA negative examples: real source V1 body, tampered persisted
+    // marker/extraction pair. Reject even when risk, hash and time agree.
+    if(isFresh){
+      for(const altered of [{samplePolicyVersion:'full-if-fits-balanced-v2'},{bodyExtractorVersion:'bogus'}]){
+        const tampered={...result,queue:result.queue.map(q=>({...q,...altered})),visits:result.visits!.map(v=>({...v,...altered}))};
+        assert.deepEqual(observation.confirmed(result,tampered),{returned:1,aboveThreshold:0,atOrBelowThreshold:0,unverified:1});
+        assert.deepEqual(observation.confirmed(tampered as any,tampered),{returned:1,aboveThreshold:0,atOrBelowThreshold:0,unverified:1});
+      }
+    }
   }
   console.log('Current score observation: real V1 scanner, fresh/cache/unknown/meter and partial ownership fixture PASS');
 }
