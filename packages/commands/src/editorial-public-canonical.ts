@@ -1,4 +1,4 @@
-import { Parser } from 'parse5';
+import { Parser, type DefaultTreeAdapterMap } from 'parse5';
 
 // Public identity only, never a release or Clef receipt. No network, DB,
 // credentials, site configuration, content extraction, or owner state.
@@ -8,9 +8,9 @@ const structural = new Set(['html', 'head', 'body']);
 const prohibited = new Set(['base', 'template', 'noscript']);
 const asciiPath = /^\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\/?$/;
 const dns = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/;
-type StartToken = Parameters<Parser['onStartTag']>[0];
-type EndToken = Parameters<Parser['onEndTag']>[0];
-type DoctypeToken = Parameters<Parser['onDoctype']>[0];
+type StartToken = Parameters<Parser<DefaultTreeAdapterMap>['onStartTag']>[0];
+type EndToken = Parameters<Parser<DefaultTreeAdapterMap>['onEndTag']>[0];
+type DoctypeToken = Parameters<Parser<DefaultTreeAdapterMap>['onDoctype']>[0];
 type Span = { name: string; start: number; end: number };
 type Opening = Span & { attrs: { name: string; value: string }[] };
 
@@ -18,7 +18,7 @@ type Opening = Span & { attrs: { name: string; value: string }[] };
 // tree. Some HTML recovery (duplicate body/head, ignored tags in select,
 // stray end tags) is intentionally silent in parse5's onParseError callback.
 // Do not use a parallel regex tokenizer or change the parser's raw-text state.
-class ScopeParser extends Parser {
+class ScopeParser extends Parser<DefaultTreeAdapterMap> {
   readonly starts: Opening[] = [];
   readonly ends: Span[] = [];
   readonly doctypes: Span[] = [];
