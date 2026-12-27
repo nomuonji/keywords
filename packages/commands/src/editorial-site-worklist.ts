@@ -1,11 +1,10 @@
-import { value,FirestoreError } from '../../db/src/firestore.js';
+import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT } from '../../db/src/firestore.js';
 import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 
-const CAP=100;
 const active=new Set(['proposed','ready','issued','in_progress']);
 const states=new Set([...active,'completed','cancelled','superseded']);
 const phases=new Set(['started','handoff_intent','handed_off','refused','review_required']);
@@ -282,12 +281,17 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:CAP}});
+      select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);
+    // Firestore's done continuation marker, when present, is terminal. Preserve
+    // the existing response shape without it, but never infer complete scope
+    // from an explicit false marker or from documents after a terminal marker.
+    if(response.some((r,i)=>Object.hasOwn(r,'done')&&(r.done!==true||i!==response.length-1)))return unavailable(reason);
     if(!docs.length)return unavailable('empty');
-    if(docs.length>=CAP)return unavailable('cap');
+    // Exactly a full result is ambiguous. Never retry or infer absence beyond it.
+    if(docs.length>=EDITORIAL_SCOPE_TASK_LIMIT)return unavailable('cap');
     const readTime=response[0]?.readTime;
     if(!validDate(readTime)||Date.parse(readTime)<Date.parse(raw.capturedAt)||Date.parse(readTime)>Date.now()+1000)return unavailable('readtime_invalid');
     if(response.some(r=>r.readTime!==readTime))return unavailable(distinctReadTimes(response));

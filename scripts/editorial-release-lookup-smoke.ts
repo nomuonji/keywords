@@ -81,7 +81,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const doc=(o:any=task,n=1)=>({document:{name:'projects/p/databases/d/documents/seoTasks/'+n,fields:Object.fromEntries(Object.entries(o).map(([k,v])=>[k,field(v)]))},readTime:time});
  let calls=0;
  const lookup=(response:any,triage=raw)=>siteEditorialWorklist(site,origin,triage,async q=>{
-   calls++;assert.equal(q.structuredQuery.where.fieldFilter.value.stringValue,site);assert.equal(q.structuredQuery.limit,100);return response;
+   calls++;assert.equal(q.structuredQuery.where.fieldFilter.value.stringValue,site);assert.equal(q.structuredQuery.limit,200);return response;
  },now);
  assert.equal(readEditorialRepairRouting(raw,canonicalKey,now).counts?.actionable,0);
  assert.deepEqual((await lookup([doc()])).activeReviewQueue,[row]);
@@ -92,7 +92,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    [doc({...task,status:'completed'})],[doc({...task,gitOperationCheckpoint:{phase:'handed_off'}})],[doc({...task,status:'in_progress'})],[doc({...task,status:'cancelled',history:[{event:'permission_denied'}]})],
    [doc({...task,gitOperationCheckpoint:{phase:'review_required'}})],
    [doc({...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:origin+'/',checkedAt:capture,deployedCommitSha:'1'.repeat(40)}})],
-   [doc(),doc()],[{...doc(),skippedResults:1}],Array.from({length:100},(_,i)=>doc(task,i+1))])fail(await lookup(bad));
+   [doc(),doc()],[{...doc(),skippedResults:1}],Array.from({length:200},(_,i)=>doc(task,i+1))])fail(await lookup(bad));
  // Live legacy shape: a superseded multi-target task keeps its formerly verified deployment.
  const otherUrl=origin+'/articles/two/',otherRow={...row,url:otherUrl},otherKey=canonicalKey(otherUrl);
  const two={...raw,inventoryCount:2,queue:[row,otherRow],visits:[...raw.visits,{...raw.visits[0],key:otherKey}]};
@@ -127,8 +127,18 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const noFail={...raw,queue:[{...row,valueRisk:.15}],visits:[{...raw.visits[0],valueRisk:.15}]};
  assertUnavailable(await lookup([doc()],noFail),'no_failing_rows');
  assertUnavailable(await lookup([{bad:1}]),'invalid_envelope');
+ // The terminal continuation marker is optional, but when present must be
+ // true and may only appear on the final result. Contradictory responses
+ // cannot certify ownership absence, even below the cap.
+ assert.deepEqual((await lookup([{...doc(),done:true}])).activeReviewQueue,[row]);
+ assert.deepEqual((await lookup([doc(),{...doc(task,2),done:true}])).activeReviewQueue,[row]);
+ assertUnavailable(await lookup([{...doc(),done:false}]),'invalid_envelope');
+ assertUnavailable(await lookup([doc(),{...doc(task,2),done:false}]),'invalid_envelope');
+ assertUnavailable(await lookup([{...doc(),done:true},doc(task,2)]),'invalid_envelope');
+ assertUnavailable(await lookup([{...doc(),done:false},doc(task,2)]),'invalid_envelope');
+ assertUnavailable(await lookup([{...doc(),done:true},{...doc(task,2),done:true}]),'invalid_envelope');
  assertUnavailable(await lookup([{readTime:time}]),'empty');
- assertUnavailable(await lookup(Array.from({length:100},(_,i)=>doc(task,i+1))),'cap');
+ assertUnavailable(await lookup(Array.from({length:200},(_,i)=>doc(task,i+1))),'cap');
  assertUnavailable(await lookup([readAt(doc(),'2026-12-22T09:00:00Z')]),'readtime_invalid');
  assertUnavailable(await lookup([doc(),readAt(doc(task,2),'2026-12-22T12:00:00.000000001Z')]),'readtime_monotonic_distinct');
  assertUnavailable(await lookup([readAt(doc(),'2026-12-22T12:00:00.000000001Z'),doc(task,2)]),'readtime_nonmonotonic');
@@ -167,7 +177,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const scope={id:site,repository:repo,productionUrl:origin+'/'};
  const allSnapshot=JSON.stringify(two);
  const scoped=(rows:any[],input=two)=>siteEditorialWorklist(site,origin,input,async q=>{
-   assert.equal(q.structuredQuery.limit,100);
+   assert.equal(q.structuredQuery.limit,200);
    assert.deepEqual(q.structuredQuery.select.fields.map((f:any)=>f.fieldPath),['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff']);
    return rows;
  },now,repo);

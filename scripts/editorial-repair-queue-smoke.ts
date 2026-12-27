@@ -493,6 +493,28 @@ for(const bad of [
   reads=0;const digest=await siteEditorialWorklist(id,siteOrigin,completeScope,fetchFixture,time,repository);
   assert.equal(reads,0);if(digest.status!=='digest')throw Error('expected_digest_worklist');
   assert.deepEqual(digest.scopedRepairQueue.counts,readEditorialRepairRouting(completeScope,canonicalKey,time).counts);
+  // A larger complete read must not drop ownership/refusal/release evidence
+  // after the former boundary. These are still the original validator and
+  // exact observed row hashes; the base score state is not changed.
+  const manyRows=Array.from({length:100},(_,i)=>({document:{name:'projects/test/databases/(default)/documents/seoTasks/neutral-'+i,
+    fields:Object.fromEntries(Object.entries({...task,targetUrls:[siteOrigin+'/library/unrelated-'+i+'/']}).map(([key,item])=>[key,field(item)]))},readTime:readAt}));
+  const row=(name:string,t:unknown)=>({document:{name:'projects/test/databases/(default)/documents/seoTasks/'+name,
+    fields:Object.fromEntries(Object.entries(t as object).map(([key,item])=>[key,field(item)]))},readTime:readAt});
+  const refusal={...task,status:'cancelled',targetUrls:[urls[1]],history:[{event:'worker_operation_refused'}]};
+  const release={...task,status:'completed',targetUrls:[urls[0]],deploymentVerification:{status:'verified',checkedAt:readAt,productionUrl:urls[0],deployedCommitSha:'a'.repeat(40)}};
+  reads=0;
+  const late=await siteEditorialWorklist(id,siteOrigin,raw,async body=>{
+    reads++;assert.equal(body.structuredQuery.limit,200);assert.equal(body.structuredQuery.where.fieldFilter.value.stringValue,id);
+    return [...manyRows,row('refusal',refusal),row('release',release)];
+  },time+500,repository);
+  assert.equal(reads,1);assert.equal(late.status,'site_tasks_verified');
+  assert.deepEqual(late.activeReviewQueue,[]);
+  assert.deepEqual(late.scopedRepairQueue?.counts,expected(0,3,1,2));
+  const lateAlias=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[...manyRows,row('foreign',{...task,targetUrls:['https://foreign.pages.dev/library/a/']})],time+500,repository);
+  if(lateAlias.status!=='unavailable')throw Error('expected late alias hold');assert.equal(lateAlias.reason,'scope_or_alias');
+  const lateDuplicate=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[...manyRows,manyRows[0]],time+500,repository);
+  if(lateDuplicate.status!=='unavailable')throw Error('expected late duplicate hold');assert.equal(lateDuplicate.reason,'duplicate_doc');
+  assert.deepEqual(readEditorialRepairRouting(raw,canonicalKey,time).counts,base.counts);
   const missing=await siteEditorialWorklist(id,siteOrigin,raw,async()=>[{readTime:readAt}],time+500,repository);
   assert.equal(missing.status,'unavailable');assert.equal(missing.scopedRepairQueue,null);
   for(const changed of [
