@@ -412,6 +412,174 @@ assert.equal(articleRoute(origin+'/blog/real-article/'),'article');
 assert.equal(articleRoute(origin+'/blog/c'),'article');
 assert.equal(articleRoute(origin+'/blog/faq'),'article');
 assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
+
+// Bungu's actual public sitemap-0.xml (2026-12-27 JST): 101 URLs,
+// SHA-256 e890fa18d7a43a921326c78cabcc7dce98f8ab6bfc1e0c354a6c1a048fc059c5.
+// The single unknown route /stores/ is a PageLayout directory of PostCards;
+// all 87 dated article pages remain candidates. No page HTML or score copied.
+{
+ const site='https://bungu.antonbase.com',stores=site+'/stores/';
+ const sitemap=[
+   "/",
+   "/about/",
+   "/affiliate-disclosure/",
+   "/awards/",
+   "/blog/",
+   "/blog/2026-08-07-midori-md-notebook-review/",
+   "/blog/2026-08-08-kokuyo-campus-review/",
+   "/blog/2026-08-09-pilot-capless-review/",
+   "/blog/2026-08-10-loft-stationery-floor-guide/",
+   "/blog/2026-08-11-itoya-ginza-field-guide/",
+   "/blog/2026-08-12-travelers-notebook-system/",
+   "/blog/2026-08-13-jibun-techo-vs-hobonichi/",
+   "/blog/2026-08-14-awards-controversy/",
+   "/blog/2026-08-15-awards-winners-worth-importing/",
+   "/blog/2026-08-16-hobonichi-techo-guide/",
+   "/blog/2026-08-16-japan-stationery-awards-2026/",
+   "/blog/2026-08-23-japanese-ballpoint-pens-overseas-buyers/",
+   "/blog/2026-08-23-japanese-stationery-makers-guide/",
+   "/blog/2026-08-23-japanese-stationery-popular-overseas/",
+   "/blog/2026-08-23-japanese-stationery-souvenir-guide/",
+   "/blog/2026-08-24-custom-fountain-pen-tokyo/",
+   "/blog/2026-08-24-fountain-pen-ink-tokyo/",
+   "/blog/2026-08-24-ginza-stationery-stores-besides-itoya/",
+   "/blog/2026-08-24-hobonichi-2027-release-date/",
+   "/blog/2026-08-24-hobonichi-2027-where-to-buy/",
+   "/blog/2026-08-24-hobonichi-store-tokyo-visit-guide/",
+   "/blog/2026-08-24-japan-stationery-fair-2027/",
+   "/blog/2026-08-24-japanese-stationery-awards-2027/",
+   "/blog/2026-08-24-japanese-stationery-calligraphy-museum-tokyo/",
+   "/blog/2026-08-24-japanese-stationery-festival-2027/",
+   "/blog/2026-08-24-japanese-stationery-gift-set/",
+   "/blog/2026-08-24-japanese-stationery-museum-tokyo/",
+   "/blog/2026-08-24-japanese-stationery-shopping-tokyo-beginners/",
+   "/blog/2026-08-24-japanese-stationery-store-tokyo-english-help/",
+   "/blog/2026-08-24-japanese-stationery-stores-haneda-airport/",
+   "/blog/2026-08-24-japanese-stationery-stores-near-tokyo-station/",
+   "/blog/2026-08-24-paper-tree-tokyo-stationery-workshop/",
+   "/blog/2026-08-24-tokyo-letterpress-workshop/",
+   "/blog/2026-08-24-tokyo-paper-making-workshop/",
+   "/blog/2026-08-24-tokyo-paper-museum/",
+   "/blog/2026-08-24-tokyo-stamp-festival-stationery/",
+   "/blog/2026-08-24-tokyo-stationery-letter-writing/",
+   "/blog/2026-08-24-tokyo-stationery-shopping-tax-free/",
+   "/blog/2026-08-24-tokyo-stationery-stores-washi-paper/",
+   "/blog/2026-08-24-tokyo-stationery-workshop/",
+   "/blog/2026-08-24-travelers-notebook-2027-diary-tokyo/",
+   "/blog/2026-08-24-travelers-notebook-tokyo-brass-charm/",
+   "/blog/2026-08-24-travelers-notebook-tokyo-station-edition/",
+   "/blog/2026-08-24-travelers-notebook-tokyo-stores/",
+   "/blog/2026-08-24-where-to-buy-hobonichi-2027-tokyo/",
+   "/blog/2026-08-26-ancora-fountain-pen-tokyo/",
+   "/blog/2026-08-26-fountain-pen-store-tokyo/",
+   "/blog/2026-08-26-fountain-pen-tokyo/",
+   "/blog/2026-08-26-hobonichi-a5-a6-choice/",
+   "/blog/2026-08-26-hobonichi-cover-what-to-put/",
+   "/blog/2026-08-26-hobonichi-planner-does-not-continue/",
+   "/blog/2026-08-26-hobonichi-recommended-pen/",
+   "/blog/2026-08-26-hobonichi-restock-when/",
+   "/blog/2026-08-26-hobonichi-size/",
+   "/blog/2026-08-26-hobonichi-start-month/",
+   "/blog/2026-08-26-hobonichi-weeks-2027/",
+   "/blog/2026-08-26-japanese-fountain-pen-brands/",
+   "/blog/2026-08-26-japanese-fountain-pen-ink-brands/",
+   "/blog/2026-08-26-japanese-fountain-pen-paper/",
+   "/blog/2026-08-26-japanese-pen-store-near-me/",
+   "/blog/2026-08-26-japanese-pen-store-online/",
+   "/blog/2026-08-26-japanese-planner-brands/",
+   "/blog/2026-08-26-japanese-planner-notebook/",
+   "/blog/2026-08-26-japanese-planner-stickers/",
+   "/blog/2026-08-26-japanese-planner-undated/",
+   "/blog/2026-08-26-japanese-stationery-kyoto/",
+   "/blog/2026-08-26-japanese-stationery-store-osaka/",
+   "/blog/2026-08-26-kakimori-custom-notebook/",
+   "/blog/2026-08-26-kakimori-dip-pen/",
+   "/blog/2026-08-26-kakimori-tokyo/",
+   "/blog/2026-08-26-pilot-custom-823-price-japan/",
+   "/blog/2026-08-26-pilot-custom-823-review/",
+   "/blog/2026-08-26-pilot-custom-823-vs-743/",
+   "/blog/2026-08-26-pilot-namiki-fountain-pen-ink/",
+   "/blog/2026-08-26-platinum-fountain-pen-beginner/",
+   "/blog/2026-08-26-platinum-fountain-pen-ink-cleaner-kit/",
+   "/blog/2026-08-26-sailor-fountain-pen-beginner/",
+   "/blog/2026-08-26-sailor-pro-gear-21k/",
+   "/blog/2026-08-26-sailor-pro-gear-slim-mini/",
+   "/blog/2026-08-26-sailor-pro-gear-slim-review/",
+   "/blog/2026-08-26-sailor-pro-gear-slim-shikiori/",
+   "/blog/2026-08-26-suuzando-hashimoto-kyoto-stationery/",
+   "/blog/2026-08-26-taccia-fountain-pen-ink/",
+   "/blog/2026-08-26-travelers-notebook-20th-anniversary/",
+   "/blog/2026-08-26-travelers-notebook-passport-inserts/",
+   "/blog/2026-08-26-travelers-notebook-passport-size/",
+   "/blog/2026-10-05-tokyo-stationery-stores-route-guide/",
+   "/blog/category/fountain-pens/",
+   "/blog/category/guides/",
+   "/blog/category/journal/",
+   "/blog/category/planners/",
+   "/blog/category/reviews/",
+   "/blog/category/stationery/",
+   "/blog/category/writing%20tools/",
+   "/privacy/",
+   "/stores/",
+ ].map(path=>site+path);
+ assert.equal(sitemap.length,101);
+ const inventory=sitemap.map(url=>publicArticleUrl(url,site)).filter((url):url is string=>url!==null);
+ assert.equal(inventory.length,93);
+ const articles=inventory.filter(url=>articleRoute(url)==='article');
+ const utilities=inventory.filter(url=>articleRoute(url)==='utility');
+ assert.equal(articles.length,87);
+ assert.deepEqual(articles,sitemap.filter(url=>/\/blog\/\d{4}-\d{2}-\d{2}-/.test(url)));
+ assert.deepEqual(utilities.map(url=>url.slice(site.length)),['/about/','/affiliate-disclosure/','/awards/','/blog/','/privacy/','/stores/']);
+ assert.equal(inventory.filter(url=>articleRoute(url)==='unknown').length,0);
+ assert.equal(articleRoute(site+'/stores'),'utility');
+ for(const url of [
+   origin+'/stores/',site+'/stores/detail/',site+'/%73tores/',site+'/Stores/',site+'//stores/',
+   site+'/stores/?q=1',site+'/stores/#a','https://reader@bungu.antonbase.com/stores/',
+   'https://bungu.antonbase.com:8443/stores/','http://bungu.antonbase.com/stores/',
+ ])assert.equal(articleRoute(url),'unknown',url);
+ assert.equal(articleRoute(site+'/blog/stores/'),'article');
+ assert.equal(publicArticleUrl(site+'/stores/?q=1',site),null);
+ assert.equal(publicArticleUrl(site+'/stores/#a',site),null);
+ assert.equal(publicArticleUrl('https://reader@bungu.antonbase.com/stores/',site),null);
+ assert.equal(publicArticleUrl('https://bungu.antonbase.com:8443/stores/',site),null);
+ const now=new Date('2026-12-27T01:00:00Z'),at=now.getTime(),capturedAt=now.toISOString();
+ assert.deepEqual(selectEligible(articles,null,[],at,4).selected,articles.slice(0,4));
+ const first=articles[0],held=new Set([canonicalKey(first)]);
+ const keptVisit={key:canonicalKey(stores),at:capturedAt,unavailable:true};
+ const scoredArticle={key:canonicalKey(articles[1]),at:capturedAt,fullSha:'1'.repeat(64),excerptSha:'2'.repeat(64),valueRisk:.35,claimRisk:.2,scoredAt:capturedAt,scoreRubricVersion:CLEF_REPAIR_RUBRIC};
+ const previous={status:'partial' as const,capturedAt,cursor:null,inventoryCount:93,attempted:0,scored:0,queue:[{url:articles[1],observedAt:capturedAt,excerptSha:scoredArticle.excerptSha,valueRisk:.35,claimRisk:.2}],visits:[keptVisit,scoredArticle]};
+ const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(site,sitemap,previous,{blockedKeys:held,limit:4});
+ assert.equal(noNetwork.inventoryCount,93);
+ assert.equal(noNetwork.eligibleCount,86);
+ assert.equal(noNetwork.excludedCount,6);
+ assert.equal(noNetwork.taskSuppressed,1);
+ assert.equal(noNetwork.attempted,0);
+ assert.deepEqual(noNetwork.visits,previous.visits);
+ assert.deepEqual(noNetwork.queue,previous.queue);
+ assert.equal(noNetwork.reason,'free_ai_configuration_unavailable');
+ const fetched:string[]=[],requests:number[]=[];
+ const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+   const url=String(input);
+   if(url.startsWith(site)){
+     fetched.push(url);
+     assert.equal(init?.redirect,'manual');
+     return new Response('<article>'+sample+' '+url.split('/').at(-2)+'</article>',{headers:{'content-type':'text/html'}});
+   }
+   const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
+   assert.ok(!JSON.stringify(body).includes(site));
+   return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
+ },()=>now)(site,sitemap,previous,{blockedKeys:held,limit:4,queueRouting:{heldLookupComplete:true,releaseLookupComplete:true}});
+ assert.deepEqual(fetched,articles.slice(2,6));
+ assert.deepEqual(requests,[4]);
+ assert.equal(read.scored,4);assert.equal(read.excludedCount,6);assert.equal(read.taskSuppressed,1);
+ assert.equal(read.queueRouting?.heldInScope,1);
+ assert.equal(read.cursor,articles[5]);assert.equal(read.routeCursors?.article,articles[5]);assert.equal(read.routeCursors?.unknown,null);
+ assert.ok(read.visits?.some(v=>v.key===keptVisit.key&&v.unavailable));
+ assert.ok(read.visits?.some(v=>v.key===scoredArticle.key&&v.excerptSha===scoredArticle.excerptSha&&v.valueRisk===.35));
+ assert.ok(!read.queue.some(q=>q.url===stores));
+ console.log('Bungu stores hub: actual 101 URLs, 87 articles retained, no hub model slot, existing budget/held/visit evidence preserved');
+}
+
 assert.equal(canonicalKey(origin+'/blog/a'),canonicalKey(origin+'/blog/a/'));
 assert.deepEqual([10,70,200,400].map(scanLimit),[4,8,12,20]);
 assert.deepEqual(rotateSites([{id:'a'},{id:'b'},{id:'c'}],1).map(s=>s.id),['b','c','a']);

@@ -73,6 +73,9 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
 // Exclude utility/index routes before spending a page fetch or model call.
 export function articleRoute(raw:string):'article'|'unknown'|'utility'{
   try{
+    // Bungu's public store directory is a navigation hub (PageLayout with PostCards),
+    // not a review. Keep all actual store-guide articles and other origins eligible.
+    if(raw==='https://bungu.antonbase.com/stores/'||raw==='https://bungu.antonbase.com/stores')return 'utility';
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
     if(!parts.length||(/^(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-(?:use|service))?|disclaimer|affiliate(?:-disclosure)?|advertising|editorial-policy|editorial-guidelines|site-policy|sitemap|search|legal|authors?|tags?|categories?|archives?|feed|rss|faq|glossary-faq|facets?|c|page|tools?|compare|ranking|accessibility|copyright|policy|運営者情報|お問い合わせ|プライバシーポリシー)$/.test(parts[0]))||/^(?:index|404|500)(?:\.html)?$/.test(last))return 'utility';
