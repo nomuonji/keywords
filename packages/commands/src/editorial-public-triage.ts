@@ -907,10 +907,151 @@ function qualificationReadingSample(html:string,pathname:string):{excerpt:string
   });
   return verified?sample:null;
 }
+// Kampo's verified historical extractor removed all headers. The generic
+// current body includes its H1. This guard attests only the witnessed layout
+// on the exact marker roster; it does not project, remove or rewrite text.
+type KampoTree = import('parse5').DefaultTreeAdapterMap;
+// The two new header markers attest reader-visible headings only. Their
+// actual article-to-document chains contain no hidden/inert or inline-style
+// ancestor. Unknown visibility must not be silently treated as a current
+// observation. Do not apply this check to the older generic extractors.
+function headerWitnessAncestorsVisible(article:KampoTree['element']):boolean {
+  type N=KampoTree['node'];
+  let current:N|null=article,sawBody=false,sawHtml=false;
+  while(current&&'tagName' in current){
+    if(current.attrs.some(a=>!a.namespace&&(
+      a.name==='hidden'||a.name==='inert'||a.name==='style'||
+      a.name==='aria-hidden'&&a.value.trim().toLowerCase()!=='false'
+    )))return false;
+    if(current.tagName==='body')sawBody=true;
+    if(current.tagName==='html')sawHtml=true;
+    current=current.parentNode;
+  }
+  return sawBody&&sawHtml&&current?.nodeName==='#document';
+}
+function kampoKnownHeaderTree(document:KampoTree['document']):boolean {
+  type N=KampoTree['node'];type E=KampoTree['element'];
+  const isElement=(n:N):n is E=>'tagName' in n;
+  const children=(n:N):N[]=>'childNodes' in n?n.childNodes:[];
+  const elements=(n:N):E[]=>children(n).filter(isElement);
+  const direct=(n:N):E[]|null=>children(n).some(c=>!isElement(c)&&
+    c.nodeName!=='#comment'&&(c.nodeName!=='#text'||('value' in c&&c.value.trim())))?null:elements(n);
+  const collect=(n:N):E[]=>{
+    const out:E[]=[],stack:N[]=[n];
+    while(stack.length){const t=stack.pop()!;if(isElement(t))out.push(t);stack.push(...children(t));}
+    return out;
+  };
+  const attr=(e:E,name:string)=>e.attrs.find(a=>a.name===name&&!a.namespace)?.value;
+  const exact=(n:N|null|undefined,name:string,attrs:Record<string,string>={}):n is E=>!!n&&isElement(n)&&
+    n.tagName===name&&n.namespaceURI==='http://www.w3.org/1999/xhtml'&&
+    n.attrs.length===Object.keys(attrs).length&&Object.entries(attrs).every(([k,v])=>attr(n,k)===v);
+  const text=(n:N):string=>n.nodeName==='#text'&&'value' in n?String(n.value):children(n).map(text).join('');
+  const norm=(n:N)=>text(n).replace(/\s+/g,' ').trim();
+  const all=collect(document),mains=all.filter(e=>e.tagName==='main'),articles=all.filter(e=>e.tagName==='article');
+  if(mains.length!==1||articles.length!==1||!exact(mains[0],'main',{class:'docMainContainer_TBSr'})||
+    !exact(articles[0],'article'))return false;
+  const article=articles[0],container=article.parentNode;
+  if(!headerWitnessAncestorsVisible(article))return false;
+  if(!exact(container,'div',{class:'docItemContainer_Djhp'}))return false;
+  const col=container.parentNode;
+  if(!exact(col,'div',{class:'col docItemCol_VOVn'}))return false;
+  const row=col.parentNode;
+  if(!exact(row,'div',{class:'row'}))return false;
+  const outer=row.parentNode;
+  if(!exact(outer,'div',{class:'container padding-top--md padding-bottom--lg'})||outer.parentNode!==mains[0])return false;
+  const parts=direct(article);
+  if(!parts||parts.length!==4)return false;
+  const [crumb,toc,prose,footer]=parts;
+  if(!exact(crumb,'nav',{class:'theme-doc-breadcrumbs breadcrumbsContainer_Z_bl','aria-label':'パンくずリストのナビゲーション'})||
+    !exact(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
+    !exact(prose,'div',{class:'theme-doc-markdown markdown'})||
+    !exact(footer,'footer',{class:'theme-doc-footer docusaurus-mt-lg'}))return false;
+  const crumbParts=direct(crumb),tocParts=direct(toc),proseParts=direct(prose);
+  if(!crumbParts||crumbParts.length!==1||!exact(crumbParts[0],'ul',{class:'breadcrumbs'})||
+    !tocParts||tocParts.length!==1||!exact(tocParts[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||
+    elements(tocParts[0]).length||norm(tocParts[0])!=='このページの見出し'||
+    !/^\d{4}年\d{1,2}月\d{1,2}日に最終更新$/.test(norm(footer))||
+    !proseParts||proseParts.length<2||!exact(proseParts[0],'header'))return false;
+  const header=proseParts[0],head=direct(header);
+  if(!head||head.length!==1||!exact(head[0],'h1')||!norm(head[0])||children(head[0]).some(n=>n.nodeName!=='#text'))return false;
+  const articleNodes=collect(article);
+  if(articleNodes.filter(e=>e.tagName==='header').length!==1||all.filter(e=>e.tagName==='h1').length!==1)return false;
+  // Do not label an unexpected ignored reader-visible subtree as this
+  // witnessed extraction. Known breadcrumb SVG/footer/nav are unchanged.
+  const erased=new Set(['script','style','nav','footer','aside','form','iframe','noscript','svg','template','textarea']);
+  const crumbNodes=new Set(collect(crumb));
+  const skips=articleNodes.filter(e=>erased.has(e.tagName));
+  return skips.every(e=>e===crumb||e===footer||
+    (e.tagName==='svg'&&crumbNodes.has(e)&&attr(e,'class')==='breadcrumbHomeIcon_YNFT'&&!norm(e)));
+}
+
+// Prove precisely the current generic article selection on the two witnessed
+// Whisky EN Journal routes. The returned inner HTML is used only as an exact
+// boundary witness; generic decoding/excerpt/hash production is unchanged.
+function whiskyEnArticleHeaderWitness(html:string,pathname:string):string|null {
+  type T=import('parse5').DefaultTreeAdapterMap;
+  type N=T['node'];type E=T['element'];
+  const isElement=(n:N):n is E=>'tagName' in n;
+  const children=(n:N):N[]=>'childNodes' in n?n.childNodes:[];
+  const elements=(n:N):E[]=>children(n).filter(isElement);
+  const collect=(n:N):E[]=>[...(isElement(n)?[n]:[]),...children(n).flatMap(collect)];
+  const attr=(e:E,name:string)=>e.attrs.find(a=>a.name===name&&!a.namespace)?.value;
+  const exact=(e:E|undefined,tag:string,cls?:string)=>!!e&&e.namespaceURI==='http://www.w3.org/1999/xhtml'&&
+    e.tagName===tag&&(cls===undefined||attr(e,'class')===cls);
+  const onlyAttrs=(e:E,keys:string[])=>e.attrs.length===keys.length&&e.attrs.every(a=>!a.namespace&&keys.includes(a.name));
+  const plainText=(n:N)=>children(n).every(t=>t.nodeName==='#text');
+  const whitespace=(n:N)=>children(n).every(t=>t.nodeName!=='#text'||('value' in t&&!String(t.value).trim()));
+  const content=(n:N):string=>'value' in n&&n.nodeName==='#text'?String(n.value):children(n).map(content).join('');
+  const normalized=(n:N)=>content(n).replace(/\s+/g,' ').trim();
+  const erased=new Set(['script','style','nav','footer','aside','form','iframe','noscript','svg','template','textarea']);
+  const expected='https://whisky-en.antonbase.com'+pathname;
+  if(requiredPublicExtractorVersion(expected)!=='whisky-en-article-header-v1')return null;
+  let witness:string|null=null;
+  if(!exactScopeCanonical(html,expected,doc=>{
+    const all=collect(doc),mains=all.filter(e=>e.tagName==='main');
+    if(mains.length!==1||!exact(mains[0],'main','container site-main')||attr(mains[0],'id')!=='main'||!onlyAttrs(mains[0],['class','id'])||!whitespace(mains[0]))return false;
+    const m=elements(mains[0]);
+    if(m.length!==7||!exact(m[0],'p','ad-disclosure')||!exact(m[1],'nav','breadcrumb')||
+      !exact(m[2],'article','article')||!exact(m[3],'script')||attr(m[3],'type')!=='application/ld+json'||
+      !exact(m[4],'p','source-note article__next')||!exact(m[5],'h2','article__bottles')||!exact(m[6],'div','grid')||!whitespace(m[6])||
+      m.some((e,i)=>!onlyAttrs(e,i===1?['class','aria-label']:i===3?['type']:['class']))||attr(m[1],'aria-label')!=='Breadcrumb')return false;
+    const article=m[2],parts=elements(article);
+    if(!headerWitnessAncestorsVisible(article))return false;
+    if(parts.length!==2||!whitespace(article)||!exact(parts[0],'header','article__head')||!exact(parts[1],'div','article__body prose stack')||parts.some(e=>!onlyAttrs(e,['class'])))return false;
+    const head=elements(parts[0]),dates=elements(head[2]??parts[0]);
+    if(head.length!==3||!whitespace(parts[0])||!exact(head[0],'p','eyebrow')||!exact(head[1],'h1')||
+      !exact(head[2],'p','article__date')||normalized(head[0])!=='Journal'||!normalized(head[1])||!onlyAttrs(head[0],['class'])||!onlyAttrs(head[1],[])||!onlyAttrs(head[2],['class'])||
+      !plainText(head[0])||!plainText(head[1])||dates.length!==2||dates.some(e=>!exact(e,'time')||!attr(e,'datetime')||!normalized(e)||!onlyAttrs(e,['datetime'])||!plainText(e))||
+      children(head[2]).filter(n=>n.nodeName==='#text').map(content).join('').replace(/\s+/g,' ').trim()!=='· updated')return false;
+    const reading=collect(article);
+    if(all.filter(e=>e.tagName==='h1').length!==1||reading.filter(e=>e.tagName==='header').length!==1||
+      reading.some(e=>erased.has(e.tagName)||(e.tagName==='article'&&e!==article)||['hidden','aria-hidden','inert','style'].some(name=>attr(e,name)!==undefined))||
+      !collect(parts[1]).some(e=>e.tagName==='p')||!collect(parts[1]).some(e=>e.tagName==='h2'))return false;
+    const cards=elements(m[6]),articles=all.filter(e=>e.tagName==='article');
+    if(!cards.length||cards.some(e=>e.tagName!=='article'||!(attr(e,'class')??'').split(/\s+/).includes('card--bottle'))||
+      articles.length!==cards.length+1||articles.some(e=>e!==article&&!cards.includes(e)))return false;
+    const loc=article.sourceCodeLocation;
+    if(!loc?.startTag||!loc.endTag)return false;
+    const body=html.slice(loc.startTag.endOffset,loc.endTag.startOffset).replace(/<!--[\s\S]*?-->/g,' ');
+    // Match the existing generic tag-stripping on every exact byte, not a
+    // new decoder; quoted angle brackets or malformed boundaries fail closed.
+    const plain=otonaVisibleText(body);
+    if(plain===null||plain!==body.replace(/<[^>]*>/g,' '))return false;
+    witness=body;
+    return true;
+  }))return null;
+  return witness;
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
+  const kampoHeading=requiredExtractor==='kampo-doc-header-body-v1';
+  if(kampoHeading&&(!origin||!pathname||!exactScopeCanonical(html,origin+pathname,kampoKnownHeaderTree)))return null;
+  const whiskyHeaderWitness=requiredExtractor==='whisky-en-article-header-v1'&&pathname!==undefined?
+    whiskyEnArticleHeaderWitness(html,pathname):undefined;
+  if(requiredExtractor==='whisky-en-article-header-v1'&&whiskyHeaderWitness==null)return null;
   if(requiredExtractor==='qualification-doc-body-v1'){
     if(origin!=='https://shikaku.antonbase.com'||pathname===undefined)return null;
     return qualificationReadingSample(html,pathname);
@@ -993,7 +1134,12 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
   else if(headlineArticles.length===1)body=headlineArticles[0];
   else if(articles.length>1)return null;
   else body=articles[0]??((allowMain||structured)?mainMatch?.[1]:undefined);
-  if(!body)return null;
+  if(!body||kampoHeading&&(articles.length!==1||body!==articles[0]))return null;
+  if(kampoHeading){
+    const visible=otonaVisibleText(body);
+    if(visible===null||visible!==body.replace(/<[^>]*>/g,' '))return null;
+  }
+  if(requiredExtractor==='whisky-en-article-header-v1'&&body!==whiskyHeaderWitness)return null;
   return samplePlainBody(decode(body.replace(/<[^>]*>/g,' ')));
 }
 // Shared only after the caller has obtained the complete visible reading text.
