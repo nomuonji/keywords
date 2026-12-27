@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  createPublicScoreObservation,
   buildEditorialPortfolioReceipt,
   readEditorialPortfolioReceipt,
   persistEditorialPortfolioReceipt,
@@ -182,4 +183,103 @@ console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListRea
     {...built,sites:built.sites.map((s,i)=>i===0?{...s,samplePolicyBreakdown:{...s.samplePolicyBreakdown!,v2Actionable:2}}:s)}
   ])assert.equal((await readPolicy(raw)).status,'unavailable');
   console.log('Portfolio sample-policy partitions: exact sums, legacy/partial unknown aggregate, malformed/mixed evidence fail closed; same single receipt read');
+}
+
+{
+  const at='2026-12-22T19:00:00.000Z',origin='https://example.antonbase.com',key=(u:string)=>u.split('/').filter(Boolean).at(-1)!;
+  const row=(id:string,risk:number)=>({url:origin+'/'+id+'/',fullSha:'a'.repeat(64),excerptSha:'b'.repeat(64),valueRisk:risk,claimRisk:0.2});
+  const rows=[row('alpha',0.15),row('bravo',0.1501),row('cached',0.9)];
+  const returned={capturedAt:at,status:'sampled',scored:3,visits:rows.map(r=>({...r,key:key(r.url),at,scoredAt:at,scoreRubricVersion:'reader-value-v3'})),queue:rows.map(r=>({...r,observedAt:at}))};
+  const make=()=>{const t=createPublicScoreObservation(key,origin);t.observe(rows[0]);t.observe(rows[1]);return t;};
+  const expected={returned:3,aboveThreshold:1,atOrBelowThreshold:1,unverified:1};
+  assert.deepEqual(make().confirmed(returned as any,returned),expected);
+  // No fresh witness for a cached/unknown response, or for a matching historical row.
+  assert.deepEqual(createPublicScoreObservation(key,origin).confirmed(returned as any,returned),{...expected,aboveThreshold:0,atOrBelowThreshold:0,unverified:3});
+  for(const altered of [
+    {...returned,visits:returned.visits.map((v,i)=>i===1?{...v,unavailable:true}:v)},
+    {...returned,visits:returned.visits.map((v,i)=>i===1?{...v,fullSha:'f'.repeat(64)}:v)},
+    {...returned,visits:returned.visits.map((v,i)=>i===1?{...v,scoreRubricVersion:'legacy'}:v)},
+    {...returned,visits:returned.visits.map((v,i)=>i===1?{...v,scoredAt:'2026-12-21T19:00:00.000Z'}:v)},
+    {...returned,visits:[...returned.visits,returned.visits[1]]},
+    {...returned,queue:[...returned.queue,returned.queue[1]]},
+    {...returned,queue:returned.queue.map((v,i)=>i===1?{...v,claimRisk:0.4}:v)},
+    {...returned,queue:returned.queue.map((v,i)=>i===1?{...v,excerptSha:'f'.repeat(64)}:v)},
+  ])assert.deepEqual(make().confirmed(returned as any,altered),{...expected,aboveThreshold:0,unverified:2});
+  for(const bad of [undefined,{...returned,scored:0},{...returned,status:'failed'},{...returned,capturedAt:'old'},{...returned,visits:null}])
+    assert.equal(make().confirmed(returned as any,bad),undefined);
+  // The real source identity cannot be replaced with another letter-for-letter
+  // score and timestamp, even if both records are independently valid.
+  const v2='full-if-fits-balanced-v2' as const;
+  const v1='bounded-excerpt-v1' as const;
+  const witness={cached:false,inputTokens:100,estimatedNeurons:.3455,requestSha:'c'.repeat(64),responseSha:'d'.repeat(64),cardinality:1,ordinal:0};
+  const withV2={...returned,queue:returned.queue.map((q,i)=>i===1?{...q,samplePolicyVersion:v2}:q),
+    visits:returned.visits.map((v,i)=>i===1?{...v,samplePolicyVersion:v2,nativeSampleReceipt:witness}:v)};
+  assert.deepEqual(make().confirmed(withV2 as any,withV2),expected);
+  for(const bad of [
+    returned,
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:undefined}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,responseSha:'e'.repeat(64)}}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,ordinal:1}}:v)},
+    {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,extra:true}}:v)}
+  ]) assert.deepEqual(make().confirmed(withV2 as any,bad),{...expected,aboveThreshold:0,unverified:2});
+  const uncertain={...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,lastNativeAttempt:{at:'2026-12-22T19:00:01.000Z',samplePolicyVersion:v2,
+    fullSha:v.fullSha,excerptSha:v.excerptSha,outcome:'uncertain'}}:v)};
+  // Reject a subsequent uncertain attempt in source, CAS, or both.
+  for(const [source,saved] of [[withV2,uncertain],[uncertain,withV2],[uncertain,uncertain],
+    [withV2,{...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,lastNativeAttempt:null}:v)}],
+    [withV2,{...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,pendingScoreReason:null}:v)}]
+  ])assert.deepEqual(make().confirmed(source as any,saved),{...expected,aboveThreshold:0,unverified:2});
+  // Missing legacy marker is legitimate, but no retroactive marker injection.
+  const markV1={...returned,queue:returned.queue.map((q,i)=>i===1?{...q,samplePolicyVersion:v1}:q),
+    visits:returned.visits.map((v,i)=>i===1?{...v,samplePolicyVersion:v1}:v)};
+  assert.deepEqual(make().confirmed(returned as any,markV1),{...expected,aboveThreshold:0,unverified:2});
+  assert.deepEqual(make().confirmed(markV1 as any,markV1),expected);
+  const duplicate=make();duplicate.observe(rows[1]);
+  assert.deepEqual(duplicate.confirmed(returned as any,returned),{...expected,aboveThreshold:0,unverified:2});
+  const input={runId:'current-observation',startedAt:'2026-12-22T18:59:59.000Z',completedAt:'2026-12-22T19:00:01.000Z',roster:roster.slice(0,2),
+     observations:[{...observations[0],status:'partial' as const,coverage:'partial' as const,thisRunPublicScores:expected}]};
+  const built=buildEditorialPortfolioReceipt(input);
+  assert.equal(built.totals,null);assert.deepEqual(built.sites[0].thisRunPublicScores,expected);
+  assert.equal(Object.hasOwn(built.sites[1],'thisRunPublicScores'),false);
+  assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:built}}),now)).status,'partial');
+  for(const invalid of [null,{...expected,unverified:-1},{...expected,aboveThreshold:2},{...expected,extra:true}]){
+    const obs={...input.observations[0],thisRunPublicScores:invalid as any};
+    assert.throws(()=>buildEditorialPortfolioReceipt({...input,observations:[obs]}),/invalid_this_run_observation/);
+    const wrong={...built,sites:[{...built.sites[0],thisRunPublicScores:invalid},built.sites[1]]};
+    assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:wrong}}),now)).status,'unavailable');
+  }
+  assert.throws(()=>buildEditorialPortfolioReceipt({...input,startedAt:'2026-12-22T19:00:00.500Z'}),/invalid_this_run_observation/);
+  assert.throws(()=>buildEditorialPortfolioReceipt({...input,observations:[{...input.observations[0],status:'failed'}]}),/invalid_this_run_observation/);
+  console.log('Current public native observations: exact committed sample, thresholds, old/mixed/missing and partial totals PASS');
+}
+
+{
+  // Run the real V1 scanner with fixture HTTP only. Observe even when ownership
+  // lookup was incomplete, without converting the persisted repair queue into permission.
+  const {createEditorialTriage,canonicalKey}=await import('../packages/commands/src/editorial-public-triage.js');
+  const origin='https://example.antonbase.com', target=origin+'/blog/known-article';
+  const clock=()=>new Date('2026-12-22T19:00:00.000Z');
+  for(const [cached,tokens,neurons,isFresh] of [[false,100,.3455,true],[true,100,.3455,false],[undefined,100,.3455,false],[false,100,0,false]] as const){
+    let calls=0;
+    const observation=createPublicScoreObservation(canonicalKey,origin);
+    const scan=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free'},async input=>{
+      if(String(input)===target)return new Response('<article>'+'A worked example comparing both choices for the reader. '.repeat(20)+'</article>',{headers:{'content-type':'text/html'}});
+      calls++;return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+        primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',results:[{valueRisk:.25,claimRisk:.12}],cached,inputTokens:tokens,estimatedNeurons:neurons});
+    },clock);
+    const result=await scan(origin,[target],undefined,{limit:1,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false},onFreshPublicScore:observation.observe});
+    assert.equal(calls,1);assert.equal(result.scored,1);
+    assert.deepEqual(observation.confirmed(result,JSON.parse(JSON.stringify(result))),{returned:1,aboveThreshold:isFresh?1:0,atOrBelowThreshold:0,unverified:isFresh?0:1});
+    assert.equal(observation.confirmed(result,undefined),undefined); // native success without saved body is not a count
+    // Independent QA negative examples: real source V1 body, tampered persisted
+    // marker/extraction pair. Reject even when risk, hash and time agree.
+    if(isFresh){
+      for(const altered of [{samplePolicyVersion:'full-if-fits-balanced-v2'},{bodyExtractorVersion:'bogus'}]){
+        const tampered={...result,queue:result.queue.map(q=>({...q,...altered})),visits:result.visits!.map(v=>({...v,...altered}))};
+        assert.deepEqual(observation.confirmed(result,tampered),{returned:1,aboveThreshold:0,atOrBelowThreshold:0,unverified:1});
+        assert.deepEqual(observation.confirmed(tampered as any,tampered),{returned:1,aboveThreshold:0,atOrBelowThreshold:0,unverified:1});
+      }
+    }
+  }
+  console.log('Current score observation: real V1 scanner, fresh/cache/unknown/meter and partial ownership fixture PASS');
 }
