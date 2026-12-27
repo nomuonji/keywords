@@ -484,6 +484,7 @@ for(const bad of [
   if(scoped.status!=='site_tasks_verified')throw Error('expected_scoped_worklist');
   assert.equal(scoped.sourceCapturedAt,capturedAt);assert.equal(scoped.taskReadTime,readAt);
   assert.equal(scoped.activeReviewQueue.length,1);
+  assert.deepEqual(scoped.activeReviewQueue,[{...queue[0],fullSha:sha}]);
   assert.equal(scoped.scopedRepairQueue.observation,'tracked_rows_as_of_source_capture_not_live_inventory');
   assert.deepEqual(scoped.scopedRepairQueue.counts,expected(1,2,1,2));
   assert.deepEqual(scoped.scopedRepairQueue.recheckEvidence,{unscoredInObservedInventory:1,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:1});
@@ -493,6 +494,9 @@ for(const bad of [
   reads=0;const digest=await siteEditorialWorklist(id,siteOrigin,completeScope,fetchFixture,time,repository);
   assert.equal(reads,0);if(digest.status!=='digest')throw Error('expected_digest_worklist');
   assert.deepEqual(digest.scopedRepairQueue.counts,readEditorialRepairRouting(completeScope,canonicalKey,time).counts);
+  assert.deepEqual(digest.activeReviewQueue.map(q=>q.url),[urls[1],urls[0]]);
+  assert.ok(digest.activeReviewQueue.every(q=>q.fullSha===sha));
+  assert.ok(readEditorialRepairRouting(completeScope,canonicalKey,time).activeReviewQueue.every(q=>!Object.hasOwn(q,'fullSha')));
   // A larger complete read must not drop ownership/refusal/release evidence
   // after the former boundary. These are still the original validator and
   // exact observed row hashes; the base score state is not changed.
@@ -695,4 +699,73 @@ for(const bad of [
   const duplicate=readEditorialRepairRouting({...raw,queue:[...raw.queue,raw.queue[0]]},canonicalKey,time);
   assert.equal(duplicate.counts,null);assert.equal(duplicate.recheckEvidence,null);assert.equal(duplicate.evidenceCoverage,null);
   console.log('Editorial reporting: base unknown/partial preserved, existing scoped counts returned; no extra query');
+}
+
+
+// Optional observation body hash on explicit site-worklist only. The
+// ordinary routing output and daily/compact decision state must be identical;
+// every ambiguity omits the new proof, not a previously actionable row.
+{
+  const activeRaw:EditorialTriage = structuredClone(initial);
+  const q=readEditorialRepairRouting(activeRaw,canonicalKey,start).activeReviewQueue[0]!;
+  const key=canonicalKey(q.url), v=activeRaw.visits!.find(x=>x.key===key)!;
+  const full='b'.repeat(64), fake='e'.repeat(64);
+  v.fullSha=full; // Distinct full and excerpt hashes: never return excerpt as full.
+  let reads=0;
+  const inspect=async(raw:EditorialTriage,siteUrl=origin)=>{
+    const before=JSON.stringify(raw);
+    const normal=readEditorialRepairRouting(raw,canonicalKey,start);
+    const explicit=await siteEditorialWorklist('exact-worklist-fixture',siteUrl,raw,async()=>{reads++;throw Error('unexpected_scope_read');},start,'owner/example');
+    assert.equal(explicit.status,'digest');assert.equal(reads,0);
+    if(explicit.status!=='digest')throw Error('expected_digest');
+    assert.deepEqual(explicit.scopedRepairQueue.counts,normal.counts);
+    const without=(r:any)=>{const {fullSha,...old}=r;return old;};
+    assert.deepEqual(explicit.activeReviewQueue.map(without),normal.activeReviewQueue.map(without));
+    assert.equal(JSON.stringify(raw),before);
+    assert.ok(normal.activeReviewQueue.every(row=>!Object.hasOwn(row,'fullSha')||Object.hasOwn(raw.queue.find(x=>x.url===row.url)!,'fullSha')));
+    return explicit.activeReviewQueue.find(row=>row.url===raw.queue.find(row=>canonicalKey(row.url)===key)?.url);
+  };
+  assert.equal((await inspect(activeRaw))?.fullSha,full);
+  const storedSpoof=structuredClone(activeRaw);
+  Object.assign(storedSpoof.queue.find(row=>row.url===q.url)!,{fullSha:fake});
+  assert.equal((await inspect(storedSpoof))?.fullSha,full);
+  // An identical or conflicting duplicate is ambiguous, even when routing
+  // still picks its last compatible receipt. Never enrich that active row.
+  for(const duplicate of [structuredClone(v),{...v,fullSha:fake}]){
+    const cloned=structuredClone(storedSpoof);
+    cloned.visits!.unshift(duplicate);
+    const row=await inspect(cloned);assert.ok(row);
+    assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  // Unrequired historical marker differences or malformed optional flags
+  // can still be selected by existing routing. Omit only our convenience hash.
+  for(const patch of [{bodyExtractorVersion:'unmatched-marker'},{unavailable:null},{pendingScoreReason:'unknown-future-state'}]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!,patch);
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const unknownMarker=structuredClone(storedSpoof);
+  Object.assign(unknownMarker.queue.find(row=>row.url===q.url)!,{bodyExtractorVersion:'unsupported-old-marker'});
+  Object.assign(unknownMarker.visits!.find(x=>x.key===key)!,{bodyExtractorVersion:'unsupported-old-marker'});
+  const unknownMarkerRow=await inspect(unknownMarker);assert.ok(unknownMarkerRow);
+  assert.equal(Object.hasOwn(unknownMarkerRow,'fullSha'),false);
+  // Scope-complete digest historically allows these route representations in
+  // ordinary routing; the binding must not trust their canonical-key aliases.
+  for(const url of [q.url+'?tracking=1',q.url.replace('example.antonbase.com','EXAMPLE.antonbase.com'),q.url+'/']){
+    const cloned=structuredClone(storedSpoof);
+    cloned.queue.find(row=>row.url===q.url)!.url=url;
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const wrongSite=await inspect(storedSpoof,'https://other.antonbase.com');
+  assert.ok(wrongSite);assert.equal(Object.hasOwn(wrongSite,'fullSha'),false);
+  // Existing rejection/recheck decisions remain unchanged and no optional
+  // proof is fabricated for rows no longer present in the active list.
+  for(const patch of [{fullSha:'x'},{excerptSha:fake},{at:new Date(start-1).toISOString()},
+    {scoredAt:new Date(start+1).toISOString()},{scoreRubricVersion:'old-rubric'},{valueRisk:.99},
+    {claimRisk:.99},{unavailable:true},{pendingScoreReason:'content_changed'}]){
+    const cloned=structuredClone(activeRaw);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!,patch);
+    assert.equal(await inspect(cloned),undefined);
+  }
+  console.log('Scoped editorial body hash: exact unique receipt only; no extra read, mutation, or routing change');
 }
