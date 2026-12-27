@@ -1,9 +1,10 @@
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion, matchedEditorialSamplePolicy, verifiedNativeReceiptPolicy } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
 const active=new Set(['proposed','ready','issued','in_progress']);
@@ -43,7 +44,7 @@ type CandidateDiagnostic =
 const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic,candidateDiagnostic?:CandidateDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
   ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{}),
   ...(reason==='scope_or_alias'&&scopeDiagnostic==='legacy_candidate_ineligible'&&candidateDiagnostic?{candidateDiagnostic}:{})});
-const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage});
+const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage,samplePolicyBreakdown:r.samplePolicyBreakdown});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
 function distinctReadTimes(rows:any[]):SiteWorklistUnavailableReason {
@@ -95,7 +96,9 @@ function withObservedFullSha(active:readonly ReviewCandidate[], raw:EditorialTri
     const observation=v?.routingObservation, released=observation?.lastKnownReleaseAt;
     const releasePresent=!!observation&&Object.hasOwn(observation,'lastKnownReleaseAt');
     if(!key||duplicate.has(key)||!v||
-      v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||
+      v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||matchedEditorialSamplePolicy(q,v)===null||
+      (q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2&&(verifiedNativeReceiptPolicy(q,v,captured)!==CLEF_SAMPLE_POLICY_V2||
+       Object.hasOwn(v,'lastNativeAttempt')))||
       (v.unavailable!==undefined&&v.unavailable!==false)||v.pendingScoreReason!==undefined||
       !canonicalObservationDate(q.observedAt)||!canonicalObservationDate(v.scoredAt)||
       v.at!==q.observedAt||Date.parse(v.scoredAt)>Date.parse(v.at)||Date.parse(v.at)>captured||
@@ -546,7 +549,7 @@ function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Sco
     // or required extractor marker never qualifies for this distinction.
     const missingVisit=!raw.visits?.some(v=>v.key===key);
     const historicalSourceProof=q.fullSha?'verified_historical_visit' as const:
-      missingVisit&&requiredPublicExtractorVersion(url)===undefined&&q.bodyExtractorVersion===undefined?
+      missingVisit&&requiredPublicExtractorVersion(url)===undefined&&q.bodyExtractorVersion===undefined&&q.samplePolicyVersion===undefined?
         'unverified_missing_visit' as const:null;
     if(!historicalSourceProof)continue;
     const c=t.executionClaim;

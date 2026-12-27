@@ -1,4 +1,6 @@
 import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { validNativeSampleReceipt } from './editorial-staged-prefix.js';
 
 export const CLEF_REPAIR_POLICY = 'clef-repair-v2';
 // v1/v2 share the same native observation and hold schema; only the decision threshold changed.
@@ -75,8 +77,12 @@ export type QueueRoutingEvidence = {
   heldScoreKeys: string[];
   manualHoldKeys: string[];
 };
-type Reason = 'not_in_observed_inventory' | 'hold_lookup_incomplete' | 'rubric_unconfirmed' | 'public_text_unverified' | 'render_unavailable' | 'content_changed' | 'release_after_observation' | 'release_lookup_incomplete';
+type Reason = 'not_in_observed_inventory' | 'hold_lookup_incomplete' | 'rubric_unconfirmed' | 'public_text_unverified' | 'render_unavailable' | 'content_changed' | 'release_after_observation' | 'release_lookup_incomplete' | 'sample_policy_unverified';
 export type QueueCounts = { actionable: number; recheck: number; clefPassCurrent: number; held: number };
+// Partition the already-classified actionable/pass rows only. V1 is a valid
+// historical policy, not a V2 pass; migrationPending overlaps these V1 rows
+// and is neither a new queue member nor a reason to request a new observation.
+export type SamplePolicyBreakdown = { v1Actionable:number; v1Pass:number; v2Actionable:number; v2Pass:number; migrationPending:number };
 export type RecheckEvidence = { unscoredInObservedInventory: number; historicalNativeAboveThreshold: number; historicalNativeAtOrBelowThreshold: number; unknownOrIncompatible: number };
 export type RoutingEvidenceCoverage = { inventoryComplete: boolean; heldLookupComplete: boolean; releaseLookupComplete: boolean };
 type Routing = {
@@ -87,6 +93,7 @@ type Routing = {
   // Informational only, never a current pass/fail or an editorial authorization.
   recheckEvidence: RecheckEvidence | null;
   evidenceCoverage: RoutingEvidenceCoverage | null;
+  samplePolicyBreakdown: SamplePolicyBreakdown | null;
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -136,10 +143,41 @@ export function prepareEditorialQueueEvidence(
 
 const unitRisk = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0 && n <= 1;
 const nonnegativeInt = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+type ReceiptVisit = NonNullable<EditorialTriage['visits']>[number];
+// A missing marker is legacy V1, never a new sample. Explicit V2 must be
+// independently present in both the queue and native visit. Invalid or mixed
+// markers cannot be repaired by a body extractor, a legacyV1 snapshot, or a
+// prospective policy setting.
+export function matchedEditorialSamplePolicy(q:Pick<ReviewCandidate,'samplePolicyVersion'>, v:Pick<ReceiptVisit,'samplePolicyVersion'>|undefined):ClefSamplePolicy|null {
+  if(!q||!v)return null;
+  const qp=knownSamplePolicy(q.samplePolicyVersion),vp=knownSamplePolicy(v.samplePolicyVersion);
+  return qp!==null&&qp===vp?qp:null;
+}
+const canonicalNativeDate=(value:unknown):value is string=>typeof value==='string'&&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+  Number.isFinite(Date.parse(value))&&new Date(Date.parse(value)).toISOString()===value;
+// Identity only (not inventory/hold/release/currentness proof). The caller
+// must also establish one unique queue/visit pair in the original snapshot.
+export function verifiedNativeReceiptPolicy(q:ReviewCandidate,v:ReceiptVisit|undefined,captured:number):ClefSamplePolicy|null {
+  if(!v||!Number.isFinite(captured)||(v.unavailable!==undefined&&v.unavailable!==false)||v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||
+    typeof v.at!=='string'||typeof v.scoredAt!=='string')return null;
+  const policy=matchedEditorialSamplePolicy(q,v), required=requiredPublicExtractorVersion(q.url);
+  if(policy===null||q.bodyExtractorVersion!==required||v.bodyExtractorVersion!==required)return null;
+  // No V2 production observations preceded this rollout. A marker alone is
+  // not evidence of a real uncached request; require the new writer's bounded
+  // meter/byte identity, without retrofitting the legacy V1 receipt contract.
+  if(policy===CLEF_SAMPLE_POLICY_V2&&!validNativeSampleReceipt((v as ReceiptVisit&{nativeSampleReceipt?:unknown}).nativeSampleReceipt))return null;
+  const visited=Date.parse(v.at??''),scored=Date.parse(v.scoredAt??'');
+  if(!canonicalNativeDate(v.at)||!canonicalNativeDate(v.scoredAt))return null;
+  if(!Number.isFinite(visited)||!Number.isFinite(scored)||scored>visited||visited>captured||
+    typeof v.fullSha!=='string'||typeof v.excerptSha!=='string'||!hash.test(v.fullSha)||!hash.test(v.excerptSha)||q.observedAt!==v.at||q.excerptSha!==v.excerptSha||
+    !unitRisk(q.valueRisk)||!unitRisk(q.claimRisk)||q.valueRisk!==v.valueRisk||q.claimRisk!==v.claimRisk)return null;
+  return policy;
+}
 
 export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyForUrl, now = Date.now()): Routing {
   const head = { policyVersion: CLEF_REPAIR_POLICY, rubricVersion: CLEF_REPAIR_RUBRIC, valueRiskMax: CLEF_REPAIR_MAX_VALUE_RISK } as const;
-  const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[], recheckEvidence:null, evidenceCoverage:null};
+  const unknown: Routing = {...head, coverage:'unavailable', capturedAt:null, counts:null, activeReviewQueue:[], recheckSample:[], recheckEvidence:null, evidenceCoverage:null, samplePolicyBreakdown:null};
   const e = raw.queueRouting, captured = Date.parse(raw.capturedAt);
   if (!e || !hasCompatibleRepairEvidence(e.policyVersion) || e.rubricVersion !== CLEF_REPAIR_RUBRIC ||
       e.capturedAt !== raw.capturedAt || !Number.isFinite(captured) || now < captured || now - captured > 2*DAY ||
@@ -149,10 +187,22 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       e.heldScoreKeys.some(k => typeof k !== 'string' || !keyShape.test(k)) || new Set(e.heldScoreKeys).size !== e.heldScoreKeys.length ||
       !Array.isArray(raw.queue) || !Array.isArray(raw.visits) || raw.inventoryCount === 0) return unknown;
   const held = new Set(e.heldScoreKeys);
-  const visits = new Map<string,NonNullable<EditorialTriage['visits']>[number]>(), duplicateVisitKeys=new Set<string>();
-  for(const visit of raw.visits){if(visits.has(visit.key))duplicateVisitKeys.add(visit.key);visits.set(visit.key,visit);}
+  const visits = new Map<string,ReceiptVisit>(), duplicateVisitKeys=new Set<string>(), ambiguousPolicyKeys=new Set<string>();
+  for(const visit of raw.visits){
+    const prior=visits.get(visit.key);
+    if(prior){
+      duplicateVisitKeys.add(visit.key);
+      // Preserve old V1-only raw routing compatibility, not an ambiguous V2
+      // or mixed/unknown-policy receipt. Strict diagnostics never use any duplicate.
+      if(knownSamplePolicy(prior.samplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
+         knownSamplePolicy(visit.samplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1)ambiguousPolicyKeys.add(visit.key);
+    }
+    visits.set(visit.key,visit);
+  }
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
   let recheck = e.unscoredInInventory, clefPassCurrent = 0;
+  let samplePolicyVerifiable=true;
+  const samplePolicyBreakdown:SamplePolicyBreakdown={v1Actionable:0,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:0};
   const recheckEvidence: RecheckEvidence = {unscoredInObservedInventory:e.unscoredInInventory,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:0};
   for (const q of raw.queue) {
     const key = keyForUrl(q.url);
@@ -160,20 +210,34 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     seen.add(key);
     if (held.has(key)) continue;
     const v = visits.get(key), observation = v?.routingObservation;
-    const visited = Date.parse(v?.at ?? ''), scored = Date.parse(v?.scoredAt ?? '');
-    const requiredExtractorVersion=requiredPublicExtractorVersion(q.url);
+    const visited = Date.parse(v?.at ?? ''),scored=Date.parse(v?.scoredAt??'');
+    const requiredExtractorVersion=requiredPublicExtractorVersion(q.url),matchedPolicy=matchedEditorialSamplePolicy(q,v);
+    const identityPolicy=duplicateVisitKeys.has(key)?null:verifiedNativeReceiptPolicy(q,v,captured);
+    const receiptPolicy=identityPolicy!==null&&canonicalNativeDate(raw.capturedAt)?identityPolicy:null;
+    const released=observation?.lastKnownReleaseAt,releasePresent=!!observation&&Object.hasOwn(observation,'lastKnownReleaseAt');
+    const exactReleaseForCurrent=!releasePresent||(typeof released==='number'&&Number.isSafeInteger(released)&&released>0&&released<=visited&&released<=captured);
+    // The pre-marker V1 route had a deliberately weaker legacy selection
+    // than the optional exact fullSha proof (#459). Never shrink that old
+    // actionable/pass set solely because the new policy diagnostics are stricter.
+    const legacyNative=!!v&&!v.unavailable&&v.scoreRubricVersion===CLEF_REPAIR_RUBRIC&&
+      (!requiredExtractorVersion||q.bodyExtractorVersion===requiredExtractorVersion&&v.bodyExtractorVersion===requiredExtractorVersion)&&
+      Number.isFinite(visited)&&Number.isFinite(scored)&&scored<=visited&&visited<=captured&&
+      hash.test(v.fullSha??'')&&hash.test(v.excerptSha??'')&&q.observedAt===v.at&&q.excerptSha===v.excerptSha&&
+      unitRisk(q.valueRisk)&&unitRisk(q.claimRisk)&&q.valueRisk===v.valueRisk&&q.claimRisk===v.claimRisk;
+    const matchedNative=matchedPolicy===CLEF_SAMPLE_POLICY_V1&&!ambiguousPolicyKeys.has(key)?legacyNative:
+      receiptPolicy===CLEF_SAMPLE_POLICY_V2&&exactReleaseForCurrent&&v?.pendingScoreReason===undefined&&
+      !!v&&!Object.hasOwn(v,'lastNativeAttempt');
+
     let reason: Reason | undefined;
     if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
     else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;
     else if (requiredExtractorVersion&&(q.bodyExtractorVersion!==requiredExtractorVersion||v?.bodyExtractorVersion!==requiredExtractorVersion)) reason = 'public_text_unverified';
     else if (v?.scoreRubricVersion !== CLEF_REPAIR_RUBRIC) reason = 'rubric_unconfirmed';
+    else if (matchedPolicy===null||ambiguousPolicyKeys.has(key)) reason = 'sample_policy_unverified';
     else if (observation?.inventorySeenAt !== e.capturedAt) reason = 'not_in_observed_inventory';
     else if (Number.isFinite(observation.lastKnownReleaseAt) && observation.lastKnownReleaseAt! > visited) reason = 'release_after_observation';
     else if (visited !== captured && !e.releaseLookupComplete) reason = 'release_lookup_incomplete';
-    else if (v.unavailable || !Number.isFinite(visited) || !Number.isFinite(scored) || scored > visited ||
-       visited > captured || captured - visited >= 30*DAY || !hash.test(v.fullSha ?? '') || !hash.test(v.excerptSha ?? '') ||
-       q.observedAt !== v.at || q.excerptSha !== v.excerptSha || !unitRisk(q.valueRisk) || !unitRisk(q.claimRisk) ||
-       q.valueRisk !== v.valueRisk || q.claimRisk !== v.claimRisk) reason = 'public_text_unverified';
+    else if (!matchedNative || captured - visited >= 30*DAY) reason = 'public_text_unverified';
     // A failed or unattempted run cannot carry historical public-content proof,
     // except a normal (fully observed) cooldown. Exact fresh reads can still count.
     else if (visited !== captured && (raw.status === 'failed' || raw.reason && raw.reason !== 'recently_checked_or_deferred')) reason = 'public_text_unverified';
@@ -181,17 +245,24 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       recheck++;
       // Validate stored native score identity separately from current scope, release and inventory.
       // A missing/mismatched marker or receipt is UNKNOWN, never a historic equivalent score.
-      const historicalNative = !duplicateVisitKeys.has(key) && !v?.unavailable && v?.scoreRubricVersion === CLEF_REPAIR_RUBRIC &&
-        (!requiredExtractorVersion || q.bodyExtractorVersion === requiredExtractorVersion && v?.bodyExtractorVersion === requiredExtractorVersion) &&
-        Number.isFinite(visited) && Number.isFinite(scored) && scored <= visited && visited <= captured &&
-        hash.test(v.fullSha ?? '') && hash.test(v.excerptSha ?? '') && q.observedAt === v.at && q.excerptSha === v.excerptSha &&
-        unitRisk(q.valueRisk) && unitRisk(q.claimRisk) && q.valueRisk === v.valueRisk && q.claimRisk === v.claimRisk;
-      if(!historicalNative) recheckEvidence.unknownOrIncompatible++;
+      if(receiptPolicy===null) recheckEvidence.unknownOrIncompatible++;
       else if(q.valueRisk > CLEF_REPAIR_MAX_VALUE_RISK) recheckEvidence.historicalNativeAboveThreshold++;
       else recheckEvidence.historicalNativeAtOrBelowThreshold++;
       if (recheckSample.length < 24) recheckSample.push({url:q.url,reason});
-    } else if (q.valueRisk <= CLEF_REPAIR_MAX_VALUE_RISK) clefPassCurrent++;
-    else activeReviewQueue.push(q);
+    } else {
+      // A legacy route may still count its pre-existing grade when optional
+      // full-body identity is unproven. In that case the *new* partition is
+      // unknown, not a fabricated exact V1 count and not an old queue departure.
+      const pass=q.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK;
+      if(receiptPolicy===null||!exactReleaseForCurrent||v?.pendingScoreReason!==undefined)samplePolicyVerifiable=false;
+      else if(receiptPolicy===CLEF_SAMPLE_POLICY_V1){
+        if(pass)samplePolicyBreakdown.v1Pass++;else samplePolicyBreakdown.v1Actionable++;
+        samplePolicyBreakdown.migrationPending++;
+      }else if(receiptPolicy===CLEF_SAMPLE_POLICY_V2){
+        if(pass)samplePolicyBreakdown.v2Pass++;else samplePolicyBreakdown.v2Actionable++;
+      }
+      if(pass)clefPassCurrent++;else activeReviewQueue.push(q);
+    }
   }
   if ([...held].some(k => !seen.has(k))) return unknown;
   activeReviewQueue.sort((a,b) => b.valueRisk-a.valueRisk || a.url.localeCompare(b.url));
@@ -199,7 +270,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     ...head, capturedAt: e.capturedAt,
     coverage: recheck > 0 || e.heldInScope > 0 || !e.inventoryComplete || !e.heldLookupComplete || !e.releaseLookupComplete ? 'partial' : 'sampled',
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
-    activeReviewQueue, recheckSample, recheckEvidence,
+    activeReviewQueue, recheckSample, recheckEvidence, samplePolicyBreakdown:samplePolicyVerifiable?samplePolicyBreakdown:null,
     evidenceCoverage:{inventoryComplete:e.inventoryComplete,heldLookupComplete:e.heldLookupComplete,releaseLookupComplete:e.releaseLookupComplete},
   };
 }

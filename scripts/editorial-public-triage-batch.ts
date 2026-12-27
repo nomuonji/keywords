@@ -4,7 +4,8 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { editorialSampleCohort } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
@@ -138,6 +139,22 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       try{doc=await firestore(path);}catch(e:any){if(Number(e?.status)!==404)throw e;}
       if(doc&&!doc.updateTime)throw Error('missing_digest_update_time');
       const previous=doc?.fields?.editorialTriage?value(doc.fields.editorialTriage) as EditorialTriage:undefined;
+      // Incompatible writer (including rollback after a V2 cohort) must
+      // preserve the original digest exactly. No relabel, new native request,
+      // source-scan fallback or PATCH of the old site's evidence. Only the
+      // existing portfolio receipt observes this bounded partial reason.
+      // An explicitly reviewed future cohort cannot accidentally fall back to
+      // the V1 writer before a target-scoped trusted producer is integrated.
+      // The reviewed compile-time cohort is empty in this compatibility release.
+      const configuredV2=site.repository&&site.productionUrl?editorialSampleCohort({id:site.id,repository:site.repository,productionUrl:site.productionUrl},Date.now()):null;
+      if(configuredV2||(previous&&incompatibleV1SampleHistory(previous))){
+        if(previous){
+          const repair=readEditorialRepairRouting(previous,canonicalKey);
+          receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
+        }else receiptObservations.push({siteId:site.id,status:'partial',capturedAt:null,coverage:'unavailable',counts:null});
+        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'skipped',reason:configuredV2?'sample_policy_cohort_not_admitted':'sample_policy_writer_incompatible',attempted:0,scored:0}));
+        continue;
+      }
       const previousSource=doc?.fields?.editorialSourceScan?value(doc.fields.editorialSourceScan) as EditorialSourceScan:undefined;
       let urls:string[]=[],complete=false,inventoryReason:string|undefined;
       if(!publicArticleUrl(origin+'/editorial-check',origin))inventoryReason='unsupported_public_origin';
@@ -173,7 +190,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';
       await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
-      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{})});
+      receiptObservations.push({siteId:site.id,status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,scoreRequestAttemptsByCardinality:result.scoreRequestAttemptsByCardinality??[0,0,0,0],releasePrioritySingletonAttempts:result.releasePrioritySingletonAttempts??0,releasePrioritySingletonScored:result.releasePrioritySingletonScored??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,renderDiagnostics:result.renderDiagnostics??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }
