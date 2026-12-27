@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, type RecheckEvidence, type RoutingEvidenceCoverage } from './editorial-repair-queue.js';
+import { CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
@@ -18,6 +18,8 @@ export type EditorialPortfolioSiteObservation = {
   // Absent on legacy receipts; unknown rather than zero. This is only an observed-score split.
   recheckEvidence?: RecheckEvidence;
   evidenceCoverage?: RoutingEvidenceCoverage;
+  // Readers of legacy receipts do not infer these counts from aggregate scores.
+  samplePolicyBreakdown?: SamplePolicyBreakdown;
 };
 export type EditorialPortfolioReceipt = {
   schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
@@ -37,6 +39,8 @@ export type EditorialPortfolioReceipt = {
   activeSiteCount: number;
   sites: Array<EditorialPortfolioSiteObservation & { siteStatus: string }>;
   totals: { actionable: number; recheck: number; clefPassCurrent: number; held: number } | null;
+  // Present only for a complete roster with an exact per-site partition.
+  samplePolicyTotals?: SamplePolicyBreakdown;
 };
 export type EditorialPortfolioReceiptView =
   | { status: 'unavailable'; reason: string; receipt: null }
@@ -57,6 +61,19 @@ function validRoutingEvidence(recheck:unknown,coverage:unknown,counts:unknown,cl
   if(!validCount(total)||!validCount(counts.recheck)||!validCount(counts.held)||total!==counts.recheck)return false;
   const expectedCoverage=counts.recheck>0||counts.held>0||!coverage.inventoryComplete||!coverage.heldLookupComplete||!coverage.releaseLookupComplete?'partial':'sampled';
   return classifiedCoverage===expectedCoverage;
+}
+
+const policyKeys=['v1Actionable','v1Pass','v2Actionable','v2Pass','migrationPending'] as const;
+function validSamplePolicyBreakdown(x:unknown,counts:unknown):x is SamplePolicyBreakdown {
+  if(!isRecord(x)||!isRecord(counts)||Object.keys(x).length!==policyKeys.length||!policyKeys.every(k=>validCount(x[k])))return false;
+  const a=Number(x.v1Actionable)+Number(x.v2Actionable),p=Number(x.v1Pass)+Number(x.v2Pass),
+    migration=Number(x.v1Actionable)+Number(x.v1Pass);
+  return validCount(a)&&validCount(p)&&validCount(migration)&&a===counts.actionable&&p===counts.clefPassCurrent&&migration===x.migrationPending;
+}
+function summedSamplePolicies(rows:readonly SamplePolicyBreakdown[]):SamplePolicyBreakdown|null {
+  const sum:SamplePolicyBreakdown={v1Actionable:0,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:0};
+  for(const row of rows)for(const k of policyKeys){sum[k]+=row[k];if(!validCount(sum[k]))return null;}
+  return sum;
 }
 
 export function buildEditorialPortfolioReceipt(input: {
@@ -89,8 +106,11 @@ export function buildEditorialPortfolioReceipt(input: {
     const status = o.status === 'sampled' && o.coverage === 'sampled' && counts && timestamp ? 'sampled' as const : o.status === 'failed' ? 'failed' as const : 'partial' as const;
     const hasRoutingEvidence=o.recheckEvidence!==undefined||o.evidenceCoverage!==undefined;
     if(hasRoutingEvidence&&!validRoutingEvidence(o.recheckEvidence,o.evidenceCoverage,counts,o.coverage))throw Error('invalid_routing_evidence');
+    const hasSamplePolicyBreakdown=o.samplePolicyBreakdown!==undefined;
+    if(hasSamplePolicyBreakdown&&!validSamplePolicyBreakdown(o.samplePolicyBreakdown,counts))throw Error('invalid_sample_policy_breakdown');
     return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts,
-      ...(status!=='failed'&&hasRoutingEvidence?{recheckEvidence:o.recheckEvidence,evidenceCoverage:o.evidenceCoverage}:{}) };
+      ...(status!=='failed'&&hasRoutingEvidence?{recheckEvidence:o.recheckEvidence,evidenceCoverage:o.evidenceCoverage}:{}),
+      ...(status!=='failed'&&hasSamplePolicyBreakdown?{samplePolicyBreakdown:o.samplePolicyBreakdown}:{}) };
   });
   const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
   const activeSites=sites.filter(s=>s.siteStatus==='active');
@@ -101,6 +121,9 @@ export function buildEditorialPortfolioReceipt(input: {
     clefPassCurrent: sum.clefPassCurrent + s.counts!.clefPassCurrent,
     held: sum.held + s.counts!.held,
   }), {actionable:0,recheck:0,clefPassCurrent:0,held:0}) : null;
+  const partitions=activeSites.flatMap(s=>'samplePolicyBreakdown' in s&&s.samplePolicyBreakdown?[s.samplePolicyBreakdown]:[]);
+  const samplePolicyTotals=complete&&partitions.length===activeSites.length?summedSamplePolicies(partitions):null;
+  if(complete&&partitions.length===activeSites.length&&(!samplePolicyTotals||!validSamplePolicyBreakdown(samplePolicyTotals,totals)))throw Error('invalid_sample_policy_totals');
   const rosterFingerprint = hash(JSON.stringify(roster));
   return {
     schemaVersion: EDITORIAL_PORTFOLIO_RECEIPT_VERSION,
@@ -120,6 +143,7 @@ export function buildEditorialPortfolioReceipt(input: {
     activeSiteCount: activeSiteIds.length,
     sites,
     totals,
+    ...(samplePolicyTotals?{samplePolicyTotals}:{}),
   };
 }
 
@@ -156,6 +180,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
         !validCount(site.counts.clefPassCurrent) || !validCount(site.counts.held))) return false;
     if ((site.status === 'failed' || site.status === 'excluded') && site.counts !== null) return false;
     if((Object.hasOwn(site,'recheckEvidence')||Object.hasOwn(site,'evidenceCoverage'))&&!validRoutingEvidence(site.recheckEvidence,site.evidenceCoverage,site.counts,site.coverage))return false;
+    if(Object.hasOwn(site,'samplePolicyBreakdown')&&(!validSamplePolicyBreakdown(site.samplePolicyBreakdown,site.counts)||site.status==='failed'||site.status==='excluded'))return false;
     if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
     if (site.siteStatus === 'active' && site.status === 'excluded') return false;
     if (site.status === 'sampled' && site.counts === null) return false;
@@ -177,6 +202,13 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
     if (!isRecord(raw.totals) || raw.totals.actionable !== summed.actionable || raw.totals.recheck !== summed.recheck ||
         raw.totals.clefPassCurrent !== summed.clefPassCurrent || raw.totals.held !== summed.held) return false;
   }
+  const partitions=siteRows.flatMap(item=>isRecord(item)&&validSamplePolicyBreakdown(item.samplePolicyBreakdown,item.counts)?[item.samplePolicyBreakdown]:[]);
+  const completePartition=raw.status==='complete'&&partitions.length===siteRows.length;
+  if(completePartition){
+    const sum=summedSamplePolicies(partitions),supplied=raw.samplePolicyTotals;
+    if(!sum||!validSamplePolicyBreakdown(supplied,raw.totals)||
+      !policyKeys.every(k=>supplied[k]===sum[k]))return false;
+  }else if(Object.hasOwn(raw,'samplePolicyTotals'))return false;
   if (raw.status === 'partial' && (raw.totals !== null ||
       siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').every(item=>isRecord(item)&&item.status==='sampled'&&item.coverage==='sampled'&&item.counts!==null))) return false;
   return true;

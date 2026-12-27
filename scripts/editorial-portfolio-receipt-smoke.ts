@@ -142,3 +142,44 @@ console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListRea
   ]) assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:changed}}),now)).status,'unavailable');
   console.log('Editorial compact diagnostic: legacy compatible; invalid evidence fails closed; no extra reads/writes');
 }
+
+
+{
+  const subset=roster.slice(0,2), base={runId:'sample-policy-fixture',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:subset};
+  const observation=(i:number)=>({siteId:subset[i].id,status:'sampled' as const,capturedAt:base.completedAt,coverage:'sampled' as const,counts:{actionable:3,recheck:0,clefPassCurrent:4,held:0}});
+  const partition=(a:number,p:number,b:number,q:number)=>({v1Actionable:a,v1Pass:p,v2Actionable:b,v2Pass:q,migrationPending:a+p});
+  const input=[{...observation(0),samplePolicyBreakdown:partition(2,1,1,3)},{...observation(1),samplePolicyBreakdown:partition(0,4,3,0)}];
+  const built=buildEditorialPortfolioReceipt({...base,observations:input});
+  assert.deepEqual(built.totals,{actionable:6,recheck:0,clefPassCurrent:8,held:0});
+  assert.deepEqual(built.samplePolicyTotals,partition(2,5,4,3));
+  let policyReads=0;
+  const readPolicy=async(raw:unknown)=>readEditorialPortfolioReceipt(async path=>{policyReads++;assert.equal(path,EDITORIAL_PORTFOLIO_RECEIPT_PATH);return {fields:{portfolioReceipt:raw}}},now);
+  assert.equal((await readPolicy(built)).status,'complete');assert.equal(policyReads,1);
+  // Legacy/mixed old receipts without a complete documented partition never
+  // synthesize a policy aggregate; already sound legacy totals are unchanged.
+  const legacyOnly=buildEditorialPortfolioReceipt({...base,observations:[observation(0),observation(1)]});
+  assert.equal(Object.hasOwn(legacyOnly,'samplePolicyTotals'),false);
+  assert.equal(Object.hasOwn(legacyOnly.sites[0],'samplePolicyBreakdown'),false);
+  assert.equal((await readPolicy(legacyOnly)).status,'complete');
+  const mixed=buildEditorialPortfolioReceipt({...base,observations:[input[0],observation(1)]});
+  assert.equal(Object.hasOwn(mixed,'samplePolicyTotals'),false);
+  assert.deepEqual(mixed.totals,built.totals);
+  assert.equal((await readPolicy(mixed)).status,'complete');
+  const partial=buildEditorialPortfolioReceipt({...base,observations:[input[0]]});
+  assert.equal(partial.status,'partial');assert.equal(partial.totals,null);assert.equal(Object.hasOwn(partial,'samplePolicyTotals'),false);
+  assert.deepEqual(partial.sites[0].samplePolicyBreakdown,input[0].samplePolicyBreakdown);
+  assert.equal((await readPolicy(partial)).status,'partial');
+  for(const wrong of [{...input[0].samplePolicyBreakdown,v2Pass:4},{...input[0].samplePolicyBreakdown,migrationPending:0},
+     {...input[0].samplePolicyBreakdown,v1Actionable:-1},{...input[0].samplePolicyBreakdown,extra:0},null]){
+    assert.throws(()=>buildEditorialPortfolioReceipt({...base,observations:[{...input[0],samplePolicyBreakdown:wrong as any},input[1]]}),/invalid_sample_policy_breakdown/);
+  }
+  const {samplePolicyTotals:_notPresent,...missingTotals}=built;
+  for(const raw of [
+    missingTotals,
+    {...built,samplePolicyTotals:{...built.samplePolicyTotals!,migrationPending:1}},
+    {...mixed,samplePolicyTotals:built.samplePolicyTotals},
+    {...partial,samplePolicyTotals:built.samplePolicyTotals},
+    {...built,sites:built.sites.map((s,i)=>i===0?{...s,samplePolicyBreakdown:{...s.samplePolicyBreakdown!,v2Actionable:2}}:s)}
+  ])assert.equal((await readPolicy(raw)).status,'unavailable');
+  console.log('Portfolio sample-policy partitions: exact sums, legacy/partial unknown aggregate, malformed/mixed evidence fail closed; same single receipt read');
+}

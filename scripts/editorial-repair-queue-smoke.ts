@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { canonicalKey, createEditorialTriage, publicExcerpt, finalDraftSample, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, prepareEditorialQueueEvidence, requiredPublicExtractorVersion } from '../packages/commands/src/editorial-repair-queue.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2 } from '../packages/commands/src/editorial-sample-policy.js';
+const nativeReceipt=(ordinal=0)=>({cached:false as const,inputTokens:2000,estimatedNeurons:2000*3455/1_000_000,requestSha:'a'.repeat(64),responseSha:'b'.repeat(64),cardinality:2,ordinal});
 
 const origin='https://example.antonbase.com', start=Date.parse('2026-12-17T01:00:00Z'), DAY=86400000;
 const url=(key:string)=>origin+'/blog/'+key+'/';
@@ -50,6 +52,84 @@ assert.equal(get(initial,start+3*DAY).counts,null);
 assert.equal(get({...initial,queue:[initial.queue[0],...initial.queue]}).counts,null);
 const inconsistent={...initial,visits:initial.visits!.map(v=>v.key===canonicalKey(a)?{...v,excerptSha:'f'.repeat(64)}:v)};
 assert.deepEqual(get(inconsistent).counts,expected(2,1,1,0));
+{
+
+ // V1/V2 are independent evidence identities, not interchangeable scores.
+ const breakdown=(v1Actionable:number,v1Pass:number,v2Actionable:number,v2Pass:number)=>({v1Actionable,v1Pass,v2Actionable,v2Pass,migrationPending:v1Actionable+v1Pass});
+ assert.deepEqual(get(initial).samplePolicyBreakdown,breakdown(2,2,0,0));
+ assert.equal(get({...initial,queueRouting:undefined}).samplePolicyBreakdown,null);
+ const both=structuredClone(initial);
+ for(const row of both.queue)if(row.url===a||row.url===c)row.samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;
+ for(const v of both.visits!)if(v.key===canonicalKey(a)||v.key===canonicalKey(c)){v.samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;v.nativeSampleReceipt=nativeReceipt(v.key===canonicalKey(c)?1:0);}
+ const bothBefore=JSON.stringify(both),bothResult=get(both);
+ assert.deepEqual(bothResult.counts,expected(2,0,2,0));
+ assert.deepEqual(bothResult.samplePolicyBreakdown,breakdown(1,1,1,1));
+ assert.equal(bothResult.activeReviewQueue.find(q=>q.url===c)?.samplePolicyVersion,CLEF_SAMPLE_POLICY_V2);
+ assert.equal(bothResult.activeReviewQueue.find(q=>q.url===d)?.samplePolicyVersion,undefined);
+ assert.equal(JSON.stringify(both),bothBefore);
+ for(const native of [undefined,null,{...nativeReceipt(),cached:true},{...nativeReceipt(),inputTokens:0},{...nativeReceipt(),requestSha:'bad'},{...nativeReceipt(),ordinal:2}]){
+   const bad=structuredClone(both);(bad.visits!.find(v=>v.key===canonicalKey(a)) as any).nativeSampleReceipt=native;
+   const result=get(bad);assert.deepEqual(result.counts,expected(2,1,1,0));assert.equal(result.recheckEvidence?.unknownOrIncompatible,1);
+ }
+ // Explicit V1 and old absent both mean legacy V1 only after matching native proof.
+ const explicit=structuredClone(initial);
+ explicit.queue.find(q=>q.url===a)!.samplePolicyVersion=CLEF_SAMPLE_POLICY_V1;
+ assert.deepEqual(get(explicit).samplePolicyBreakdown,breakdown(2,2,0,0));
+ const tuple=()=>structuredClone(initial);
+ for(const [qm,vm] of [[CLEF_SAMPLE_POLICY_V2,undefined],[undefined,CLEF_SAMPLE_POLICY_V2],[CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V2],
+                       [null,null],['unknown','unknown'],[{},CLEF_SAMPLE_POLICY_V2],[CLEF_SAMPLE_POLICY_V2,null]]){
+   const raw=tuple(),q=raw.queue.find(q=>q.url===a)!,v=raw.visits!.find(v=>v.key===canonicalKey(a))!;
+   (q as any).samplePolicyVersion=qm;(v as any).samplePolicyVersion=vm;
+   const old=JSON.stringify(raw),result=get(raw);
+   assert.deepEqual(result.counts,expected(2,1,1,0));
+   assert.deepEqual(result.samplePolicyBreakdown,breakdown(2,1,0,0));
+   assert.equal(result.recheckEvidence?.unknownOrIncompatible,1);
+   assert.equal(result.recheckSample.find(x=>x.url===a)?.reason,'sample_policy_unverified');
+   assert.equal(JSON.stringify(raw),old);
+ }
+ const interruptedV2=structuredClone(both);(interruptedV2.visits!.find(v=>v.key===canonicalKey(a)) as any).lastNativeAttempt={at:initial.capturedAt,fullSha:'f'.repeat(64),excerptSha:'f'.repeat(64),samplePolicyVersion:CLEF_SAMPLE_POLICY_V2,outcome:'cached_unknown'};
+ assert.deepEqual(get(interruptedV2).counts,expected(2,1,1,0));
+ const incompatible=structuredClone(both);
+ const q=incompatible.queue.find(q=>q.url===a)!,v=incompatible.visits!.find(v=>v.key===canonicalKey(a))!;
+ // A preserved legacy receipt cannot make a mismatched current V2 receipt pass.
+ (v as any).legacyV1={at:v.at,scoredAt:v.scoredAt,fullSha:v.fullSha,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,scoreRubricVersion:CLEF_REPAIR_RUBRIC};
+ v.samplePolicyVersion=CLEF_SAMPLE_POLICY_V1;
+ assert.equal(get(incompatible).recheckEvidence?.unknownOrIncompatible,1);
+ assert.deepEqual(get(incompatible).samplePolicyBreakdown,breakdown(1,1,1,0));
+ const duplicate=structuredClone(both);
+ duplicate.visits!.push({...duplicate.visits!.find(v=>v.key===canonicalKey(a))!});
+ assert.deepEqual(get(duplicate).counts,expected(2,1,1,0));
+ assert.equal(get(duplicate).recheckEvidence?.unknownOrIncompatible,1);
+ const legacyDuplicate=structuredClone(initial);
+ legacyDuplicate.visits!.push({...legacyDuplicate.visits!.find(v=>v.key===canonicalKey(a))!});
+ assert.deepEqual(get(legacyDuplicate).counts,expected(2,0,2,0));
+ assert.equal(get(legacyDuplicate).samplePolicyBreakdown,null);
+ const mixedDuplicate=structuredClone(initial);
+ mixedDuplicate.visits!.unshift({...mixedDuplicate.visits!.find(v=>v.key===canonicalKey(a))!,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2});
+ assert.deepEqual(get(mixedDuplicate).counts,expected(2,1,1,0));
+ assert.equal(get(mixedDuplicate).recheckEvidence?.unknownOrIncompatible,1);
+ const malformedDate=structuredClone(both);
+ const mq=malformedDate.queue.find(q=>q.url===a)!,mv=malformedDate.visits!.find(v=>v.key===canonicalKey(a))!;
+ mq.observedAt='2026-12-17T01:00:00Z';mv.at=mq.observedAt;mv.scoredAt=mq.observedAt;
+ assert.deepEqual(get(malformedDate).counts,expected(2,1,1,0));
+ assert.equal(get(malformedDate).recheckEvidence?.unknownOrIncompatible,1);
+ const malformedV2Release=structuredClone(both);
+ const rv=malformedV2Release.visits!.find(v=>v.key===canonicalKey(a))!;
+ (rv.routingObservation as any).lastKnownReleaseAt='invalid';
+ assert.deepEqual(get(malformedV2Release).counts,expected(2,1,1,0));
+ assert.equal(get(malformedV2Release).recheckEvidence?.historicalNativeAtOrBelowThreshold,1);
+ const stale=structuredClone(both),sv=stale.visits!.find(v=>v.key===canonicalKey(a))!;
+ sv.pendingScoreReason='content_changed';
+ const staleView=get(stale);
+ assert.deepEqual(staleView.samplePolicyBreakdown,breakdown(1,1,1,0));
+ assert.equal(staleView.recheckEvidence?.historicalNativeAtOrBelowThreshold,1);
+ const heldV2=structuredClone(both);
+ heldV2.queueRouting!.heldScoreKeys=[canonicalKey(a)];heldV2.queueRouting!.heldInScope=1;
+ assert.deepEqual(get(heldV2).counts,expected(2,0,1,1));
+ assert.deepEqual(get(heldV2).samplePolicyBreakdown,breakdown(1,1,1,0));
+ console.log('Sample-policy routing: valid legacy/current split, no subtraction, strict mixed/unknown/duplicate native identity, historical-only and hold protection passed');
+
+}
 const now=start+DAY, before=requests;
 const stable=await plan(now)(origin,all,initial,{complete:true,queueRouting:flags});
 assert.equal(requests,before);
@@ -756,6 +836,8 @@ for(const bad of [
     assert.equal(explicit.status,'digest');assert.equal(reads,0);
     if(explicit.status!=='digest')throw Error('expected_digest');
     assert.deepEqual(explicit.scopedRepairQueue.counts,normal.counts);
+    assert.deepEqual(explicit.scopedRepairQueue.samplePolicyBreakdown,normal.samplePolicyBreakdown??undefined);
+    assert.equal(Object.hasOwn(explicit.scopedRepairQueue,'samplePolicyBreakdown'),normal.samplePolicyBreakdown!==null);
     const without=(r:any)=>{const {fullSha,...old}=r;return old;};
     assert.deepEqual(explicit.activeReviewQueue.map(without),normal.activeReviewQueue.map(without));
     assert.equal(JSON.stringify(raw),before);
@@ -955,6 +1037,29 @@ for(const bad of [
  await omitted(task,[],{...raw,visits:[...raw.visits!,raw.visits![0]]});
  const missingVisit=await run([row('failed-one',task)],{...raw,visits:raw.visits!.slice(1)});
  assert.deepEqual(getHints(missingVisit),[{taskId:'failed-one',url:target,reason:'expired_editorial_review_unmet',historicalSourceProof:'unverified_missing_visit',next:'verify_current_task_and_source'}]);
+
+ // Same-task hint remains a historical pointer, never an authority for a new policy.
+ const v2Held=structuredClone(raw);v2Held.queue[0].samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;v2Held.visits![0].samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;v2Held.visits![0].nativeSampleReceipt=nativeReceipt();
+ const v2Hint=await run([row('failed-one',task)],v2Held);
+ assert.deepEqual(getHints(v2Hint),getHints(good));
+ assert.deepEqual(v2Hint.scopedRepairQueue?.counts,expected(1,0,0,1));
+ assert.deepEqual(v2Hint.scopedRepairQueue?.samplePolicyBreakdown,{v1Actionable:1,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:1});
+ for(const policy of [undefined,CLEF_SAMPLE_POLICY_V1,null,'unknown']){
+   const conflicting=structuredClone(v2Held);(conflicting.visits![0] as any).samplePolicyVersion=policy;
+   await omitted(task,[],conflicting);
+ }
+ await omitted(task,[],{...v2Held,visits:v2Held.visits!.slice(1)});
+ const heldMissingNative=structuredClone(v2Held);delete heldMissingNative.visits![0].nativeSampleReceipt;await omitted(task,[],heldMissingNative);
+ const v2Active=structuredClone(raw);
+ v2Active.queue[1].samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;v2Active.visits![1].samplePolicyVersion=CLEF_SAMPLE_POLICY_V2;v2Active.visits![1].nativeSampleReceipt=nativeReceipt(1);
+ const bothPolicies=await run([row('failed-one',task)],v2Active);
+ assert.equal(bothPolicies.activeReviewQueue[0]?.fullSha,full);
+ assert.equal(bothPolicies.activeReviewQueue[0]?.samplePolicyVersion,CLEF_SAMPLE_POLICY_V2);
+ const activeMismatch=structuredClone(v2Active);activeMismatch.visits![1].samplePolicyVersion=CLEF_SAMPLE_POLICY_V1;
+ const guarded=await run([row('failed-one',task)],activeMismatch);
+ assert.deepEqual(guarded.activeReviewQueue,[]);
+ assert.deepEqual(guarded.scopedRepairQueue?.counts,expected(0,1,0,1));
+ assert.deepEqual(guarded.scopedRepairQueue?.samplePolicyBreakdown,{v1Actionable:0,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:0});
  const missingButUnknownMarker=structuredClone(raw);
  missingButUnknownMarker.queue[0].bodyExtractorVersion='other-marker';missingButUnknownMarker.visits=missingButUnknownMarker.visits!.slice(1);
  await omitted(task,[],missingButUnknownMarker);

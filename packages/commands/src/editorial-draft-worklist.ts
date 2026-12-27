@@ -1,19 +1,99 @@
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { articleRoute, canonicalKey, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 type Version = { siteId:string; taskId:string; canonicalUrl:string; origin:string; revision:string; workerRun:string };
-type Source = { observedAt:string; excerptSha:string; bodyExtractorVersion?:string };
+type Source = { observedAt:string; excerptSha:string; bodyExtractorVersion?:string; sourceSamplePolicyVersion?:ClefSamplePolicy; sourceFullSha?:string; sourceRevision?:string };
 type Basis = 'source_text'|'rendered_html';
 type Assignment = {actor:string; claimedAt:string; expiresAt:string; taskRevision:number};
-type Sample = NonNullable<ReturnType<typeof finalDraftSample>> & {basis?:Basis; rawTextSha?:string; assignment?:Assignment};
-export type WorkerDraftReview = Version & {basis?:Basis; rawTextSha?:string; assignment?:Assignment; source:Source; fullSha:string; excerptSha:string; valueRisk:number; claimRisk:number};
+type Sample = NonNullable<ReturnType<typeof finalDraftSample>> & {basis?:Basis; rawTextSha?:string; assignment?:Assignment; candidateSamplePolicyVersion?:ClefSamplePolicy};
+export type WorkerDraftReview = Version & {basis?:Basis; rawTextSha?:string; assignment?:Assignment; source:Source; candidateSamplePolicyVersion?:ClefSamplePolicy; repository?:string; candidateArtifactSha?:string; fullSha:string; excerptSha:string; valueRisk:number; claimRisk:number};
+
+// Supplied only by the existing independently authorized worker/cohort boundary,
+// not JSON stdin. V1 is the default and no live V2 assignment is enabled here.
+// `assessedExcerptShas` and `assessedFullShas` are independently established
+// complete prior sets for this target at assignment, not guesses from a
+// current queue/history. A new sampler is not permission to regrade old text.
+// The saved witness is an actual protected execution record, never history text.
+type TrustedAssignmentBinding = {version:Version; repository:string; currentTask:Readonly<Record<string,unknown>>;
+ expectedTaskRevision:number; workerActor:string; basis:Basis; candidateArtifactSha:string; sourceRevision:string};
+// The actual native invocation witness is captured by the independently
+// authorized caller from the execution result, not from the record envelope.
+// Even a valid sample WeakMap entry cannot manufacture this witness.
+type NativeInvocationWitness = {version:Version; repository:string; candidateArtifactSha:string; sourceRevision:string;
+ sourceFullSha:string; sourceExcerptSha:string; sourceSamplePolicyVersion:ClefSamplePolicy; fullSha:string; excerptSha:string;
+ checkedAt:string; assignment:Assignment; request:{nonSensitive:boolean;excerpts:string[]}; response:unknown};
+export type TrustedDraftPolicyContext = {
+ candidatePolicy:typeof CLEF_SAMPLE_POLICY_V2; siteId:string; cutoverAt:string;
+ byUrl:ReadonlyMap<string,{binding:TrustedAssignmentBinding; sourceRow:SourceRow; priorAssessmentComplete:true; assessedExcerptShas:readonly string[]; assessedFullShas:readonly string[];
+   native?:NativeInvocationWitness;
+   saved?:{review:WorkerDraftReview; request:{nonSensitive:boolean;excerpts:string[]}; response:unknown;
+     checkedAt:string; assignment:Assignment; sourceFullSha:string; sourceRevision:string; repository:string; candidateArtifactSha:string; historyAt?:string}}>
+};
+type SourceRow=ReviewCandidate & {fullSha?:string};
+type TrustedDraftEvidence=NonNullable<ReturnType<TrustedDraftPolicyContext['byUrl']['get']>>;
+type AcceptanceVerifier=(html:string,url:string,checks:readonly {url:string;containsText:string;internalLinks:readonly string[]}[])=>void;
 const requiresRenderedSource=(version:string|undefined)=>version==='library-editorial-v1'||version==='qualification-doc-body-v1';
 const risk=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
 const hex=(v:string)=>/^[0-9a-f]{64}$/.test(v);
+const immutableRevision=(v:unknown):v is string=>typeof v==='string'&&/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
+const sameAssignment=(a:Assignment|undefined,b:Assignment|undefined)=>!!a&&!!b&&a.actor===b.actor&&a.claimedAt===b.claimedAt&&a.expiresAt===b.expiresAt&&a.taskRevision===b.taskRevision;
 const same=(a:Version,b:Version)=>a.siteId===b.siteId&&a.taskId===b.taskId&&a.canonicalUrl===b.canonicalUrl&&a.origin===b.origin&&a.revision===b.revision&&a.workerRun===b.workerRun;
-const sourceMatches=(a:Source,b:Source,requiredVersion?:string)=>!!a&&!!b&&a.observedAt===b.observedAt&&a.excerptSha===b.excerptSha&&(!requiredVersion||(a.bodyExtractorVersion===requiredVersion&&b.bodyExtractorVersion===requiredVersion));
+const sourcePolicy=(a:Source|undefined)=>a&&(Object.hasOwn(a,'samplePolicyVersion')||(a.sourceFullSha!==undefined&&(typeof a.sourceFullSha!=='string'||!hex(a.sourceFullSha)))||(a.sourceRevision!==undefined&&!immutableRevision(a.sourceRevision)))?null:knownSamplePolicy(a?.sourceSamplePolicyVersion);
+const rowPolicy=(a:ReviewCandidate)=>knownSamplePolicy(a.samplePolicyVersion);
+const candidatePolicy=(s:Sample|undefined)=>{
+ if(!s)return null;
+ const sampled=knownSamplePolicy(s.samplePolicyVersion),claimed=knownSamplePolicy(s.candidateSamplePolicyVersion);
+ return sampled!==null&&claimed!==null&&sampled===claimed?sampled:null;
+};
+const sourceMatches=(a:Source,b:ReviewCandidate,requiredVersion?:string)=>!!a&&!!b&&sourcePolicy(a)!==null&&sourcePolicy(a)===rowPolicy(b)&&a.observedAt===b.observedAt&&a.excerptSha===b.excerptSha&&(!requiredVersion||(a.bodyExtractorVersion===requiredVersion&&b.bodyExtractorVersion===requiredVersion));
+const exactSource=(a:Source,b:SourceRow,legacyFull?:string)=>sourceMatches(a,b,requiredPublicExtractorVersion(b.url))&&a.bodyExtractorVersion===b.bodyExtractorVersion&&hex(a.excerptSha)&&Number.isFinite(Date.parse(a.observedAt))&&typeof b.fullSha==='string'&&hex(b.fullSha)&&(a.sourceFullSha??legacyFull)===b.fullSha;
+const exactNativeRequest=(request:any)=>!!request&&typeof request==='object'&&Object.keys(request).length===2&&Object.hasOwn(request,'nonSensitive')&&Object.hasOwn(request,'excerpts')&&request.nonSensitive===true&&Array.isArray(request.excerpts)&&request.excerpts.length===1&&typeof request.excerpts[0]==='string';
+const nativeV2=(response:any)=>isNativeRepairRubric(response)&&response.cached===false&&Number.isSafeInteger(response.inputTokens)&&response.inputTokens>0&&typeof response.estimatedNeurons==='number'&&Number.isFinite(response.estimatedNeurons)&&response.estimatedNeurons===response.inputTokens*3455/1000000&&
+ Object.keys(response).length===10&&['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k))&&
+ Array.isArray(response.results)&&response.results.length===1&&response.results[0]&&Object.keys(response.results[0]).length===2&&Object.hasOwn(response.results[0],'valueRisk')&&Object.hasOwn(response.results[0],'claimRisk');
+const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+function trustedEvidence(v:Version, context:TrustedDraftPolicyContext|undefined):TrustedDraftEvidence|null{
+ if(!context||context.candidatePolicy!==CLEF_SAMPLE_POLICY_V2||context.siteId!==v.siteId||!Number.isFinite(Date.parse(context.cutoverAt))||Date.parse(context.cutoverAt)>Date.now()||!(context.byUrl instanceof Map))return null;
+ const e=context.byUrl.get(v.canonicalUrl),row=e?.sourceRow;
+ if(!e||!e.binding||!isDeepStrictEqual(v,e.binding.version)||e.priorAssessmentComplete!==true||!row||row.url!==v.canonicalUrl||rowPolicy(row)===null||!hex(row.excerptSha)||!Number.isFinite(Date.parse(row.observedAt))||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||typeof row.fullSha!=='string'||!hex(row.fullSha)||!Array.isArray(e.assessedExcerptShas)||!Array.isArray(e.assessedFullShas))return null;
+ const hashes=new Set<string>();
+ for(const hash of e.assessedExcerptShas){if(typeof hash!=='string'||!hex(hash)||hashes.has(hash))return null;hashes.add(hash);}
+ const fulls=new Set<string>();
+ for(const hash of e.assessedFullShas){if(typeof hash!=='string'||!hex(hash)||fulls.has(hash))return null;fulls.add(hash);}
+ if(!hashes.has(row.excerptSha)||!fulls.has(row.fullSha))return null;
+ return e;
+}
+
+// Compare the proposed envelope to independently acquired canonical inputs.
+// Equality alone never creates authority; the code-owned context is required
+// to originate outside stdin from the actual authorized execution. If the
+// existing boundary cannot supply this exact task snapshot/artifact, V2 is
+// unavailable. Do not continue with a self-consistent fabricated proposal.
+function boundInput(input:any,e:TrustedDraftEvidence):any|null{
+ const b=e.binding,t=b.currentTask,v=b.version,basis=input?.basis??'rendered_html';
+ const raw=basis==='rendered_html'?input?.finalHtml:basis==='source_text'?input?.finalText:null;
+ if(!t||!v||!isDeepStrictEqual(input?.version,v)||!isDeepStrictEqual(input?.currentTask,t)||
+    input.expectedTaskRevision!==b.expectedTaskRevision||input.workerActor!==b.workerActor||
+    typeof b.repository!=='string'||!/^[-.\w]+\/[-.\w]+$/.test(b.repository)||t.repo!==b.repository||
+    !immutableRevision(v.revision)||!immutableRevision(b.sourceRevision)||basis!==b.basis||
+    typeof b.candidateArtifactSha!=='string'||!hex(b.candidateArtifactSha)||typeof raw!=='string'||sha(raw)!==b.candidateArtifactSha)return null;
+ return {...input,version:v,currentTask:t,expectedTaskRevision:b.expectedTaskRevision,workerActor:b.workerActor};
+}
+const exactSourceRevision=(s:Source,b:Pick<TrustedAssignmentBinding,'sourceRevision'>)=>s.sourceRevision===b.sourceRevision;
+// The CLI supplies its existing pure generated-page verifier, not a boolean
+// from stdin. Direct library calls without that verifier cannot certify a
+// rendered V2/frozen record with actual target checks. Plain source remains
+// advisory and still needs the ordinary real-render release verification.
+function boundAcceptance(input:any,verify?:AcceptanceVerifier):boolean {
+ const checks=input.currentTask.acceptanceChecks.filter((c:any)=>c.url===input.version.canonicalUrl);
+ if(input.basis==='source_text'||!checks.length)return true;
+ if(typeof verify!=='function')return false;
+ try{verify(input.finalHtml.slice(0,2_000_000),input.version.canonicalUrl,checks);return true;}catch{return false;}
+}
 
 // Check facts from an already-authorized caller's CURRENT canonical task read.
  // An stdin envelope cannot authenticate the caller or establish a service role.
@@ -50,16 +130,40 @@ function activeSourceAssignment(input:any,expiredOnly=false):Assignment|null {
  return {actor:c.actor,claimedAt:c.claimedAt,expiresAt:c.expiresAt,taskRevision:t.revision};
 }
 
+// Both V2 editing bases and frozen V1 use the stronger current-task guard.
+// Ordinary V1 remains byte compatible. Canonical scope, terminal fields and
+// no-refusal are required before accepting a new-policy assignment.
+function strictAssignment(input:any):Assignment|null {
+ const a=activeSourceAssignment(input),t=input?.currentTask,v=input?.version;
+ if(!a||!v||![v.siteId,v.taskId,v.workerRun].every(x=>typeof x==='string'&&x.trim()===x&&x.length)||
+    typeof v.revision!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||
+    t.completedAt!==null||t.resultCommitSha!==null||t.deploymentVerification?.status!=='pending'||
+    t.deploymentVerification?.checkedAt!==null||t.deploymentVerification?.deployedCommitSha!==null||
+    t.recoveryRequired||!Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.every((check:any)=>check&&typeof check.url==='string'&&t.targetUrls.includes(check.url)&&typeof check.containsText==='string'&&Array.isArray(check.internalLinks)&&check.internalLinks.every((url:any)=>typeof url==='string'))||
+    ['headSha','baseSha','prNumber','prUrl','branch','handedOffAt'].some(k=>t.deliveryHandoff?.[k]!==null))return null;
+ const seen=new Set<string>(),decoded=new Set<string>();
+ for(const u of t.targetUrls){
+   if(typeof u!=='string'||publicArticleUrl(u,v.origin)!==u)return null;
+   const key=canonicalKey(u);let path:string;try{path=decodeURIComponent(new URL(u).pathname).replace(/\/+$/,'');}catch{return null;}
+   if(!key||seen.has(key)||decoded.has(path))return null;seen.add(key);decoded.add(path);
+ }
+ return a;
+}
+const verifiedV2Edit=new WeakMap<Sample,{version:Version;sourceRow:SourceRow;assignment:Assignment;binding:Pick<TrustedAssignmentBinding,'repository'|'sourceRevision'|'candidateArtifactSha'>;native?:NativeInvocationWitness;cutoverAt:string}>();
+// V2 dispatch samples are never returned by the ordinary sample/record path.
+// Only the independently witnessed private record may use them.
+const verifiedMixedDispatch=new WeakMap<Sample,{version:Version;review:WorkerDraftReview;sourceRow:SourceRow;sourceFullSha:string}>();
+
 // A local worker attestation, not proof that a caller is the active worker. The
 // coordinator must separately obtain the real current version/claim and an
 // independently resolved source snapshot; do not populate these from the receipt.
-function editingSample(input:any,expiredOnly=false):Sample|null {
+function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1):Sample|null {
  const v=input?.version;
  if(!v||typeof v.canonicalUrl!=='string'||typeof v.origin!=='string'||input.nonSensitive!==true||publicArticleUrl(v.canonicalUrl,v.origin)!==v.canonicalUrl||articleRoute(v.canonicalUrl)==='utility')return null;
  if(expiredOnly&&input.basis!=='source_text')return null;
  if(input.basis===undefined||input.basis==='rendered_html'){
    if(typeof input.finalHtml!=='string'||input.finalText!==undefined||input.sourceProof!==undefined)return null;
-   return finalDraftSample(v.canonicalUrl,v.origin,input.finalHtml);
+   return finalDraftSample(v.canonicalUrl,v.origin,input.finalHtml,policy);
  }
  if(input.basis!=='source_text'||input.finalHtml!==undefined||typeof input.finalText!=='string')return null;
  // These known article boundaries are established by the actual renderer,
@@ -72,19 +176,42 @@ function editingSample(input:any,expiredOnly=false):Sample|null {
     ||/^\s*---(?:\r?\n|$)/.test(txt)||/<\/?[a-z][\w:-]*(?:\s|\/?>)/i.test(txt))return null;
  const rawTextSha=createHash('sha256').update(txt).digest('hex');
  if(!hex(p.rawTextSha??'')||rawTextSha!==p.rawTextSha)return null;
- const body=samplePlainBody(txt);if(!body||body.fullSha!==p.fullSha)return null;
+ const body=samplePlainBody(txt,policy);if(!body||body.fullSha!==p.fullSha)return null;
  return {...body,basis:'source_text',rawTextSha,assignment,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')};
 }
 
 // The ordinary sample/record path never accepts an expired assignment.
-export function currentEditingSample(input:any):Sample|null {
- return editingSample(input);
+export function currentEditingSample(input:any,context?:TrustedDraftPolicyContext,verify?:AcceptanceVerifier):Sample|null {
+ // A policy declaration in stdin may confirm, never select, the code-owned assignment.
+ if(!context){
+   if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
+      knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
+      (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return null;
+   return editingSample(input);
+ }
+ const v=input?.version,e=v?trustedEvidence(v,context):null,verified=e?boundInput(input,e):null,a=verified?strictAssignment(verified):null;
+ if(!e||!verified||!a||verified.currentTask.gitOperationCheckpoint!==null||!boundAcceptance(verified,verify)||Date.parse(a.claimedAt)<Date.parse(context.cutoverAt)||input.candidateSamplePolicyVersion!==CLEF_SAMPLE_POLICY_V2||Object.hasOwn(input,'samplePolicyVersion')||
+    !input.source||!exactSource(input.source,e.sourceRow)||!exactSourceRevision(input.source,e.binding)||
+    (input.basis==='source_text'&&input.sourceProof?.candidateSamplePolicyVersion!==CLEF_SAMPLE_POLICY_V2))return null;
+ const s=editingSample(verified,false,CLEF_SAMPLE_POLICY_V2);
+ if(!s||s.samplePolicyVersion!==CLEF_SAMPLE_POLICY_V2||!hex(s.excerptSha)||sha(s.excerpt)!==s.excerptSha||
+    e.assessedExcerptShas.includes(s.excerptSha)||e.assessedFullShas.includes(s.fullSha))return null;
+ const sample:Sample={...s,candidateSamplePolicyVersion:CLEF_SAMPLE_POLICY_V2,assignment:Object.freeze({...a})};
+ Object.freeze(sample);
+ let native:NativeInvocationWitness|undefined;
+ try{native=e.native?structuredClone(e.native):undefined;}catch{return null;}
+ verifiedV2Edit.set(sample,{version:{...e.binding.version},sourceRow:{...e.sourceRow},assignment:{...a},
+   binding:{repository:e.binding.repository,sourceRevision:e.binding.sourceRevision,candidateArtifactSha:e.binding.candidateArtifactSha},native,cutoverAt:context.cutoverAt});
+ return sample;
 }
 
 // Private dispatch evidence only. An expired sample can never produce a new
 // editing receipt or grant/recover a claim, release, or submission authority.
 const verifiedLeaseRecoverySamples=new WeakMap<Sample,Version>();
-export function currentDispatchSamples(input:any) {
+export function currentDispatchSamples(input:any,context?:TrustedDraftPolicyContext,verify?:AcceptanceVerifier) {
+ if(context)return {currentSample:verifiedDispatchSample(input,context,verify),expiredLeaseSample:null};
+ if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
+    (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return {currentSample:null,expiredLeaseSample:null};
  const currentSample=currentEditingSample(input);
  const expiredLeaseSample=currentSample?null:editingSample(input,true);
  // Only this concrete recomputation may provide diagnostic evidence. It is
@@ -103,18 +230,94 @@ export function currentDispatchSamples(input:any) {
 // REAL response to its single exact editing sample. Never use pasted scores or
 // individual excerpts chosen by the author in place of that call. It is a worker
 // editorial decision, not a signed model receipt, public quality result or merge gate.
+function witnessedV2Native(e:NonNullable<ReturnType<typeof verifiedV2Edit.get>>,source:Source,sample:Sample,request:unknown,response:unknown):NativeInvocationWitness|null{
+ const w=e.native,b=e.binding,checked=Date.parse(w?.checkedAt??'');
+ if(!w||!isDeepStrictEqual(w.version,e.version)||w.repository!==b.repository||w.candidateArtifactSha!==b.candidateArtifactSha||
+    w.sourceRevision!==b.sourceRevision||!exactSourceRevision(source,b)||w.sourceFullSha!==source.sourceFullSha||
+    w.sourceExcerptSha!==source.excerptSha||w.sourceSamplePolicyVersion!==sourcePolicy(source)||
+    w.fullSha!==sample.fullSha||w.excerptSha!==sample.excerptSha||!sameAssignment(w.assignment,e.assignment)||
+    !(Date.parse(e.assignment.claimedAt)<=checked&&Date.parse(e.cutoverAt)<=checked&&checked<=Date.now()&&checked<=Date.parse(e.assignment.expiresAt))||
+    !exactNativeRequest(w.request)||!isDeepStrictEqual(w.request,request)||!isDeepStrictEqual(w.response,response)||!nativeV2(w.response))return null;
+ return w;
+}
 export function editingWorkReceipt(args:{version:Version; source:Source; sample:Sample; request:{nonSensitive:boolean;excerpts:string[]}; response:any}):WorkerDraftReview|null{
- const {version:v,source,sample,request,response}=args;
+ const {version:v,source,sample}=args;
+ let {request,response}=args;
+ let actualBinding:Pick<TrustedAssignmentBinding,'repository'|'sourceRevision'|'candidateArtifactSha'>|undefined,actualSource:Source|undefined;
  const requiredExtractorVersion=v?requiredPublicExtractorVersion(v.canonicalUrl):undefined;
  if(requiredExtractorVersion&&source?.bodyExtractorVersion!==requiredExtractorVersion)return null;
  if(requiresRenderedSource(requiredExtractorVersion)&&(sample?.basis??'rendered_html')!=='rendered_html')return null;
+ const policy=candidatePolicy(sample),marker=sourcePolicy(source);
+ if(policy===null||marker===null||(policy===CLEF_SAMPLE_POLICY_V1&&marker!==CLEF_SAMPLE_POLICY_V1))return null;
+ if(policy===CLEF_SAMPLE_POLICY_V2){
+   const e=sample?verifiedV2Edit.get(sample):undefined;
+   if(!e||!v||!same(e.version,v)||!exactSource(source,e.sourceRow)||!exactSourceRevision(source,e.binding)||
+      !sample.assignment||sample.assignment.actor!==e.assignment.actor||sample.assignment.claimedAt!==e.assignment.claimedAt||
+      sample.assignment.taskRevision!==e.assignment.taskRevision||!(Date.parse(sample.assignment.expiresAt)>Date.now()))return null;
+   const native=witnessedV2Native(e,source,sample,request,response);if(!native)return null;
+   request=native.request;response=native.response;actualBinding=e.binding;
+   actualSource={observedAt:e.sourceRow.observedAt,excerptSha:e.sourceRow.excerptSha,sourceSamplePolicyVersion:marker,
+     sourceFullSha:e.sourceRow.fullSha!,sourceRevision:e.binding.sourceRevision,
+     ...(e.sourceRow.bodyExtractorVersion!==undefined?{bodyExtractorVersion:e.sourceRow.bodyExtractorVersion}:{})};
+ }
  if(!v||!source||!v.siteId||!v.taskId||!v.workerRun||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||!hex(source.excerptSha)||!Number.isFinite(Date.parse(source.observedAt))||
     !sample||!hex(sample.fullSha)||!hex(sample.excerptSha)||request?.nonSensitive!==true||request?.excerpts?.length!==1||
     request.excerpts[0]!==sample.excerpt||!isNativeRepairRubric(response)||!Array.isArray(response.results)||response.results.length!==1)return null;
  const r=response.results[0];
  if(sample.basis==='source_text'&&(!sample.rawTextSha||!hex(sample.rawTextSha)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())))return null;
  if(!risk(r?.valueRisk)||!risk(r?.claimRisk)||r.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)return null;
- return {...v,...(sample.basis==='source_text'?{basis:'source_text' as const,rawTextSha:sample.rawTextSha,assignment:sample.assignment}:{}),source:{...source},fullSha:sample.fullSha,excerptSha:sample.excerptSha,valueRisk:r.valueRisk,claimRisk:r.claimRisk};
+ return {...v,...(sample.basis==='source_text'?{basis:'source_text' as const,rawTextSha:sample.rawTextSha,assignment:sample.assignment}:{}),
+  ...(policy===CLEF_SAMPLE_POLICY_V2?{candidateSamplePolicyVersion:CLEF_SAMPLE_POLICY_V2,assignment:sample.assignment,repository:actualBinding!.repository,candidateArtifactSha:actualBinding!.candidateArtifactSha}:{}),
+  source:policy===CLEF_SAMPLE_POLICY_V2?actualSource!:{...source},fullSha:sample.fullSha,excerptSha:sample.excerptSha,valueRisk:r.valueRisk,claimRisk:r.claimRisk};
+}
+
+// Frozen V1 receipt (or V2 dispatch) is witnessed independently by the code
+// calling the helper. No stdin value, arbitrary typed history note, or cached
+// unproven response can create this witness. The existing current task/receipt
+// authority remains outside of this offline calculator.
+function sameSavedReview(a:WorkerDraftReview,b:WorkerDraftReview):boolean{
+ return !!a&&!!b&&!!a.source&&!!b.source&&same(a,b)&&knownSamplePolicy(a.candidateSamplePolicyVersion)===knownSamplePolicy(b.candidateSamplePolicyVersion)&&
+  sourcePolicy(a.source)===sourcePolicy(b.source)&&a.source.observedAt===b.source.observedAt&&a.source.excerptSha===b.source.excerptSha&&
+  a.source.bodyExtractorVersion===b.source.bodyExtractorVersion&&a.source.sourceFullSha===b.source.sourceFullSha&&a.source.sourceRevision===b.source.sourceRevision&&a.repository===b.repository&&a.candidateArtifactSha===b.candidateArtifactSha&&(a.basis??'rendered_html')===(b.basis??'rendered_html')&&
+  a.rawTextSha===b.rawTextSha&&a.fullSha===b.fullSha&&a.excerptSha===b.excerptSha&&a.valueRisk===b.valueRisk&&a.claimRisk===b.claimRisk&&
+  (a.assignment===undefined&&b.assignment===undefined||!!a.assignment&&!!b.assignment&&
+   a.assignment.actor===b.assignment.actor&&a.assignment.claimedAt===b.assignment.claimedAt&&a.assignment.expiresAt===b.assignment.expiresAt&&a.assignment.taskRevision===b.assignment.taskRevision);
+}
+function verifiedDispatchSample(input:any,context:TrustedDraftPolicyContext,verify?:AcceptanceVerifier):Sample|null{
+ const v=input?.version,e=v?trustedEvidence(v,context):null,verified=e?boundInput(input,e):null,a=verified?strictAssignment(verified):null;
+ const saved=e?.saved,p=saved?.review,t=verified?.currentTask;
+ if(!e||!verified||!a||!boundAcceptance(verified,verify)||!saved||!p||input.state!=='awaiting_release'||!sameSavedReview(input.review,p)||!same(p,v)||!hex(saved.sourceFullSha)||saved.sourceFullSha!==e.sourceRow.fullSha||saved.repository!==e.binding.repository||saved.candidateArtifactSha!==e.binding.candidateArtifactSha||saved.sourceRevision!==e.binding.sourceRevision||
+    (p.source.sourceRevision!==undefined&&p.source.sourceRevision!==saved.sourceRevision)||!exactSource(p.source,e.sourceRow,saved.sourceFullSha))return null;
+ const policy=knownSamplePolicy(p.candidateSamplePolicyVersion),checked=Date.parse(saved.checkedAt),cutover=Date.parse(context.cutoverAt),old=saved.assignment;
+ if(policy===null||!old||old.actor!==a.actor||old.claimedAt!==a.claimedAt||!Number.isSafeInteger(old.taskRevision)||old.taskRevision<1||old.taskRevision>a.taskRevision||
+    !(Date.parse(old.claimedAt)<=checked&&checked<=Date.parse(old.expiresAt)&&Date.parse(old.expiresAt)<=Date.parse(a.expiresAt)&&checked<=Date.now())||
+    !(e.assessedExcerptShas.includes(p.excerptSha))||!(e.assessedFullShas.includes(p.fullSha))||
+    knownSamplePolicy(input.candidateSamplePolicyVersion)!==policy||Object.hasOwn(input,'samplePolicyVersion')||knownSamplePolicy(input.sourceProof?.candidateSamplePolicyVersion)!==((input.basis==='source_text')?policy:CLEF_SAMPLE_POLICY_V1))return null;
+ // A V1 source may support a V2 candidate, never vice versa. A legacy
+ // receipt must precede the cutover and have its original exact typed
+ // history event in the actual task. Do not derive proof from free text.
+ if(policy===CLEF_SAMPLE_POLICY_V1){
+   if(rowPolicy(e.sourceRow)!==CLEF_SAMPLE_POLICY_V1||!(checked<cutover)||
+      !Number.isFinite(Date.parse(saved.historyAt??''))||!(checked<=Date.parse(saved.historyAt!)&&Date.parse(saved.historyAt!)<cutover)||
+      t.history.filter((h:any)=>h?.event==='draft_editorial_pass_pending_release'&&h.actor===old.actor&&h.at===saved.historyAt).length!==1)return null;
+ }else{
+   if(!(checked>=cutover&&Date.parse(old.claimedAt)>=cutover)||!nativeV2(saved.response)||p.source.sourceFullSha!==saved.sourceFullSha||!exactSourceRevision(p.source,e.binding)||p.repository!==saved.repository||p.candidateArtifactSha!==saved.candidateArtifactSha||
+      !p.assignment||p.assignment.actor!==old.actor||p.assignment.claimedAt!==old.claimedAt||p.assignment.expiresAt!==old.expiresAt||p.assignment.taskRevision!==old.taskRevision||
+      (input.basis==='source_text'&&input.sourceProof?.candidateSamplePolicyVersion!==CLEF_SAMPLE_POLICY_V2))return null;
+ }
+ const s=editingSample(verified,false,policy);
+ const response=saved.response as any,request=saved.request,result=response?.results?.[0];
+ if(!s||knownSamplePolicy(s.samplePolicyVersion)!==policy||(s.basis??'rendered_html')!==(p.basis??'rendered_html')||
+    !hex(s.fullSha)||!hex(s.excerptSha)||sha(s.excerpt)!==s.excerptSha||p.fullSha!==s.fullSha||p.excerptSha!==s.excerptSha||
+    (s.basis==='source_text'&&(!p.assignment||p.assignment.actor!==old.actor||p.assignment.claimedAt!==old.claimedAt||p.assignment.taskRevision!==old.taskRevision||p.assignment.expiresAt!==old.expiresAt||p.rawTextSha!==s.rawTextSha))||
+    !exactNativeRequest(request)||request.excerpts[0]!==s.excerpt||
+    !isNativeRepairRubric(response)||!Array.isArray(response.results)||response.results.length!==1||
+    !risk(result?.valueRisk)||result.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK||!risk(result?.claimRisk)||p.valueRisk!==result.valueRisk||p.claimRisk!==result.claimRisk)return null;
+ const sample:Sample=policy===CLEF_SAMPLE_POLICY_V2?{...s,assignment:Object.freeze({...a}),candidateSamplePolicyVersion:CLEF_SAMPLE_POLICY_V2}:s;
+ Object.freeze(sample);
+ // Copy the witnessed receipt to avoid using a later mutated private envelope.
+ verifiedMixedDispatch.set(sample,{version:{...v},review:{...p,source:{...p.source},...(p.assignment?{assignment:{...p.assignment}}:{})},sourceRow:{...e.sourceRow},sourceFullSha:saved.sourceFullSha});
+ return sample;
 }
 
 // Operational view. The input entries come from the coordinator/authorized worker's
@@ -134,6 +337,7 @@ function provenExpiredLeasePass(row:ReviewCandidate,siteId:string,r:DispatchRevi
  const verifiedVersion=s?verifiedLeaseRecoverySamples.get(s):undefined;
  if(!r||r.currentSample!==null||r.state!=='awaiting_release'||r.current.siteId!==siteId||r.current.canonicalUrl!==row.url
     ||!p||!s||!verifiedVersion||!same(verifiedVersion,r.current)||!same(p,r.current)||p.basis!=='source_text'||s.basis!=='source_text'
+    ||candidatePolicy(s)!==CLEF_SAMPLE_POLICY_V1||knownSamplePolicy(p.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||rowPolicy(row)!==CLEF_SAMPLE_POLICY_V1
     ||requiresRenderedSource(requiredExtractorVersion)
     ||(requiredExtractorVersion&&row.bodyExtractorVersion!==requiredExtractorVersion)
     ||!s.rawTextSha||!hex(s.rawTextSha)||p.rawTextSha!==s.rawTextSha||!s.assignment||!p.assignment
@@ -156,20 +360,23 @@ function provenExpiredLeasePass(row:ReviewCandidate,siteId:string,r:DispatchRevi
 
 export function splitEditorialWorklist(
  active:readonly ReviewCandidate[], siteId:string,
- byUrl:ReadonlyMap<string,DispatchReview>){
+ byUrl:ReadonlyMap<string,DispatchReview>,context?:TrustedDraftPolicyContext){
  const needsRewrite:ReviewCandidate[]=[],passedAwaitingRelease:ReviewCandidate[]=[],passedAwaitingLeaseRecovery:ReviewCandidate[]=[],needsRewriteOrReview:ReviewCandidate[]=[];
  // Duplicate observations are ambiguous for this diagnostic, even when
  // the old release projection still processes each input row independently.
- const observationKey=(row:ReviewCandidate)=>JSON.stringify([row.url,row.observedAt,row.excerptSha,row.bodyExtractorVersion]);
- const observationCounts=new Map<string,number>();
+ const observationKey=(row:ReviewCandidate)=>JSON.stringify([row.url,row.observedAt,row.excerptSha,row.bodyExtractorVersion,rowPolicy(row)]);
+ const observationCounts=new Map<string,number>(),urlCounts=new Map<string,number>();
  for(const row of active){
    const key=observationKey(row);
-   observationCounts.set(key,(observationCounts.get(key)??0)+1);
+   observationCounts.set(key,(observationCounts.get(key)??0)+1);urlCounts.set(row.url,(urlCounts.get(row.url)??0)+1);
  }
  for(const row of active){
   const r=byUrl.get(row.url),p=r?.review,s=r?.currentSample;
   const requiredExtractorVersion=requiredPublicExtractorVersion(row.url);
-  if((!requiredExtractorVersion||row.bodyExtractorVersion===requiredExtractorVersion)&&r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
+  const witness=s?verifiedMixedDispatch.get(s):undefined,policy=s?candidatePolicy(s):null;
+  const policyGood=!!p&&!!s&&policy!==null&&knownSamplePolicy(p.candidateSamplePolicyVersion)===policy&&
+    (context?urlCounts.get(row.url)===1&&!!witness&&same(witness.version,r!.current)&&sameSavedReview(witness.review,p)&&exactSource(p.source,row,witness.sourceFullSha)&&witness.sourceRow.valueRisk===row.valueRisk&&witness.sourceRow.claimRisk===row.claimRisk:policy===CLEF_SAMPLE_POLICY_V1&&rowPolicy(row)===CLEF_SAMPLE_POLICY_V1);
+  if(policyGood&&(!requiredExtractorVersion||row.bodyExtractorVersion===requiredExtractorVersion)&&r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
     (p.basis??'rendered_html')===(s.basis??'rendered_html')&&
     (!requiresRenderedSource(requiredExtractorVersion)||(s.basis??'rendered_html')==='rendered_html')&&
     (s.basis!=='source_text'||(!!s.rawTextSha&&hex(s.rawTextSha)&&p.rawTextSha===s.rawTextSha&&s.assignment&&p.assignment&&
@@ -179,7 +386,7 @@ export function splitEditorialWorklist(
     risk(p.valueRisk)&&p.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK&&risk(p.claimRisk))passedAwaitingRelease.push(row);
   else {
     needsRewrite.push(row);
-    if(observationCounts.get(observationKey(row))===1&&provenExpiredLeasePass(row,siteId,r))passedAwaitingLeaseRecovery.push(row);
+    if(!context&&observationCounts.get(observationKey(row))===1&&provenExpiredLeasePass(row,siteId,r))passedAwaitingLeaseRecovery.push(row);
     else needsRewriteOrReview.push(row);
   }
  }

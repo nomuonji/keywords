@@ -5,12 +5,12 @@ import {pathToFileURL} from 'node:url';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
 import {publicArticleUrl,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
-import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist} from '../packages/commands/src/editorial-draft-worklist.js';
+import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
 
 // Advisory local check, using the same already-read Task and complete version
 // handed to the ordinary sample command. It cannot attest owner authorization
 // or publication, and does not change a saved record or dispatch predicate.
-function sampleAcceptance(input:any) {
+function sampleAcceptance(input:any,verifiedDispatch=false) {
  const t=input.currentTask,v=input.version,checks=t?.acceptanceChecks;
  if(checks===undefined||(Array.isArray(checks)&&checks.length===0))return undefined;
  const unknown={status:'task_scope_unverified'} as const;
@@ -20,7 +20,7 @@ function sampleAcceptance(input:any) {
     t.status!=='in_progress'||t.completedAt!==null||t.resultCommitSha!==null||
     t.deploymentVerification?.status!=='pending'||t.deploymentVerification?.checkedAt!==null||
     t.deploymentVerification?.deployedCommitSha!==null||
-    t.gitOperationCheckpoint!==null||t.deliveryHandoff?.state!=='none'||t.recoveryRequired||
+    (t.gitOperationCheckpoint!==null&&(!verifiedDispatch||t.gitOperationCheckpoint?.runId!==v.workerRun||!['started','handoff_intent'].includes(t.gitOperationCheckpoint?.phase)))||t.deliveryHandoff?.state!=='none'||t.recoveryRequired||
     ['headSha','baseSha','prNumber','prUrl','branch','handedOffAt'].some(k=>t.deliveryHandoff?.[k]!==null)||!Number.isSafeInteger(t.revision)||t.revision<1||t.revision!==input.expectedTaskRevision||
     !Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string')||hasRecordedSeoTaskRefusal(t)||
     !Array.isArray(t.targetUrls)||!t.targetUrls.every((u:any)=>typeof u==='string')||
@@ -62,16 +62,21 @@ function sampleAcceptance(input:any) {
  }
 }
 
-export function runDraftWorklist(mode:string,input:any){
+export function runDraftWorklist(mode:string,input:any,context?:TrustedDraftPolicyContext){
  if(mode==='sample'||mode==='record'){
-  const sample=currentEditingSample(input);
+  const sample=currentEditingSample(input,context,context?verifyGeneratedPage:undefined);
   if(!sample)return {state:'needs_rewrite_or_review',reason:'verified_final_body_unavailable'};
   if(mode==='sample'){
    const acceptance=sampleAcceptance(input);
-   if(acceptance?.status==='local_generated_assertions_failed')
+   if(acceptance?.status==='local_generated_assertions_failed'||(context&&acceptance?.status==='task_scope_unverified'))
     return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
    return {basis:sample.basis??'rendered_html',fullSha:sample.fullSha,excerptSha:sample.excerptSha,
-    request:{nonSensitive:true,excerpts:[sample.excerpt]},...(acceptance?{acceptance}:{})};
+    request:{nonSensitive:true,excerpts:[sample.excerpt]},...(sample.candidateSamplePolicyVersion?{candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion}:{}),...(acceptance?{acceptance}:{})};
+  }
+  if(context){
+   const acceptance=sampleAcceptance(input);
+   if(acceptance?.status==='local_generated_assertions_failed'||acceptance?.status==='task_scope_unverified')
+    return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
   }
   // Pass the SAME worker's actual saved request and native MCP structured result.
   const review=editingWorkReceipt({version:input.version,source:input.source,sample,request:input.request,response:input.response});
@@ -84,11 +89,15 @@ export function runDraftWorklist(mode:string,input:any){
    if(typeof rec?.version?.canonicalUrl!=='string')continue;
    const v=rec.version;
    if(sets.has(v.canonicalUrl)){duplicates.add(v.canonicalUrl);continue;}
-   const samples=currentDispatchSamples(rec);
+   const samples=currentDispatchSamples(rec,context,context?verifyGeneratedPage:undefined);
+   if(context&&samples.currentSample){
+    const acceptance=sampleAcceptance(rec,true);
+    if(acceptance?.status==='local_generated_assertions_failed'||acceptance?.status==='task_scope_unverified')continue;
+   }
    sets.set(v.canonicalUrl,{current:v,state:rec.state,...samples,review:rec.review});
   }
   for(const key of duplicates)sets.delete(key);
-  return splitEditorialWorklist(input.active,input.siteId,sets);
+  return splitEditorialWorklist(input.active,input.siteId,sets,context);
  }
  throw Error('Use sample, record or dispatch.');
 }

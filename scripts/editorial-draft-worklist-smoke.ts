@@ -460,3 +460,172 @@ console.log('Current task/claim input: absent, expired, refused, different owner
   }
   console.log('Qualification doc marker is renderer-only: actual three bodies, stale native source, fabricated source receipt, active/expired dispatch blocked');
 }
+
+ // Fair sample-policy Phase E. Normal CLI remains V1; this block's code-owned
+ // context stands for an independently authenticated cohort assignment.
+ {
+ const {
+   CLEF_SAMPLE_POLICY_V1: v1,CLEF_SAMPLE_POLICY_V2: v2
+ }=await import('../packages/commands/src/editorial-sample-policy.js');
+ const run=(...args:Parameters<typeof runDraftWorklist>):any=>runDraftWorklist(...args);
+ const now=Date.now(),iso=(ms:number)=>new Date(ms).toISOString();
+ const cutoverAt=iso(now-60_000),oldChecked=iso(now-90_000),oldHistoryAt=iso(now-80_000);
+ const origin='https://fixture.antonbase.com',url=origin+'/articles/fair-policy/';
+ const v={siteId:'fair-fixture',taskId:'fair-task',canonicalUrl:url,origin,revision:'a'.repeat(40),workerRun:'fair-run'};
+ const actor='fixture-worker',taskRevision=4,repository='fixture-org/article-repo',sourceRevision='b'.repeat(40);
+ const task=(old=false)=>({id:v.taskId,siteId:v.siteId,repo:repository,targetUrls:[url],status:'in_progress',revision:taskRevision,
+  history:old?[{event:'draft_editorial_pass_pending_release',actor,at:oldHistoryAt,detail:'not an authority'}]:[],
+  executionClaim:{actor,runId:v.workerRun,claimedAt:iso(now-(old?120_000:30_000)),expiresAt:iso(now+600_000)},
+  acceptanceChecks:[],gitOperationCheckpoint:null,deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null},
+  deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},completedAt:null,resultCommitSha:null});
+ const h=(s:string)=>createHash('sha256').update(s).digest('hex');
+ const row={url,observedAt:iso(now-86_400_000),excerptSha:'9'.repeat(64),fullSha:'8'.repeat(64),valueRisk:.2,claimRisk:.2};
+ const source={observedAt:row.observedAt,excerptSha:row.excerptSha,sourceFullSha:row.fullSha,sourceRevision,sourceSamplePolicyVersion:v1};
+ const text='実際の比較条件を具体例で説明します。'.repeat(80);
+ const html='<link rel="canonical" href="'+url+'"><article><h1>現行比較</h1><p>'+text+'</p></article>';
+ const base={version:v,finalHtml:html,nonSensitive:true,currentTask:task(),expectedTaskRevision:taskRevision,workerActor:actor};
+ const v2Input={...base,source,candidateSamplePolicyVersion:v2};
+ const binding=(input:any)=>({version:structuredClone(input.version),repository,currentTask:structuredClone(input.currentTask),expectedTaskRevision:input.expectedTaskRevision,workerActor:input.workerActor,basis:(input.basis??'rendered_html') as 'rendered_html'|'source_text',candidateArtifactSha:h(input.basis==='source_text'?input.finalText:input.finalHtml),sourceRevision});
+ const evidence={binding:binding(v2Input),sourceRow:row,priorAssessmentComplete:true as const,assessedExcerptShas:[row.excerptSha],assessedFullShas:[row.fullSha]};
+ const context={candidatePolicy:v2,siteId:v.siteId,cutoverAt,byUrl:new Map([[url,evidence]])} as const;
+ const native={mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',
+  primaryRisk:'valueRisk',rubricVersion:'reader-value-v3',cached:false,inputTokens:900,estimatedNeurons:900*3455/1000000,results:[{valueRisk:.15,claimRisk:.2}]};
+ const sampleV1=run('sample',base);
+ assert.ok(sampleV1.request);assert.ok(!Object.hasOwn(sampleV1,'candidateSamplePolicyVersion'));
+ assert.equal(run('sample',{...v2Input,context}).request,undefined,'stdin cannot select V2');
+ const sample=run('sample',v2Input,context);assert.equal(sample.candidateSamplePolicyVersion,v2);
+ assert.ok(sample.request);assert.notEqual(sample.excerptSha,sampleV1.excerptSha);
+ assert.equal(sample.fullSha,sampleV1.fullSha);
+ assert.equal(sample.request.excerpts.length,1);
+ assert.equal(run('record',{...v2Input,request:sample.request,response:native},context).review,undefined,'no independent native invocation witness');
+ const assignment={actor,claimedAt:v2Input.currentTask.executionClaim.claimedAt,expiresAt:v2Input.currentTask.executionClaim.expiresAt,taskRevision};
+ const witness={version:structuredClone(v),repository,candidateArtifactSha:h(html),sourceRevision,sourceFullSha:row.fullSha,sourceExcerptSha:row.excerptSha,sourceSamplePolicyVersion:v1,
+  fullSha:sample.fullSha,excerptSha:sample.excerptSha,checkedAt:iso(now-1000),assignment:structuredClone(assignment),request:structuredClone(sample.request),response:structuredClone(native)};
+ const recordContext={...context,byUrl:new Map([[url,{...evidence,native:witness}]])};
+ const r=run('record',{...v2Input,request:sample.request,response:native},recordContext);
+ assert.equal(r.state,'editorial_pass_pending_release');const review=r.review!;
+ assert.equal(review.source.sourceSamplePolicyVersion,v1);assert.equal(review.candidateSamplePolicyVersion,v2);
+ assert.equal(review.source.sourceFullSha,row.fullSha);assert.equal(review.source.sourceRevision,sourceRevision);assert.equal(review.assignment?.actor,actor);assert.equal(review.repository,repository);assert.equal(review.candidateArtifactSha,h(html));
+ assert.ok(!Object.hasOwn(sampleV1,'candidateSamplePolicyVersion'));
+ // Independent QA repro: a genuine URL context cannot authorize any
+ // different self-consistent task/run/actor/revision or changed artifact.
+ const forgedV={...v,taskId:'forged-task',workerRun:'forged-run',revision:'c'.repeat(40)};
+ const forgedTask={...task(),id:forgedV.taskId,revision:99,executionClaim:{...task().executionClaim,actor:'forged-worker',runId:forgedV.workerRun}};
+ const forged={...v2Input,version:forgedV,currentTask:forgedTask,expectedTaskRevision:99,workerActor:'forged-worker'};
+ assert.equal(run('sample',forged,context).request,undefined);
+ assert.equal(run('record',{...forged,request:sample.request,response:native},recordContext).review,undefined);
+ for(const bad of [
+  {...v2Input,finalHtml:html+' changed'},{...v2Input,version:{...v,revision:'d'.repeat(40)}},
+  {...v2Input,currentTask:{...task(),repo:'other/repo'}},
+  {...v2Input,currentTask:{...task(),revision:taskRevision+1},expectedTaskRevision:taskRevision+1},
+  {...v2Input,currentTask:{...task(),executionClaim:{...task().executionClaim,expiresAt:iso(now+900_000)}}},
+  {...v2Input,source:{...source,sourceRevision:'d'.repeat(40)}}
+ ])assert.equal(run('sample',bad,context).request,undefined);
+ const directSample=currentEditingSample(v2Input,context)!;assert.ok(directSample);
+ assert.equal(editingWorkReceipt({version:v,source,sample:directSample,request:sample.request,response:native}),null,'genuine bound sample is not an independently witnessed invocation');
+ // CP started is forbidden for fresh V2 even if acceptanceChecks is empty
+ // and the CP comes from the independently established current snapshot.
+ const cpInput={...v2Input,currentTask:{...task(),gitOperationCheckpoint:{phase:'started',runId:v.workerRun}}};
+ const cpContext={...context,byUrl:new Map([[url,{...evidence,binding:binding(cpInput)}]])};
+ assert.equal(run('sample',cpInput,cpContext).request,undefined);
+ assert.equal(currentEditingSample(cpInput,cpContext),null);
+ // Raw request and response are not authority: actual witness required,
+ // exact keys, exact metering, assignment/version/source/artifact.
+ assert.equal(run('record',{...v2Input,request:{...sample.request,unexpected:'other'},response:native},recordContext).review,undefined);
+ assert.equal(run('record',{...v2Input,request:sample.request,response:{...native,results:[{valueRisk:.01,claimRisk:.01}]}},recordContext).review,undefined);
+ for(const badWitness of [
+  {...witness,version:forgedV},{...witness,repository:'other/repo'},{...witness,candidateArtifactSha:'0'.repeat(64)},
+  {...witness,sourceRevision:'e'.repeat(40)},{...witness,sourceFullSha:'0'.repeat(64)},{...witness,sourceSamplePolicyVersion:v2},
+  {...witness,checkedAt:oldChecked},{...witness,assignment:{...assignment,actor:'other'}},
+  {...witness,response:{...native,estimatedNeurons:0}},{...witness,response:{...native,extra:'unexpected'}},
+  {...witness,request:{...sample.request,extra:'unexpected'}}
+ ])assert.equal(run('record',{...v2Input,request:badWitness.request,response:badWitness.response},
+  {...recordContext,byUrl:new Map([[url,{...evidence,native:badWitness}]])}).review,undefined);
+ // Same full source with policy V2 is a distinct trusted assignment; V1 is
+ // not reinterpreted merely by copying a marker into stdin.
+ const v2Row={...row,samplePolicyVersion:v2} as const,v2Source={...source,sourceSamplePolicyVersion:v2};
+ const currentContext={...context,byUrl:new Map([[url,{...evidence,sourceRow:v2Row}]])};
+ assert.ok(runDraftWorklist('sample',{...v2Input,source:v2Source},currentContext).request);
+ assert.equal(run('sample',v2Input,currentContext).request,undefined);
+ for(const bad of [null,'future',false,v1,undefined])assert.equal(run('sample',{...v2Input,candidateSamplePolicyVersion:bad},context).request,undefined);
+ for(const src of [{...source,sourceSamplePolicyVersion:null},{...source,sourceSamplePolicyVersion:'future'},
+  {...source,sourceSamplePolicyVersion:v2},{...source,sourceFullSha:undefined},{...source,sourceFullSha:'7'.repeat(64)},
+  {...source,samplePolicyVersion:v2}, {...source,bodyExtractorVersion:'wrong'}])
+  assert.equal(run('sample',{...v2Input,source:src},context).request,undefined);
+ for(const bad of [
+  {...evidence,priorAssessmentComplete:false},{...evidence,assessedExcerptShas:[]},
+  {...evidence,assessedExcerptShas:[row.excerptSha,row.excerptSha]},
+  {...evidence,assessedExcerptShas:[row.excerptSha,sample.excerptSha]},
+  {...evidence,assessedFullShas:[row.fullSha,sample.fullSha]}, {...evidence,assessedFullShas:[]},
+  {...evidence,sourceRow:{...row,samplePolicyVersion:null}},{...evidence,sourceRow:{...row,fullSha:undefined}}
+ ])assert.equal(run('sample',v2Input,{...context,byUrl:new Map([[url,bad]])} as any).request,undefined);
+ for(const t of [
+  {...task(),executionClaim:{...task().executionClaim,actor:'different'}},{...task(),executionClaim:{...task().executionClaim,expiresAt:iso(now-1)}},
+  task(true),{...task(),history:[{event:'authorization_denied'}]},{...task(),gitOperationCheckpoint:{phase:'refused',runId:v.workerRun}},
+  {...task(),targetUrls:[url,url]},{...task(),targetUrls:[url,origin+'/articles/fair-policy']},{...task(),resultCommitSha:'a'.repeat(40)},
+  {...task(),deploymentVerification:{status:'verified',checkedAt:iso(now),deployedCommitSha:'a'.repeat(40)}}
+ ])assert.equal(run('sample',{...v2Input,currentTask:t},context).request,undefined);
+ for(const bad of [{...native,cached:true},{...native,cached:undefined},{...native,inputTokens:0},{...native,inputTokens:1.5},
+  {...native,estimatedNeurons:-1},{...native,estimatedNeurons:0},{...native,estimatedNeurons:NaN},{...native,extra:'unexpected'},{...native,results:[]},
+  {...native,results:[{valueRisk:.1501,claimRisk:.1}]},{...native,rubricVersion:'old'}])
+  assert.equal(run('record',{...v2Input,request:sample.request,response:bad},{...recordContext,byUrl:new Map([[url,{...evidence,native:{...witness,response:bad}}]])}).review,undefined);
+ assert.equal(run('record',{...v2Input,request:{...sample.request,excerpts:['custom excerpt']},response:native},recordContext).review,undefined);
+ const rhtml=finalDraftSample(url,origin,html,v2)!;
+ assert.equal(editingWorkReceipt({version:v,source,sample:{...rhtml,candidateSamplePolicyVersion:v2},request:sample.request,response:native}),null,'unbound standalone V2 sample cannot create receipt');
+ const missing={...v2Input,currentTask:{...task(),acceptanceChecks:[{url,containsText:'literal not present',internalLinks:[]}]}};
+ const missingContext={...context,byUrl:new Map([[url,{...evidence,binding:binding(missing),native:witness}]])};
+ assert.equal(run('sample',missing,missingContext).request,undefined);
+ assert.equal(currentEditingSample(missing,missingContext),null);
+ assert.equal(run('record',{...missing,request:sample.request,response:native},missingContext).review,undefined);
+ const goodAcceptance={...v2Input,currentTask:{...task(),acceptanceChecks:[{url,containsText:'現行比較',internalLinks:[]}]}};
+ const acceptanceContext={...context,byUrl:new Map([[url,{...evidence,binding:binding(goodAcceptance)}]])};
+ assert.ok(run('sample',goodAcceptance,acceptanceContext).request);
+ assert.equal(currentEditingSample(goodAcceptance,acceptanceContext),null,'direct API requires actual pure acceptance verifier');
+ const txt='現行比較 '+text,sourceProof={version:v,rawTextSha:h(txt),fullSha:h(txt),completeInPublicationOrder:true,
+  publicArticleConfirmed:true,candidateSamplePolicyVersion:v2};
+ const sourceInput={...v2Input,basis:'source_text',finalHtml:undefined,finalText:txt,sourceProof};
+ const sourceContext={...context,byUrl:new Map([[url,{...evidence,binding:binding(sourceInput)}]])};
+ const srcSample=run('sample',sourceInput,sourceContext);
+ assert.equal(srcSample.fullSha,sample.fullSha);assert.equal(srcSample.excerptSha,sample.excerptSha);
+ assert.equal(run('sample',{...sourceInput,sourceProof:{...sourceProof,candidateSamplePolicyVersion:v1}},sourceContext).request,undefined);
+ const saved={review,request:sample.request,response:native,repository,candidateArtifactSha:h(html),sourceRevision,sourceFullSha:row.fullSha,checkedAt:iso(now-1000),assignment:review.assignment!};
+ const dispatched={...evidence,assessedExcerptShas:[row.excerptSha,sample.excerptSha],assessedFullShas:[row.fullSha,sample.fullSha],saved};
+ const dispatchContext={...context,byUrl:new Map([[url,dispatched]])};
+ const rec={...v2Input,state:'awaiting_release',review};
+ const dispatch=(entry:any,ctx:any,active:any[]=[row])=>run('dispatch',{siteId:v.siteId,active,current:[entry]},ctx);
+ assert.equal(dispatch(rec,dispatchContext).counts.passedAwaitingRelease,1);
+ assert.equal(dispatch(rec,undefined).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch({...rec,review:{...review,valueRisk:.01}},dispatchContext).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch(rec,dispatchContext,[row,row]).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch(rec,dispatchContext,[{...row,samplePolicyVersion:v2}]).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch(rec,dispatchContext,[{...row,fullSha:'2'.repeat(64)}]).counts.passedAwaitingRelease,0);
+ for(const s of [{...saved,response:{...native,cached:true}},{...saved,sourceFullSha:'2'.repeat(64)},
+  {...saved,checkedAt:oldChecked},{...saved,request:sampleV1.request},
+  {...saved,assignment:{...saved.assignment,actor:'other'}}])
+  assert.equal(dispatch(rec,{...dispatchContext,byUrl:new Map([[url,{...dispatched,saved:s}]])}).counts.passedAwaitingRelease,0);
+ // Actual pre-cutover V1 receipt: old legacy rendered records did not have
+ // an assignment in the review itself. Exact protected saved raw/check time,
+ // original assignment and canonical typed history event are separate facts.
+ const oldBase={...base,currentTask:task(true),source:{observedAt:row.observedAt,excerptSha:row.excerptSha}};
+ const oldSample=run('sample',oldBase);
+ const oldReview=run('record',{...oldBase,request:oldSample.request,response:native}).review!;
+ assert.ok(oldReview);assert.equal(oldReview.candidateSamplePolicyVersion,undefined);
+ const oldAssignment={actor,claimedAt:oldBase.currentTask.executionClaim.claimedAt,expiresAt:oldBase.currentTask.executionClaim.expiresAt,taskRevision:taskRevision-1};
+ const frozen={review:oldReview,request:oldSample.request,response:{...native,cached:undefined},repository,candidateArtifactSha:h(html),sourceRevision,sourceFullSha:row.fullSha,checkedAt:oldChecked,
+  historyAt:oldHistoryAt,assignment:oldAssignment};
+ const oldEvidence={...evidence,binding:binding(oldBase),assessedExcerptShas:[row.excerptSha,oldSample.excerptSha],assessedFullShas:[row.fullSha,oldSample.fullSha],saved:frozen};
+ const frozenContext={...context,byUrl:new Map([[url,oldEvidence]])};
+ const oldRec={...oldBase,state:'awaiting_release',review:oldReview};
+ assert.equal(dispatch(oldRec,frozenContext).counts.passedAwaitingRelease,1);
+ assert.equal(run('sample',oldBase,frozenContext).request,undefined);
+ assert.equal(run('record',{...oldBase,request:oldSample.request,response:native},frozenContext).review,undefined);
+ for(const bad of [{...frozen,checkedAt:iso(now-1)},{...frozen,historyAt:undefined},{...frozen,repository:'wrong/repo'},{...frozen,sourceRevision:'f'.repeat(40)},{...frozen,candidateArtifactSha:'0'.repeat(64)},
+  {...frozen,historyAt:iso(now-79_999)},{...frozen,sourceFullSha:'2'.repeat(64)},
+  {...frozen,request:sample.request},{...frozen,assignment:{...oldAssignment,actor:'different'}}])
+  assert.equal(dispatch(oldRec,{...frozenContext,byUrl:new Map([[url,{...oldEvidence,saved:bad}]])}).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch({...oldRec,currentTask:{...task(true),history:[{event:'draft_editorial_pass_pending_release',actor:'other',at:oldHistoryAt}] }},frozenContext).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch({...oldRec,currentTask:{...task(true),history:[...task(true).history,{event:'authorization_denied'}]}},frozenContext).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch(oldRec,frozenContext,[v2Row]).counts.passedAwaitingRelease,0);
+ assert.equal(dispatch({...oldRec,review:{...oldReview,candidateSamplePolicyVersion:v2}},frozenContext).counts.passedAwaitingRelease,0);
+ console.log('Fair sample-policy Phase E: default V1, trusted V2 source policy, exact fresh native, same-excerpt ban, private frozen V1 and current dispatch proof PASS.');
+ }

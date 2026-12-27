@@ -53,3 +53,74 @@ must still hold when dispatching. This conservative path only covers work
 before release handoff; never restore an old lease or retry a refusal. Omit
 the entry if the current trusted snapshot or caller's authorized service
 role cannot be independently confirmed. No stdin field authenticates a role.
+
+## Versioned sample policy (inactive V2 integration contract)
+
+The ordinary CLI remains **bounded-excerpt-v1**, with its existing request and
+receipt shape. V2 is not an argument accepted on stdin, and no live V2 cohort is
+enabled by this change. The future independently authorized existing
+worker/cohort boundary must pass the code-owned `TrustedDraftPolicyContext` to
+`runDraftWorklist`. No JSON property, environment guess, old score, or sample can
+select a new policy. An unknown or mixed marker fails closed.
+
+A V2 candidate has independent `candidateSamplePolicyVersion` and a source
+observation with `sourceSamplePolicyVersion` and `sourceFullSha`. An absent
+historic source marker is V1 only in the independently verified existing row;
+its score does not become a V2 score. Supply the actual active row (including
+the exact full hash from scoped observation proof), current task/worker/lease,
+and the complete prior assessed full and excerpt hash sets established from
+existing protected evidence. The code-owned per-URL binding has the **separate
+independently obtained actual task snapshot** (including repository, current
+revision, worker actor, run and lease), exact immutable candidate version and raw
+artifact SHA, and original source revision. It checks the full proposed task and
+version against this binding; a self-consistent untrusted proposal does not
+establish authority. V2 source includes the independently confirmed
+`sourceRevision`; V2 review also stores the bound repository and raw candidate
+artifact hash. Fresh V2 requires no started Git checkpoint. Both prior sets
+include the source hashes. A new
+editorial candidate must have genuinely new full text and a different standard
+excerpt. A new sampler alone is not authority to rescore an unchanged failed
+draft. If the existing independently verified history is incomplete, leave
+worker migration pending; do not invent missing hashes, do not add DB scans,
+and do not treat that as an editorial failure. Ordinary scheduled new-policy
+public observation at natural due is a separate process, not a worker rewrite.
+
+V2 uses the exact same renderer/source restrictions, source/full hash validation,
+pre-native acceptance check, and the existing native single-excerpt request.
+The actual response must have the exact reader-value-v3/model/check identity,
+one matching result, `cached:false`, positive integer input tokens and exact
+current provider metering (tokens × 3455 / 1,000,000). The independently captured
+actual native invocation witness has the same bound version, repository, source
+revision/full/excerpt/policy, candidate raw artifact/full/excerpt, assignment,
+check time and actual request/result. The record proposal cannot manufacture it:
+verify equality to the protected witness, use its exact raw request and result,
+and reject extra/unknown fields. Even a verified sample without that actual
+witness cannot produce a receipt. Rendered checks use the existing pure
+`verifyGeneratedPage` passed by the trusted CLI code, never an assertion from
+stdin; direct calls without a verifier cannot certify rendered target checks.
+Cache hits without an existing exact V2 witness cannot create a new receipt. There is no replay after cache TTL and no score transfer
+from a previous policy. The ordinary 0.15 threshold is unchanged.
+
+At future cutover, a genuine pending V1 release is **not** a V2 receipt. The
+code-owned private dispatch context may carry the actual protected old request,
+native response, immutable review, source full hash and original task
+assignment, repository, old artifact hash and source revision, check time and
+exact canonical task history event time from before cutover. Verify these against the actual current same-owner task, lease, target,
+revision, current authoritative source and recomputed original V1 sample.
+Do not infer a receipt solely from a history event or arbitrary text. If any
+proof is missing, conflicting, expired or refused, retain the existing review/
+hold outcome. This validation is dispatch-only: it cannot produce a fresh V1
+request, relabel an old receipt V2, release an owner, change status or publish.
+Existing ordinary V1 operation before activation and its valid release
+procedures remain unchanged. After an exact release, normal V2 public
+reobservation may occur at the regular schedule; it is not a repair event by
+itself.
+
+For explicit V2 dispatch, use the saved actual exact V2 witness with current
+source, assignment, request and result. Neither mode establishes service
+authorization from local input. No additional DB document/read/write, native
+call, provider fallback, authentication or scheduling route is added. Review
+and release eligibility remain separate from public pass/queue/indexing
+counters. The inactive code-level fixture is tested offline; activation needs
+coherent combined CI, independent review, and an existing trusted cohort
+assignment able to establish the required evidence without new reads.
