@@ -222,6 +222,13 @@ console.log(JSON.stringify({ok:true,firestoreDocumentReads:{baseline:fullListRea
     {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,ordinal:1}}:v)},
     {...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,nativeSampleReceipt:{...witness,extra:true}}:v)}
   ]) assert.deepEqual(make().confirmed(withV2 as any,bad),{...expected,aboveThreshold:0,unverified:2});
+  const uncertain={...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,lastNativeAttempt:{at:'2026-12-22T19:00:01.000Z',samplePolicyVersion:v2,
+    fullSha:v.fullSha,excerptSha:v.excerptSha,outcome:'uncertain'}}:v)};
+  // Reject a subsequent uncertain attempt in source, CAS, or both.
+  for(const [source,saved] of [[withV2,uncertain],[uncertain,withV2],[uncertain,uncertain],
+    [withV2,{...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,lastNativeAttempt:null}:v)}],
+    [withV2,{...withV2,visits:withV2.visits.map((v,i)=>i===1?{...v,pendingScoreReason:null}:v)}]
+  ])assert.deepEqual(make().confirmed(source as any,saved),{...expected,aboveThreshold:0,unverified:2});
   // Missing legacy marker is legitimate, but no retroactive marker injection.
   const markV1={...returned,queue:returned.queue.map((q,i)=>i===1?{...q,samplePolicyVersion:v1}:q),
     visits:returned.visits.map((v,i)=>i===1?{...v,samplePolicyVersion:v1}:v)};

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { EditorialTriage } from './editorial-public-triage.js';
+import { CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
@@ -54,6 +55,10 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
           if(originalPolicy===null||verifiedNativeReceiptPolicy(q,v,capture)!==originalPolicy||
             q.samplePolicyVersion!==sq.samplePolicyVersion||v.samplePolicyVersion!==sv.samplePolicyVersion||
             q.bodyExtractorVersion!==sq.bodyExtractorVersion||v.bodyExtractorVersion!==sv.bodyExtractorVersion)continue;
+          // As in normal V2 routing, an uncertain attempt means no current
+          // verified observation even if an earlier receipt is still present.
+          if(originalPolicy===CLEF_SAMPLE_POLICY_V2&&(sv.pendingScoreReason!==undefined||v.pendingScoreReason!==undefined||
+            Object.hasOwn(sv,'lastNativeAttempt')||Object.hasOwn(v,'lastNativeAttempt')))continue;
           // V2 carries a bounded native meter/witness; reject a replacement
           // even if the replacement independently satisfies the native schema.
           const originalWitness=sv.nativeSampleReceipt,savedWitness=v.nativeSampleReceipt;
