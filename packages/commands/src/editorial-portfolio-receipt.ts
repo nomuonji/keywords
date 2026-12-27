@@ -60,7 +60,7 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
           if(originalWitness!==undefined||savedWitness!==undefined){
             if(!isRecord(originalWitness)||!isRecord(savedWitness)||
               Object.keys(originalWitness).length!==Object.keys(savedWitness).length||
-              Object.keys(originalWitness).some(key=>!Object.hasOwn(savedWitness,key)||originalWitness[key]!==savedWitness[key]))continue;
+              Object.entries(originalWitness).some(([key,originalValue])=>!Object.hasOwn(savedWitness,key)||originalValue!==savedWitness[key]))continue;
           }
           const matches=(candidate:typeof sq,visit:typeof sv)=>candidate.url===row.url&&visit.at===result.capturedAt&&
             visit.scoredAt===result.capturedAt&&candidate.observedAt===result.capturedAt&&!visit.unavailable&&!visit.pendingScoreReason&&
