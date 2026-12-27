@@ -547,6 +547,82 @@ for(const bad of [
     assert.deepEqual(inferred.activeReviewQueue.map(q=>q.url),[urls[0]]);
     assert.equal(JSON.stringify(incomplete),original);assert.equal(JSON.stringify({raw,legacy}),before);
   }
+  // An explicitly corrected, never-started wrong-domain row contributes only
+  // conservative holds for a unique later canonical, verified replacement.
+  // It cannot turn a foreign URL into an alias or a release, and never calls
+  // the Cloudflare provider. Exact task parent proof reuses the same query.
+  const oldWrongOrigin='https://mistyped.example.test';
+  const wrongTargets=[urls[1],urls[4]].map(x=>x.replace(siteOrigin,oldWrongOrigin));
+  const stamp=(delta:number)=>new Date(time+delta).toISOString();
+  const oldWrong={...legacy,status:'cancelled',targetUrls:wrongTargets,
+    history:[{event:'ready',at:stamp(-1000),actor:'fixture',detail:'created'},
+      {event:'target_url_correction',at:stamp(-900),actor:'fixture',detail:'corrected'}],
+    deploymentVerification:{...legacy.deploymentVerification,productionUrl:wrongTargets[0]}};
+  const branch='seo/verified-replacement',headSha='d'.repeat(40),baseSha='c'.repeat(40),resultCommitSha='b'.repeat(40);
+  const completedAt=stamp(-400);
+  const successor={...legacy,status:'completed',targetUrls:[urls[1],urls[4]].map(x=>x.replace(/\/$/,'')),
+    completedAt,resultCommitSha,history:[{event:'ready',at:stamp(-800),actor:'planner',detail:'ready'},
+      {event:'worker_claimed',at:stamp(-750),actor:'worker',detail:'claimed'},
+      {event:'delivery_merged',at:completedAt,actor:'seo_delivery_controller',detail:'merged'}],
+    gitOperationCheckpoint:{phase:'handed_off',transport:'prepared',runId:'fixture-run',branch,baseSha,headSha,
+      paths:['src/b.md','src/e.md'],detail:'prepared',updatedAt:stamp(-600)},
+    deliveryHandoff:{state:'merged',branch,baseSha,headSha,prNumber:1,prUrl:'https://github.com/'+repository+'/pull/1',
+      updatedAt:completedAt,handedOffAt:stamp(-500),validationSummary:'verified',lastError:''},
+    deploymentVerification:{status:'verified',productionUrl:siteOrigin+'/',deployedCommitSha:resultCommitSha,checkedAt:stamp(-300),detail:'verified'}};
+  const targetParent='projects/test/databases/(default)/documents/seoTasks/';
+  let parentChecks=0,providerCalls=0;
+  const parentProof=(names:readonly string[])=>{parentChecks++;return names.length>0&&names.every(n=>n.startsWith(targetParent)&&/^[^/]+$/.test(n.slice(targetParent.length)))};
+  const correctionResolver=async()=>{providerCalls++;return null;};
+  const correctedLookup=async(rows:ReturnType<typeof row>[],prove?:typeof parentProof)=>{
+    const original=JSON.stringify(rows);let count=0;
+    const res=await siteEditorialWorklist(id,siteOrigin,raw,async q=>{count++;
+      assert.equal(q.structuredQuery.limit,200);assert.equal(q.structuredQuery.select.fields.length,12);
+      return rows;
+    },time+500,repository,correctionResolver,prove);
+    assert.equal(count,1);assert.equal(JSON.stringify(rows),original);assert.equal(providerCalls,0);
+    return res;
+  };
+  const correctionRows=[row('wrong-target',oldWrong),row('verified-replacement',successor)];
+  const correction=await correctedLookup(correctionRows,parentProof);
+  assert.equal(parentChecks,1);assert.equal(correction.status,'site_tasks_verified');
+  assert.deepEqual(correction.activeReviewQueue.map(q=>q.url),[urls[0]]);
+  assert.deepEqual(correction.scopedRepairQueue?.counts,expected(1,2,1,2));
+  const absentWrong=Object.fromEntries(Object.entries(oldWrong).filter(([k])=>!['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'].includes(k)));
+  assert.deepEqual(await correctedLookup([row('wrong-target',absentWrong),row('verified-replacement',successor)],parentProof),correction);
+  // Canonical correction never releases another owner, nor does the existence
+  // of one earlier verified release authorize a different or ambiguous row.
+  const other=await correctedLookup([...correctionRows,row('other-owner',{...task,targetUrls:[urls[0]]})],parentProof);
+  assert.equal(other.status,'site_tasks_verified');assert.deepEqual(other.activeReviewQueue,[]);
+  const malformedWrong=row('wrong-target',oldWrong);malformedWrong.document.fields.acceptanceChecks={arrayValue:{unexpected:[]}};
+  const badParent=row('verified-replacement',successor);badParent.document.name=badParent.document.name.replace('/test/','/other/');
+  const otherSuccessor={...successor,gitOperationCheckpoint:{...successor.gitOperationCheckpoint,branch:'seo/duplicate'},
+    deliveryHandoff:{...successor.deliveryHandoff,branch:'seo/duplicate'}};
+  const negative=[
+    [row('wrong-target',oldWrong)],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,targetUrls:[urls[1],urls[0]]})],
+    [...correctionRows,row('duplicate',otherSuccessor)],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,executionClaim:{runId:'active'}})],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,resultCommitSha:'f'.repeat(40)})],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,deliveryHandoff:{...successor.deliveryHandoff,baseSha:'f'.repeat(40)}})],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,history:[...successor.history.slice(0,2),{...successor.history[2],event:'worker_operation_refused'}]})],
+    [row('wrong-target',oldWrong),row('verified-replacement',{...successor,history:[{...successor.history[0],at:oldWrong.history[0].at},...successor.history.slice(1)]})],
+    [row('wrong-target',{...oldWrong,history:[oldWrong.history[0],{...oldWrong.history[1],event:'wrong-domain prose'}]}),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,executionClaim:{runId:'active'}}),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,gitOperationCheckpoint:{phase:'started'}}),row('verified-replacement',successor)],
+    [row('wrong-target',Object.fromEntries(Object.entries(oldWrong).filter(([k])=>k!=='completedAt'))),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,deliveryHandoff:null}),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,targetUrls:[wrongTargets[0],urls[4]]}),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,targetUrls:[wrongTargets[0],wrongTargets[0].replace(/\/$/,'')]}),row('verified-replacement',successor)],
+    [row('wrong-target',{...oldWrong,targetUrls:[wrongTargets[0],wrongTargets[1].replace('/e/','/%65/')]}),row('verified-replacement',successor)],
+    [malformedWrong,row('verified-replacement',successor)],
+    [row('wrong-target',oldWrong),badParent],
+    [...correctionRows,row('duplicate-correction',oldWrong)],
+    [...correctionRows,row('wrongrepo',{...task,repo:'foreign/repo'})],
+    [...correctionRows,row('wrongsite',{...task,siteId:'foreign'})],
+  ];
+  for(const rows of negative){const rejected=await correctedLookup(rows,parentProof);assert.equal(rejected.status,'unavailable');assert.deepEqual(rejected.activeReviewQueue,[]);}
+  const missingParent=await correctedLookup(correctionRows);assert.equal(missingParent.status,'unavailable');
+  assert.equal(providerCalls,0);
   // A fresh lookup cannot resurrect other ownership. Aliased target remains
   // held even if a separate genuine completed receipt exists for that URL.
   calls=0;
