@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT } from '../packages/db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT, EDITORIAL_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
 import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { exactScopeCanonical } from '../packages/commands/src/editorial-live-pages-alias.js';
@@ -15,6 +15,11 @@ import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.
  const link='<link rel="canonical" href="'+expected+'">';
  const doc=(s:string)=>'<!doctype html><html><head>'+s+'</head><body><p>x</p></body></html>';
  assert.equal(exactScopeCanonical(doc(link),expected),true);
+ assert.equal(exactScopeCanonical(doc(link+'<script>const example = \'<link rel="canonical" href="/not-a-real-tag/">\';</script>'),expected),true);
+ assert.equal(exactScopeCanonical(doc('<link rel="CANONICAL" href="'+expected+'">'),expected),true);
+ assert.equal(exactScopeCanonical('<!doctype html><html><head>'+link+'</head><body><table><tr><td>x</td></tr></table><svg><linearGradient id="x"></linearGradient></svg></body></html>',expected),true);
+ for(const u of [expected+'?q=1',expected+'#fragment',expected.replace('https:','http:'),expected.replace('/whisky/one/','/%77hisky/one/'),'/whisky/one/'])
+  assert.equal(exactScopeCanonical(doc('<link rel="canonical" href="'+u+'">'),u),false);
  for(const html of [
    doc(link+link),doc(link+'<link rel="c&#97;nonical" href="'+expected+'">'),
    doc(link+'<script>x</script x>'+link+'<script>x</script>'),
@@ -27,6 +32,19 @@ import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.
    doc('<link rel="canonical" rel="other" href="'+expected+'">'),
    doc(link+'<base href="https://foreign.example/">'),
    doc(link+'<meta http-equiv="refresh" content="1;url=https://foreign.example/">'),
+   doc('<link rel="canonical" href="'+expected.replace(':','&#58;')+'">'),
+   doc('<link rel="canonical canonical" href="'+expected+'">'),
+   '<!doctype html><html><head>'+link+'</head><body><select>'+link+'<option>choice</option></select></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body><select><base href="https://foreign.example/"><option>choice</option></select></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body><select><div>ignored markup</div><option>choice</option></select></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body><body>x</body></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body><html>x</html></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body><head></head>x</body></html>',
+   '<!doctype html><html><head>'+link+'</head><body>x</body></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body>x</body></html></html>',
+   '<!doctype html><html><html><head>'+link+'</head><body>x</body></html></html>',
+   '<!doctype html><html><head>'+link+'</head><body>x</not-real></body></html>',
+   '<!doctype html><html><head>'+link+'</head><body>x</body></html><head></head>',
    doc('<link rel="canonical" href="/whisky/one/">'),
    '<!doctype html><html><body><head>'+link+'</head><p>x</p></body></html>',
    '<!doctype html><html><head><body>'+link+'</head><p>x</p></body></html>',
@@ -168,7 +186,7 @@ try {
  const cfAlias='synthetic.pages.dev',aliasTarget='https://'+cfAlias+'/blog/other';
  const aliasRow=(foreignDb=false,held=false)=>{
    const readTime=new Date().toISOString(),src=held?'https://'+cfAlias+'/blog/article':aliasTarget;
-   const t={siteId,repo,status:'proposed',targetUrls:[src],resultCommitSha:null,executionClaim:null,gitOperationCheckpoint:null,
+   const t={siteId,repo,status:'proposed',targetUrls:[src],resultCommitSha:null,executionClaim:null,gitOperationCheckpoint:null,completedAt:null,acceptanceChecks:[],
      history:[{event:'ready',at:readTime,actor:'fixture',detail:'legacy old target'}],
      deliveryHandoff:{state:'none',validationSummary:'',lastError:'',updatedAt:null,handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
      deploymentVerification:{status:'pending',productionUrl:src,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
@@ -221,7 +239,10 @@ try {
        return Response.json(tokenBody);
      }
      dbCalls++;
-     if(u.endsWith(':runQuery'))observedTaskLimits.push(JSON.parse(String(init?.body)).structuredQuery.limit);
+     if(u.endsWith(':runQuery')){
+       const q=JSON.parse(String(init?.body)).structuredQuery;observedTaskLimits.push(q.limit);
+       if(mode.startsWith('route'))assert.deepEqual(q.select?.fields?.map((x:any)=>x.fieldPath),EDITORIAL_SCOPE_TASK_PROJECTION);
+     }
      if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
      if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
      if(mode==='rateBody')return {ok:false,status:429,clone:()=>({json:()=>pending(signal)})} as unknown as Response;

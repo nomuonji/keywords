@@ -1,4 +1,4 @@
-import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT } from '../../db/src/firestore.js';
+import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
@@ -46,6 +46,9 @@ const fields=['siteId','repo','status','targetUrls','resultCommitSha','history',
 // decoding/routing behavior if the extra fields are absent or malformed.
 const wrongTargetProofFields=['executionClaim','deliveryHandoff'];
 const projectionFields=[...fields,...wrongTargetProofFields];
+// These two additional fields are required only for the live identity-only
+// exception, never for ordinary worklist or daily task evidence.
+const liveAliasProofFields=['completedAt','acceptanceChecks'];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
 type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[])=>Promise<string|null>;
@@ -57,7 +60,8 @@ function unstartedLegacyScopeTarget(t:any,site:Scope,now:number):string|null {
   const exact=(x:any,ks:string[])=>!!x&&typeof x==='object'&&!Array.isArray(x)&&
     Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
   if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='proposed'||
-    t.executionClaim!==null||t.gitOperationCheckpoint!==null||t.resultCommitSha!==null||
+    t.executionClaim!==null||t.gitOperationCheckpoint!==null||t.resultCommitSha!==null||t.completedAt!==null||
+    !Array.isArray(t.acceptanceChecks)||t.acceptanceChecks.length!==0||
     !Array.isArray(t.targetUrls)||t.targetUrls.length!==1||
     !Array.isArray(t.history)||!t.history.length||t.history[0]?.event!=='ready'||
     hasRecordedSeoTaskRefusal(t))return null;
@@ -89,7 +93,7 @@ function decodeTask(d:any):any {
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
   return Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
-    ...wrongTargetProofFields.filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+    ...[...wrongTargetProofFields,...liveAliasProofFields].filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
 }
 // Only an explicitly cancelled, never-delivered, wholly foreign mistaken
 // target can be neutral evidence. This is not an alias or a release: no URL
@@ -308,7 +312,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
+      select:{fields:(resolveLiveAlias?EDITORIAL_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);

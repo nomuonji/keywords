@@ -516,7 +516,7 @@ for(const bad of [
   // may not create a release, mutate raw evidence, or suppress other owners.
   const legacyUrl='https://books-old.pages.dev/library/b';
   const legacy={...task,status:'proposed',targetUrls:[legacyUrl],resultCommitSha:null,executionClaim:null,
-    gitOperationCheckpoint:null,history:[{event:'ready',at:capturedAt,actor:'fixture',detail:'old target planning'}],
+    gitOperationCheckpoint:null,completedAt:null,acceptanceChecks:[],history:[{event:'ready',at:capturedAt,actor:'fixture',detail:'old target planning'}],
     deliveryHandoff:{state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
     deploymentVerification:{status:'pending',productionUrl:legacyUrl,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
   let calls=0;
@@ -539,6 +539,9 @@ for(const bad of [
   for(const bad of [
     {...legacy,repo:'foreign/repo'},{...legacy,siteId:'foreign'},{...legacy,status:'in_progress'},
     {...legacy,executionClaim:{runId:'active'}},{...legacy,gitOperationCheckpoint:{phase:'refused'}},
+    Object.fromEntries(Object.entries(legacy).filter(([k])=>k!=='completedAt')),
+    Object.fromEntries(Object.entries(legacy).filter(([k])=>k!=='acceptanceChecks')),
+    {...legacy,completedAt:readAt},{...legacy,acceptanceChecks:[{url:legacyUrl}]},
     {...legacy,resultCommitSha:'b'.repeat(40)},{...legacy,deliveryHandoff:{...legacy.deliveryHandoff,state:'handed_off'}},
     {...legacy,history:[...legacy.history,{event:'worker_operation_refused',at:readAt,actor:'fixture',detail:'refused'}]},
     {...legacy,history:[...legacy.history,{event:'unknown',at:readAt,actor:'fixture',detail:'unknown'}]},
