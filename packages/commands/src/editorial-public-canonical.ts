@@ -54,7 +54,8 @@ function exactExpected(expected: string): boolean {
 }
 
 /** Prove one explicit, unambiguous canonical link inside the explicit head. */
-export function exactScopeCanonical(html: string, expected: string): boolean {
+export function exactScopeCanonical(html: string, expected: string,
+  requireDocument?: (document: DefaultTreeAdapterMap['document']) => boolean): boolean {
   if (!html || Buffer.byteLength(html) > MAX_HTML || !exactExpected(expected)) return false;
   try {
     let errors = 0;
@@ -129,8 +130,11 @@ export function exactScopeCanonical(html: string, expected: string): boolean {
       if (Array.isArray(n.childNodes)) stack.push(...n.childNodes);
       if (n.content?.childNodes) stack.push(n.content);
     }
+    // Additional caller proof may only narrow an already-proved canonical.
+    // With no callback the original boolean contract is byte-for-byte equivalent.
     return matches === 1 &&
       parser.starts.every(t => opened.get(spanKey(t.name, t.start, t.end)) === 1) &&
-      parser.ends.every(t => closed.get(spanKey(t.name, t.start, t.end)) === 1);
+      parser.ends.every(t => closed.get(spanKey(t.name, t.start, t.end)) === 1) &&
+      (requireDocument === undefined || requireDocument(parser.document) === true);
   } catch { return false; }
 }

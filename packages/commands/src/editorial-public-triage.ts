@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { exactScopeCanonical } from './editorial-public-canonical.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
@@ -632,6 +633,98 @@ function libraryDossierReadingBody(html:string,pathname:string):string|null {
   return article.slice(0,offset+facts.start)+' '+article.slice(offset+facts.end);
 }
 
+
+// Omiyage moves from historical all-header removal to the current hero-inclusive
+// article text. The marker may be issued only when this exact real site layout
+// is witnessed; preserve the existing extracted bytes (including disclosures).
+// The shared canonical parser also exposes its already validated tree to an
+// optional narrowing predicate. An article marker must not attest bytes after
+// the generic sanitizer silently erases an unexpected reader-visible panel.
+type OmiyageTree = import('parse5').DefaultTreeAdapterMap;
+function omiyageKnownArticleTree(document:OmiyageTree['document']):boolean {
+  type N=OmiyageTree['node'];type E=OmiyageTree['element'];
+  const isElement=(n:N):n is E=>'tagName' in n;
+  const children=(n:N):N[]=>'childNodes' in n?n.childNodes:[];
+  const elements=(n:N):E[]=>children(n).filter(isElement);
+  const collect=(n:N):E[]=>{
+    const out:E[]=[],stack:N[]=[n];
+    while(stack.length){const t=stack.pop()!;if(isElement(t))out.push(t);stack.push(...children(t));}
+    return out;
+  };
+  const attr=(e:E,name:string)=>e.attrs.find(a=>a.name===name&&!a.namespace)?.value;
+  const classIs=(e:E,value:string)=>attr(e,'class')===value;
+  const text=(n:N):string=>'value' in n&&n.nodeName==='#text'?String(n.value):children(n).map(text).join('');
+  const normalized=(n:N)=>text(n).replace(/\s+/g,' ').trim();
+  const ordinaryLeaf=(e:E,attrs:string[])=>e.namespaceURI==='http://www.w3.org/1999/xhtml'&&
+    e.attrs.length===attrs.length&&e.attrs.every(a=>!a.namespace&&attrs.includes(a.name))&&
+    !elements(e).length;
+  const all=collect(document),mains=all.filter(e=>e.tagName==='main'),articles=all.filter(e=>e.tagName==='article');
+  if(mains.length!==1||articles.length!==1||attr(mains[0],'id')!=='main'||articles[0].parentNode!==mains[0])return false;
+  const article=articles[0],parts=elements(article),hero=parts[0];
+  if(parts.length!==2||!hero||hero.tagName!=='header'||!classIs(hero,'article-hero'))return false;
+  const first=elements(hero)[0];
+  if(!first||first.tagName!=='div'||!classIs(first,'container container--narrow'))return false;
+  const headParts=elements(first),crumb=headParts[0],heading=headParts[1],byline=headParts[2];
+  if(!crumb||!heading||!byline||crumb.tagName!=='nav'||!classIs(crumb,'breadcrumb')||
+    attr(crumb,'aria-label')!=='Breadcrumb'||crumb.attrs.length!==2||
+    heading.tagName!=='h1'||!classIs(heading,'article-hero__title')||
+    byline.tagName!=='div'||!classIs(byline,'byline'))return false;
+  const erased=new Set(['script','style','nav','footer','aside','form','iframe','noscript','svg','template','textarea']);
+  const erasedNodes=collect(article).filter(e=>erased.has(e.tagName));
+  if(erasedNodes.length!==1||erasedNodes[0]!==crumb)return false;
+  // BlogPost.astro's only excluded article child is the exact breadcrumb:
+  // Home / [optional category /] title (same as the visible H1/byline).
+  // Never ignore arbitrary extra text or reader instructions in that nav.
+  if(children(crumb).some(n=>n.nodeName==='#text'&&normalized(n)!==''))return false;
+  const items=elements(crumb),category=items.length===5;
+  if(items.length!==3&&!category)return false;
+  const home=items[0],slash=items[1],title=items.at(-1)!;
+  const ordinarySpan=(e:E,v:string)=>e.tagName==='span'&&ordinaryLeaf(e,[])&&normalized(e)===v;
+  if(home.tagName!=='a'||!ordinaryLeaf(home,['href'])||attr(home,'href')!=='/'||normalized(home)!=='Home'||
+    !ordinarySpan(slash,'/')||!normalized(heading)||!ordinarySpan(title,normalized(heading)))return false;
+  if(category){
+    const cat=items[2],divider=items[3],label=normalized(cat);
+    if(cat.tagName!=='a'||!ordinaryLeaf(cat,['href'])||!/^\/blog\/category\/[a-z0-9-]+\/$/.test(attr(cat,'href')??'')||
+      !label||!ordinarySpan(divider,'/')||!normalized(byline).endsWith(' · Filed in '+label))return false;
+  }
+  return true;
+}
+function omiyageReadingBody(html:string,clean:string,pathname:string):string|null {
+  if(!/^\/blog\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\/$/.test(pathname)||
+      !exactScopeCanonical(html,'https://omiyage.antonbase.com'+pathname,omiyageKnownArticleTree))return null;
+  // Unknown nested reading panels must not disappear in the ordinary
+  // sanitizer and still be treated as this proven layout.
+  const rawMarkup=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|iframe|noscript|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
+  const original=topLevelArticleBodies(rawMarkup);
+  if(original.malformed||original.bodies.length!==1||/<aside\b/i.test(original.bodies[0])||
+    [...original.bodies[0].matchAll(/<h1\b/gi)].length!==1)return null;
+  const mains=Array.from(clean.matchAll(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/gi));
+  const articles=topLevelArticleBodies(clean);
+  if(articles.malformed||articles.bodies.length!==1||mains.length!==1||!/^<main id="main">/.test(mains[0][0]))return null;
+  const range=articles.ranges[0],article=articles.bodies[0],whole=clean.slice(range.start,range.end);
+  if(mains[0][1].trim()!==whole||!whole.startsWith('<article>')||/<article\b/i.test(article))return null;
+  const open=(body:string,e:WhiskyDirectElement)=>body.slice(e.start,e.bodyStart);
+  const inner=(body:string,e:WhiskyDirectElement)=>body.slice(e.bodyStart,e.bodyEnd);
+  const parts=whiskyDirectElements(article);
+  if(!parts||parts.length!==2||open(article,parts[0])!=='<header class="article-hero">'||
+      open(article,parts[1])!=='<div class="section section--tight">')return null;
+  const hero=inner(article,parts[0]),section=inner(article,parts[1]);
+  const headings=[...hero.matchAll(/<h1 class="article-hero__title">([\s\S]*?)<\/h1\s*>/g)];
+  if(headings.length!==1||[...article.matchAll(/<h1\b/gi)].length!==1||!decode(headings[0][1].replace(/<[^>]*>/g,' ')).trim())return null;
+  const layout=whiskyDirectElements(section);
+  if(!layout||layout.length!==1||open(section,layout[0])!=='<div class="container container--narrow article-body">')return null;
+  const body=inner(section,layout[0]),bodyParts=whiskyDirectElements(body);
+  if(!bodyParts||!/<p\b/i.test(body)||!/<h2\b/i.test(body))return null;
+  const disclosures=bodyParts.filter(e=>open(body,e)==='<div class="disclosure">');
+  if(disclosures.length!==1||decode(inner(body,disclosures[0]).replace(/<[^>]*>/g,' ')).replace(/\s+/g,' ').trim()!==
+      'This page may contain affiliate links. If OMIYAGE can earn a commission from a link, the link is treated as sponsored and the purchase does not cost you more. A commercial link does not mean OMIYAGE personally bought, tested, or endorses the product unless the article explicitly documents that experience.')return null;
+  // A known complete DOM must yield exactly the current generic legacy bytes.
+  // Do not claim the marker on malformed or quoted angle-bracket tag leakage.
+  const plain=otonaVisibleText(article);
+  if(plain===null||plain!==article.replace(/<[^>]*>/g,' '))return null;
+  return article;
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):{excerpt:string;fullSha:string}|null {
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
@@ -654,6 +747,11 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string):
   // article markup or explicit article metadata; known detail routes can use main.
   if(articles.length>1&&!structured)return null;
   const mainMatch=clean.match(/<main\b[^>]*>([\s\S]*?)<\/main\s*>/i);
+  if(requiredExtractor==='omiyage-blog-body-v1'){
+    if(!pathname)return null;
+    const reading=omiyageReadingBody(html,clean,pathname);
+    return reading===null?null:samplePlainBody(decode(reading.replace(/<[^>]*>/g,' ')));
+  }
   if(origin==='https://otonano.antonbase.com'&&allowMain&&articles.length===1&&mainMatch){
     const {start,end}=extracted.ranges[0];
     if(mainMatch[1].includes(clean.slice(start,end))){

@@ -295,6 +295,138 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  console.log('Otona/Miai exact body-route marker: historic native scores recheck, real daily refresh, equal-hash no transfer, holds/failed cooldown and unchanged extraction');
 }
 
+
+// Omiyage's Dec 19–20 native observations removed the entire article header.
+// The actual public layout now includes H1, byline and image caption. Only
+// exact dated article routes with the witnessed canonical layout adopt the
+// new marker; the current reading bytes/disclosure are not changed.
+{
+ const site='https://omiyage.antonbase.com',url=site+'/blog/2026-08-26-reader-fixture/',marker='omiyage-blog-body-v1';
+ const disclosure='This page may contain affiliate links. If OMIYAGE can earn a commission from a link, the link is treated as sponsored and the purchase does not cost you more. A commercial link does not mean OMIYAGE personally bought, tested, or endorses the product unless the article explicitly documents that experience.';
+ const hero='<header class="article-hero"><div class="container container--narrow"><nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">Home</a> <span>/</span> <a href="/blog/category/gifts/">Gifts</a> <span>/</span> <span>Current article title</span></nav><h1 class="article-hero__title">Current article title</h1><div class="byline">B by the OMIYAGE Editorial Desk August 26, 2026 · Filed in Gifts</div></div><div class="container"><figure class="article__hero-img"><img src="/photo.jpg" alt="Photo"><figcaption>Photo credit · Illustrative photo, not the exact product described</figcaption></figure></div></header>';
+ const prose='<p>'+sample+'</p><h2>Real reader decision</h2><p>Specific product budget and a practical limitation.</p><div class="product"><p>Real product information</p><a href="https://example.org">Buy on Amazon</a></div><div class="disclosure">'+disclosure+'</div><div class="tags"><a href="/blog/tag/Gifts/">#Gifts</a></div>';
+ const canonical='<link rel="canonical" href="'+url+'">';
+ const html='<!doctype html><html><head>'+canonical+'</head><body><header class="site-header">SITE-NOISE</header><main id="main"><article>'+hero+'<div class="section section--tight"><div class="container container--narrow article-body">'+prose+'</div></div></article></main><footer>FOOTER-NOISE</footer></body></html>';
+ const current=finalDraftSample(url,site,html)!;
+ const old=finalDraftSample(origin+'/blog/fixture/',origin,html.replace(hero,''))!;
+ assert.ok(current&&old);assert.notEqual(current.fullSha,old.fullSha);
+ assert.equal(publicExcerpt(html,site),current.excerpt); // same generic current bytes, no new content selection
+ assert.equal(finalDraftSample(origin+'/blog/fixture/',origin,html)?.fullSha,current.fullSha);
+ // Use the shared standards-based canonical proof, not exact attribute order.
+ for(const valid of [
+ html.replace(canonical,'<link href="'+url+'" rel="canonical">'),
+ html.replace(canonical,'<link rel="alternate" data-fake=\'<link rel="canonical" href="'+url+'">\'>' +canonical),
+ html.replace(canonical,'<script>const example=\'<link rel="canonical" href="https://example.org/">\';</script>'+canonical),
+ html.replace(canonical,'<!-- <link rel="canonical" href="https://example.org/"> -->'+canonical),
+ html.replace(canonical,'<LINK REL="CANONICAL" HREF="'+url+'">')
+ ])assert.deepEqual(finalDraftSample(url,site,valid),current);
+ assert.notEqual(finalDraftSample(url,site,html.replace('<p>'+sample+'</p>','<p>New reader instruction.</p><p>'+sample+'</p>'))?.fullSha,current.fullSha);
+ assert.equal(requiredPublicExtractorVersion(url),marker);
+ assert.equal(requiredPublicExtractorVersion(url.slice(0,-1)),marker);
+ assert.equal(finalDraftSample(url.slice(0,-1),site,html),null);
+ for(const u of [origin+'/blog/2026-08-26-reader-fixture/',site+'/blog/',site+'/blog/a/',site+'/blog/2026-08-26-reader-fixture/extra/',site+'/blog/%32%30%32%36-08-26-reader-fixture/',site+'/blog/2026-08-26-READER-fixture/',url+'?q=x',url+'#x','https://user@omiyage.antonbase.com/blog/2026-08-26-reader-fixture/','http://omiyage.antonbase.com/blog/2026-08-26-reader-fixture/','https://omiyage.antonbase.com:8443/blog/2026-08-26-reader-fixture/'])
+  assert.equal(requiredPublicExtractorVersion(u),undefined,u);
+ for(const bad of [
+   html.replace(canonical,''),
+   html.replace(canonical,canonical+canonical),
+   html.replace(canonical,'').replace('<body>','<body>'+canonical),
+   html.replace('</body>',canonical+'</body>'),
+   html.replace('<head>','<head><base href="https://example.org/">'),
+   html.replace('<head>','<head><meta http-equiv="refresh" content="0">'),
+   html.replace(canonical,'<script>ignored</script x>'+canonical),
+   html.replace(canonical,'<!-- ignored --!>'+canonical),
+   html.replace(canonical,'<link rel="canonical alternate" href="'+url+'">'),
+   html.replace(canonical,'<link rel="canonical" href="'+url+'" href="'+url+'">'),
+   html.replace(canonical,'<link rel="canoni&#99;al" href="'+url+'">'),
+   html.replace('</head>','</head><head></head>'),
+   html.replace('</body>','<body></body>'),
+   html.replace(canonical,'<link rel="canonical" href="/blog/2026-08-26-reader-fixture/">'),
+   html.replace(canonical,'<link rel="canonical" href="https://other.antonbase.com/blog/2026-08-26-reader-fixture/">'),
+   html.replace(canonical,'<link rel="canonical" rel="alternate" href="'+url+'">'),
+   html.replace(canonical,'<link rel="canoni&#99;al" href="'+url+'">'+canonical),
+   html.replace('class="article-hero"','class="not-hero"'),
+   html.replace('class="article-hero__title"','class="unknown-title"'),
+   html.replace(hero,''),
+   html.replace('class="section section--tight"','class="unknown-section"'),
+   html.replace('class="container container--narrow article-body"','class="container other-body"'),
+   html.replace('<main id="main">','<main id="wrong">'),
+   html.replace('</article>','</article><article><h1>Related card</h1><p>'+sample+'</p></article>'),
+   html.replace('<h2>Real reader decision</h2>','<h1>Extra heading</h1><h2>Real reader decision</h2>'),
+   html.replace('<p>'+sample+'</p>','<aside><p>Unknown hidden safety information</p></aside><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<nav><p>Unknown safety instruction.</p></nav><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<footer><p>Unknown safety instruction.</p></footer><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<form><p>Unknown reader instruction.</p><button>Continue</button></form><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<textarea>Unknown reader instruction.</textarea><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<iframe src="https://example.org"></iframe><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<svg><text>Unknown reader instruction.</text></svg><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<script>const extra="unknown";</script><p>'+sample+'</p>'),
+   html.replace('aria-label="Breadcrumb"','aria-label="Unknown"'),
+   html.replace('<span>Current article title</span>','<span>Different title or warning</span>'),
+   html.replace('<span>Current article title</span>','<p>Extra product safety information</p><span>Current article title</span>'),
+   html.replace('<span>Current article title</span>','Extra warning <span>Current article title</span>'),
+   html.replace('<a href="/blog/category/gifts/">Gifts</a>','<a href="/blog/category/gifts/">Unrelated warning</a>'),
+   html.replace('</nav>','</nav><nav class="breadcrumb"><p>Extra instructions</p></nav>'),
+   html.replace('<p>'+sample+'</p>','<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">Home</a><span>/</span><span>Current article title</span></nav><p>'+sample+'</p>'),
+   html.replace(disclosure,'Different unsupported disclosure'),
+   html.replace('<p>'+sample+'</p>','<p title="hidden > SECRET"> '+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<p title="unclosed > SECRET '+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<p>reader@example.com '+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<p>SKU 1234567890123 '+sample+'</p>'),
+   '<meta name="robots" content="noindex">'+html
+ ])assert.equal(finalDraftSample(url,site,bad),null);
+ // Actual previous record identity is retained even for historic passes or
+ // equal current text without a marker. The existing rotation selects a
+ // fresh normal native result under the same one-page/mock budget.
+ const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString(),key=canonicalKey(url),keys=new Set([key]),empty=new Set<string>();
+ const flags={heldLookupComplete:true,releaseLookupComplete:true};
+ const prior=(valueRisk:number,receipt=old)=>prepareEditorialQueueEvidence({
+   status:'sampled',capturedAt:priorAt,cursor:null,inventoryCount:1,attempted:1,scored:1,
+   queue:[{url,observedAt:priorAt,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1}],
+   visits:[{key,at:priorAt,scoredAt:priorAt,fullSha:receipt.fullSha,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+ },keys,empty,undefined,flags,true,canonicalKey);
+ const past=prior(.12),oldJSON=JSON.stringify(past),same=prior(.12,current),failPast=prior(.24);
+ for(const p of [past,same,failPast]){
+   const r=readEditorialRepairRouting(p,canonicalKey,now);
+   assert.deepEqual(r.counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+ }
+ let read=0,posts=0,mode='ok';
+ const runner=(time:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'fixture-only'},async(input,init)=>{
+   if(init?.method==='POST'){
+     posts++;
+     assert.deepEqual(JSON.parse(String(init.body)),{nonSensitive:true,excerpts:[current.excerpt]});
+     if(mode==='denied')return new Response('',{status:429});
+     return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:[{valueRisk:.2,claimRisk:.1}],inputTokens:500,estimatedNeurons:2});
+   }
+   read++;assert.equal(String(input),url);
+   return new Response(mode==='layout-error'?html.replace('class="article-hero"','class="wrong-hero"'):html,{headers:{'content-type':'text/html'}});
+ },()=>new Date(time));
+ const held=await runner(now)(site,[url],past,{queueRouting:flags,blockedKeys:keys,limit:1});
+ assert.equal(held.attempted,0);assert.equal(read,0);assert.equal(posts,0);
+ assert.equal(readEditorialRepairRouting(held,canonicalKey,now).counts?.held,1);
+ const manual=await runner(now)(site,[url],past,{queueRouting:{...flags,manuallyHeldKeys:keys},blockedKeys:keys,limit:1});
+ assert.equal(manual.attempted,0);assert.equal(manual.queue[0].excerptSha,past.queue[0].excerptSha);
+ assert.deepEqual(manual.queueRouting?.manualHoldKeys,[key]);
+ const fresh=await runner(now)(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(fresh.attempted,1);assert.equal(fresh.scored,1);assert.equal(fresh.reused,0);
+ assert.equal(fresh.visits?.[0].fullSha,current.fullSha);assert.equal(fresh.queue[0].excerptSha,current.excerptSha);
+ assert.equal(fresh.visits?.[0].bodyExtractorVersion,marker);assert.equal(fresh.queue[0].bodyExtractorVersion,marker);
+ assert.deepEqual(readEditorialRepairRouting(fresh,canonicalKey,now).counts,{actionable:1,recheck:0,clefPassCurrent:0,held:0});
+ assert.equal(JSON.stringify(past),oldJSON);
+ const noTransfer=await runner(now)(site,[url],same,{queueRouting:flags,limit:1});
+ assert.equal(noTransfer.scored,1);assert.equal(noTransfer.reused,0);assert.equal(posts,2);
+ const cool=await runner(now+day)(site,[url],fresh,{queueRouting:flags,limit:1});
+ assert.equal(cool.attempted,0);assert.equal(posts,2);
+ mode='layout-error';
+ const bad=await runner(now)(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(bad.scored,0);assert.equal(posts,2);assert.equal(bad.visits?.[0].bodyExtractorVersion,undefined);
+ mode='ok';
+ assert.equal((await runner(now+day)(site,[url],bad,{queueRouting:flags,limit:1})).attempted,0);
+ mode='denied';const bounded=runner(now);
+ const denied=await bounded(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(denied.scored,0);const prevPosts=posts;assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');assert.equal(posts,prevPosts);
+ console.log('Omiyage article-hero marker: exact current text, old identity preserved, strict layout/canonical, prior recheck, holds and normal bounded native rotation');
+}
+
 const kaerimichiHeaderFixture =
   '<header class="site"><a>帰り道 masthead noise</a></header>' +
   '<main><nav class="scene-breadcrumb">site navigation noise</nav>' +
