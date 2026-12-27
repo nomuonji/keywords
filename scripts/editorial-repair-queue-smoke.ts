@@ -850,3 +850,137 @@ for(const bad of [
   assert.equal(await inspect(laterRelease),undefined);
   console.log('Scoped editorial body hash: exact unique receipt only; no extra read, mutation, or routing change');
 }
+
+
+// Existing on-demand Task projection: a held, expired ordinary same-task
+// editorial-review failure can be a lookup hint, never an active candidate.
+{
+ const siteOrigin='https://example.antonbase.com',id='hint-fixture',repository='owner/example';
+ const now=Date.now()-500,iso=(t:number)=>new Date(t).toISOString(),capturedAt=iso(now-500),readAt=iso(now);
+ const observedAt=iso(now-86400000),target=siteOrigin+'/blog/held/',other=siteOrigin+'/blog/independent/';
+ const receipt='a'.repeat(64),full='b'.repeat(64),key=canonicalKey(target);
+ const raw:EditorialTriage={status:'sampled',capturedAt,cursor:null,inventoryCount:2,attempted:0,scored:0,
+   queue:[target,other].map(url=>({url,observedAt,excerptSha:receipt,valueRisk:.25,claimRisk:.1})),
+   visits:[target,other].map(url=>({key:canonicalKey(url),at:observedAt,scoredAt:observedAt,
+      fullSha:full,excerptSha:receipt,valueRisk:.25,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC,
+      routingObservation:{inventorySeenAt:capturedAt}})),
+   queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:CLEF_REPAIR_RUBRIC,capturedAt,inventoryComplete:true,
+      heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:1,heldScoreKeys:[key],manualHoldKeys:[]}};
+ const claimedAt=iso(now-500000),unmetAt=iso(now-400000);
+ const task={siteId:id,repo:repository,status:'in_progress',targetUrls:[target],resultCommitSha:null,
+   completedAt:null,gitOperationCheckpoint:null,
+   history:[{event:'ready',at:iso(now-600000),actor:'planner',detail:'ordinary plan'},
+     {event:'worker_claimed',at:claimedAt,actor:'worker-a',detail:'ordinary claim'},
+     {event:'editorial_review_unmet',at:unmetAt,actor:'worker-a',detail:'historical attempt only'}],
+   executionClaim:{actor:'worker-a',runId:'old-run',claimedAt,heartbeatAt:unmetAt,expiresAt:iso(now-1000)},
+   deliveryHandoff:{state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
+   deploymentVerification:{status:'pending',productionUrl:target,deployedCommitSha:null,checkedAt:null,detail:'pending'},
+   acceptanceChecks:[{url:target,containsText:'fixture criterion',internalLinks:[]}]};
+ const parent='projects/test/databases/(default)/documents/seoTasks/';
+ const row=(name:string,t:any)=>({document:{name:parent+name,
+   fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime:readAt});
+ let reads=0,aliases=0,parents=0;
+ const proof=(names:readonly string[])=>{parents++;return names.length>0&&names.every(n=>n.startsWith(parent)&&/^[^/]+$/.test(n.slice(parent.length)));};
+ const noAlias=async()=>{aliases++;return null;};
+ const getHints=(r:any)=>r.sameTaskReclaimHints??[];
+ const run=async(rows:any[],snapshot:EditorialTriage=raw,prove:((names:readonly string[])=>boolean)|undefined=proof)=>{
+   const before=JSON.stringify({rows,snapshot});
+   const result=await siteEditorialWorklist(id,siteOrigin,snapshot,async body=>{
+     reads++;
+     assert.equal(body.structuredQuery.limit,200);
+     assert.equal(body.structuredQuery.select.fields.length,12);
+     assert.equal(body.structuredQuery.where.fieldFilter.value.stringValue,id);
+     return rows;
+   },now,repository,noAlias,prove);
+   assert.equal(JSON.stringify({rows,snapshot}),before);
+   return result;
+ };
+ const good=await run([row('failed-one',task)]);
+ assert.equal(good.status,'site_tasks_verified');
+ assert.deepEqual(getHints(good),[{taskId:'failed-one',url:target,reason:'expired_editorial_review_unmet',historicalSourceProof:'verified_historical_visit',next:'verify_current_task_and_source'}]);
+ assert.deepEqual(good.activeReviewQueue.map(r=>r.url),[other]);
+ assert.deepEqual(good.scopedRepairQueue?.counts,expected(1,0,0,1));
+ assert.equal(reads,1);assert.equal(aliases,0);assert.equal(parents,1);
+ const ordinary=await run([row('failed-one',task)],raw,()=>false);
+ const {sameTaskReclaimHints:_hint,...unchanged}=good as typeof good&{sameTaskReclaimHints?:unknown};
+ assert.deepEqual(ordinary,unchanged);
+ assert.equal(reads,2);assert.equal(aliases,0);
+ const omitted=async(t:any,extra:any[]=[],snapshot:EditorialTriage=raw)=>{
+   const result=await run([row('failed-one',t),...extra],snapshot);
+   assert.deepEqual(getHints(result),[]);
+ };
+ const missing=(k:string)=>Object.fromEntries(Object.entries(task).filter(([n])=>n!==k));
+ for(const k of ['executionClaim','gitOperationCheckpoint','completedAt','resultCommitSha','deploymentVerification','deliveryHandoff','acceptanceChecks'])
+   await omitted(missing(k));
+ for(const patch of [
+    {status:'ready'},{executionClaim:null},{executionClaim:{...task.executionClaim,expiresAt:iso(now+1)}},
+    {executionClaim:{...task.executionClaim,heartbeatAt:iso(now-900000)}},
+    {executionClaim:{...task.executionClaim,actor:'another'}},
+    {executionClaim:{...task.executionClaim,claimedAt:iso(now-499999)}},
+    {gitOperationCheckpoint:{phase:'started'}},{resultCommitSha:'a'.repeat(40)},{completedAt:unmetAt},
+    {deliveryHandoff:{...task.deliveryHandoff,state:'push_pending'}},
+    {deliveryHandoff:{...task.deliveryHandoff,lastError:'unresolved'}},
+    {deploymentVerification:{...task.deploymentVerification,productionUrl:other}},
+    {deploymentVerification:{...task.deploymentVerification,checkedAt:unmetAt}},
+    {acceptanceChecks:[]},{acceptanceChecks:[{url:other,containsText:'wrong',internalLinks:[]}]},
+    {history:[...task.history,{event:'worker_operation_refused',at:unmetAt,actor:'worker-a',detail:'recorded'}]},
+    {history:[...task.history,{event:'unknown_transport',at:unmetAt,actor:'worker-a',detail:'unknown'}]},
+    {history:task.history.slice(0,2)},{history:task.history.map(h=>h.event==='editorial_review_unmet'?{...h,actor:'other'}:h)},
+    {targetUrls:[target,other]},{targetUrls:[target.replace('/held/','/%68eld/')]},
+    {targetUrls:[target+'?x=1']},{repo:'owner/wrong'},
+ ])await omitted({...task,...patch});
+ // Reclaimed in the ordinary way after a genuinely different assessment:
+ // the last typed claim must match the current expired assignment.
+ const newClaim=iso(now-300000),newUnmet=iso(now-200000);
+ const retry={...task,history:[...task.history,{event:'worker_reclaimed',at:newClaim,actor:'worker-b',detail:'new run'},
+   {event:'editorial_review_unmet',at:newUnmet,actor:'worker-b',detail:'new attempt unmet'}],
+   executionClaim:{actor:'worker-b',runId:'next-run',claimedAt:newClaim,heartbeatAt:newUnmet,expiresAt:iso(now-1000)}};
+ assert.equal(getHints(await run([row('failed-one',retry)])).length,1);
+ await omitted(task,[row('owner',{...task,status:'ready',targetUrls:[target.replace(/\/$/,'')]})]);
+ await omitted(task,[row('encoded-owner',{...task,status:'ready',targetUrls:[target.replace('/held/','/%68eld/')]})]);
+ await omitted(task,[row('refusal',{...task,status:'cancelled',history:[{event:'worker_operation_refused'}]})]);
+ // A legacy terminal row may not appear in ordinary blocked/manual sets.
+ // Hints require one persisted task for this route, regardless of that row's status.
+ await omitted(task,[row('cancelled-unresolved',{...task,status:'cancelled',history:[{event:'unknown_legacy'}]})]);
+ await omitted(task,[row('superseded-unresolved',{...task,status:'superseded',gitOperationCheckpoint:{phase:'started'}})]);
+ await omitted(task,[row('older-completed',{...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:target,deployedCommitSha:'a'.repeat(40),checkedAt:iso(now-2*86400000)}})]);
+ await omitted(task,[row('release',{...task,status:'completed',deploymentVerification:{status:'verified',productionUrl:target,deployedCommitSha:'a'.repeat(40),checkedAt:readAt}})]);
+ await omitted(task,[],{...raw,queueRouting:{...raw.queueRouting!,manualHoldKeys:[key]}});
+ for(const visitPatch of [{fullSha:'bad'},{excerptSha:'e'.repeat(64)},{scoreRubricVersion:'old'},
+   {unavailable:true},{pendingScoreReason:'content_changed'},{bodyExtractorVersion:'old-marker'},
+   {routingObservation:{inventorySeenAt:observedAt}}]){
+   const changed=structuredClone(raw);Object.assign(changed.visits![0],visitPatch);
+   await omitted(task,[],changed);
+ }
+ await omitted(task,[],{...raw,visits:[...raw.visits!,raw.visits![0]]});
+ const missingVisit=await run([row('failed-one',task)],{...raw,visits:raw.visits!.slice(1)});
+ assert.deepEqual(getHints(missingVisit),[{taskId:'failed-one',url:target,reason:'expired_editorial_review_unmet',historicalSourceProof:'unverified_missing_visit',next:'verify_current_task_and_source'}]);
+ const missingButUnknownMarker=structuredClone(raw);
+ missingButUnknownMarker.queue[0].bodyExtractorVersion='other-marker';missingButUnknownMarker.visits=missingButUnknownMarker.visits!.slice(1);
+ await omitted(task,[],missingButUnknownMarker);
+ const malformed=row('failed-one',task);Object.assign(malformed.document.fields,{executionClaim:{stringValue:'not-an-object'}});
+ assert.deepEqual(getHints(await run([malformed])),[]);
+ const foreign=row('failed-one',task);foreign.document.name=foreign.document.name.replace('projects/test/','projects/foreign/');
+ assert.deepEqual(getHints(await run([foreign])),[]);
+ assert.deepEqual(getHints(await run([row('failed-one',task)],raw,()=>{throw Error('no parent proof')})),[]);
+ const capped=Array.from({length:200},(_,i)=>row('cap-'+i,{...task,targetUrls:[siteOrigin+'/blog/cap-'+i+'/']}));
+ assert.deepEqual(getHints(await run(capped)),[]);
+ const complete={...raw,queueRouting:{...raw.queueRouting!,heldLookupComplete:true,releaseLookupComplete:true}};
+ const readsBefore=reads;
+ const digest=await run([row('failed-one',task)],complete);
+ assert.equal(digest.status,'digest');assert.equal(reads,readsBefore);assert.deepEqual(getHints(digest),[]);
+ const markedOrigin='https://otonano.antonbase.com',markedUrl=markedOrigin+'/blog/fixture/';
+ const marked=structuredClone(raw);marked.queue=[{...raw.queue[0],url:markedUrl}];marked.visits=[];
+ marked.queueRouting={...marked.queueRouting!,heldScoreKeys:[canonicalKey(markedUrl)]};
+ marked.inventoryCount=1;
+ const markedTask={...task,targetUrls:[markedUrl],acceptanceChecks:[{...task.acceptanceChecks[0],url:markedUrl}],
+   deploymentVerification:{...task.deploymentVerification,productionUrl:markedUrl}};
+ const markedResult=await siteEditorialWorklist(id,markedOrigin,marked,async()=>[row('marked-old',markedTask)],now,repository,noAlias,proof);
+ assert.deepEqual(getHints(markedResult),[]);
+ for(const marker of ['otona-blog-body-v1','otona-blog-body-v2']){
+   marked.queue[0].bodyExtractorVersion=marker;
+   assert.deepEqual(getHints(await siteEditorialWorklist(id,markedOrigin,marked,async()=>[row('marked-old',markedTask)],now,repository,noAlias,proof)),[]);
+ }
+ assert.equal(aliases,0);
+ console.log('Same-task reclaim hints: one complete existing projection, strict current ownership/old observation identity; held counts and all writer/claim gates unchanged');
+}
