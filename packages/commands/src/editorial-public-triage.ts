@@ -637,9 +637,61 @@ function libraryDossierReadingBody(html:string,pathname:string):string|null {
 // Omiyage moves from historical all-header removal to the current hero-inclusive
 // article text. The marker may be issued only when this exact real site layout
 // is witnessed; preserve the existing extracted bytes (including disclosures).
+// The shared canonical parser also exposes its already validated tree to an
+// optional narrowing predicate. An article marker must not attest bytes after
+// the generic sanitizer silently erases an unexpected reader-visible panel.
+type OmiyageTree = import('parse5').DefaultTreeAdapterMap;
+function omiyageKnownArticleTree(document:OmiyageTree['document']):boolean {
+  type N=OmiyageTree['node'];type E=OmiyageTree['element'];
+  const isElement=(n:N):n is E=>'tagName' in n;
+  const children=(n:N):N[]=>'childNodes' in n?n.childNodes:[];
+  const elements=(n:N):E[]=>children(n).filter(isElement);
+  const collect=(n:N):E[]=>{
+    const out:E[]=[],stack:N[]=[n];
+    while(stack.length){const t=stack.pop()!;if(isElement(t))out.push(t);stack.push(...children(t));}
+    return out;
+  };
+  const attr=(e:E,name:string)=>e.attrs.find(a=>a.name===name&&!a.namespace)?.value;
+  const classIs=(e:E,value:string)=>attr(e,'class')===value;
+  const text=(n:N):string=>'value' in n&&n.nodeName==='#text'?String(n.value):children(n).map(text).join('');
+  const normalized=(n:N)=>text(n).replace(/\s+/g,' ').trim();
+  const ordinaryLeaf=(e:E,attrs:string[])=>e.namespaceURI==='http://www.w3.org/1999/xhtml'&&
+    e.attrs.length===attrs.length&&e.attrs.every(a=>!a.namespace&&attrs.includes(a.name))&&
+    !elements(e).length;
+  const all=collect(document),mains=all.filter(e=>e.tagName==='main'),articles=all.filter(e=>e.tagName==='article');
+  if(mains.length!==1||articles.length!==1||attr(mains[0],'id')!=='main'||articles[0].parentNode!==mains[0])return false;
+  const article=articles[0],parts=elements(article),hero=parts[0];
+  if(parts.length!==2||!hero||hero.tagName!=='header'||!classIs(hero,'article-hero'))return false;
+  const first=elements(hero)[0];
+  if(!first||first.tagName!=='div'||!classIs(first,'container container--narrow'))return false;
+  const headParts=elements(first),crumb=headParts[0],heading=headParts[1],byline=headParts[2];
+  if(!crumb||!heading||!byline||crumb.tagName!=='nav'||!classIs(crumb,'breadcrumb')||
+    attr(crumb,'aria-label')!=='Breadcrumb'||crumb.attrs.length!==2||
+    heading.tagName!=='h1'||!classIs(heading,'article-hero__title')||
+    byline.tagName!=='div'||!classIs(byline,'byline'))return false;
+  const erased=new Set(['script','style','nav','footer','aside','form','iframe','noscript','svg','template','textarea']);
+  const erasedNodes=collect(article).filter(e=>erased.has(e.tagName));
+  if(erasedNodes.length!==1||erasedNodes[0]!==crumb)return false;
+  // BlogPost.astro's only excluded article child is the exact breadcrumb:
+  // Home / [optional category /] title (same as the visible H1/byline).
+  // Never ignore arbitrary extra text or reader instructions in that nav.
+  if(children(crumb).some(n=>n.nodeName==='#text'&&normalized(n)!==''))return false;
+  const items=elements(crumb),category=items.length===5;
+  if(items.length!==3&&!category)return false;
+  const home=items[0],slash=items[1],title=items.at(-1)!;
+  const ordinarySpan=(e:E,v:string)=>e.tagName==='span'&&ordinaryLeaf(e,[])&&normalized(e)===v;
+  if(home.tagName!=='a'||!ordinaryLeaf(home,['href'])||attr(home,'href')!=='/'||normalized(home)!=='Home'||
+    !ordinarySpan(slash,'/')||!normalized(heading)||!ordinarySpan(title,normalized(heading)))return false;
+  if(category){
+    const cat=items[2],divider=items[3],label=normalized(cat);
+    if(cat.tagName!=='a'||!ordinaryLeaf(cat,['href'])||!/^\/blog\/category\/[a-z0-9-]+\/$/.test(attr(cat,'href')??'')||
+      !label||!ordinarySpan(divider,'/')||!normalized(byline).endsWith(' · Filed in '+label))return false;
+  }
+  return true;
+}
 function omiyageReadingBody(html:string,clean:string,pathname:string):string|null {
   if(!/^\/blog\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\/$/.test(pathname)||
-      !exactScopeCanonical(html,'https://omiyage.antonbase.com'+pathname))return null;
+      !exactScopeCanonical(html,'https://omiyage.antonbase.com'+pathname,omiyageKnownArticleTree))return null;
   // Unknown nested reading panels must not disappear in the ordinary
   // sanitizer and still be treated as this proven layout.
   const rawMarkup=html.replace(/<!--[\s\S]*?-->/g,' ').replace(/<(script|style|iframe|noscript|template|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ');
