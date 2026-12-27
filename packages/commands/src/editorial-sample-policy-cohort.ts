@@ -1,14 +1,26 @@
 // Policy choice is reviewed code, not an input schema or caller option.
 // Empty by design until normal reader, writer, worker and capacity admission
 // have been independently verified. No environment-variable override.
-import { CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
-import { validNativeSampleReceipt, type NativeSampleReceipt } from './editorial-staged-prefix.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK, verifiedNativeReceiptPolicy } from './editorial-repair-queue.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
+import { validNativeSampleReceipt, editorialV2StorageReserveBound, reserveV2DigestCapacity, type NativeSampleReceipt } from './editorial-staged-prefix.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, hasCompatibleRepairEvidence, verifiedNativeReceiptPolicy, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 import type { EditorialTriage } from './editorial-public-triage.js';
 
 export type EditorialSampleCohortEntry = Readonly<{
   siteId:string; repository:string; origin:string; revision:string; cutoverAt:string;
   phase:'public_only'|'public_and_worker';
+  // Optional only for compatibility readers. A production writer must have
+  // one exact, independently reviewed target proof before it can score V2.
+  pilot?:EditorialSamplePilotProof;
+}>;
+export type EditorialSamplePilotProof=Readonly<{
+  version:1; url:string; utcDay:string; authoritativePublishedAt:string;
+  preMaterialObservedAt:string; sourcePublishedAt:string; priorObservedAt:string;
+  priorFullSha:string; priorExcerptSha:string; priorBodyExtractorVersion?:string;
+  prospectiveV2ExcerptSha:string; prospectiveV2EscapedBytes:number;
+  sourcePublicationSha:string; previousSourceRevision:string;
+  authoritativeEvidenceSha:string; protectedHistorySha:string; historyThroughAt:string;
+  priorAssessedExcerptShas:readonly string[];
 }>;
 export type EditorialSampleAdmission = Readonly<{
   version:1; siteId:string; repository:string; origin:string; revision:string; cutoverAt:string;
@@ -54,6 +66,153 @@ export function matchReviewedEditorialCohort(site:Identity,entries:readonly Edit
 export function editorialSampleCohort(site:Identity,now=Date.now()):EditorialSampleCohortEntry|null{
   return matchReviewedEditorialCohort(site,COHORT,now);
 }
+// A review-approved fixed UTC day protects even an ambiguous post-native CAS:
+// the existing once-daily durable allocation prevents a second run that day;
+// no fresh V2 is admitted on a later day. Updating a reviewed target proof is
+// a separate code review after a real attempt journal/readback reconciliation.
+const dayShape=/^\d{4}-\d{2}-\d{2}$/;
+const commit=/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+const pilotKeys=['version','url','utcDay','authoritativePublishedAt','preMaterialObservedAt','sourcePublishedAt','priorObservedAt','priorFullSha','priorExcerptSha','prospectiveV2ExcerptSha','prospectiveV2EscapedBytes','sourcePublicationSha','previousSourceRevision','authoritativeEvidenceSha','protectedHistorySha','historyThroughAt','priorAssessedExcerptShas'] as const;
+export function validateReviewedPilotProof(entry:EditorialSampleCohortEntry,keyForUrl:(u:string)=>string,validArticle:(u:string,o:string)=>boolean):EditorialSamplePilotProof|null{
+  const p=entry.pilot;
+  if(!p||typeof p!=='object'||Array.isArray(p)||p.version!==1||!pilotKeys.every(k=>Object.hasOwn(p,k))||
+     Object.keys(p).some(k=>!(pilotKeys as readonly string[]).includes(k)&&k!=='priorBodyExtractorVersion')||
+     typeof p.url!=='string'||!validArticle(p.url,entry.origin)||!/^[a-f0-9]{32}$/.test(keyForUrl(p.url))||
+     !dayShape.test(p.utcDay)||!date(p.utcDay+'T00:00:00.000Z')||
+     !date(entry.cutoverAt)||!date(p.authoritativePublishedAt)||!date(p.preMaterialObservedAt)||!date(p.sourcePublishedAt)||!date(p.priorObservedAt)||!date(p.historyThroughAt)||p.historyThroughAt.slice(0,10)!==p.utcDay||
+     !(Date.parse(p.preMaterialObservedAt)<Date.parse(p.authoritativePublishedAt)&&Date.parse(entry.cutoverAt)<Date.parse(p.authoritativePublishedAt)&&
+       Date.parse(p.authoritativePublishedAt)<=Date.parse(p.sourcePublishedAt)&&Date.parse(p.sourcePublishedAt)<=Date.parse(p.priorObservedAt)&&
+       Date.parse(p.priorObservedAt)<=Date.parse(p.historyThroughAt)&&Date.parse(p.historyThroughAt)<Date.parse(p.utcDay+'T23:59:59.999Z'))||
+     ![p.priorFullSha,p.priorExcerptSha,p.prospectiveV2ExcerptSha,p.authoritativeEvidenceSha,p.protectedHistorySha].every(v=>typeof v==='string'&&hash.test(v))||
+     ![p.sourcePublicationSha,p.previousSourceRevision].every(v=>typeof v==='string'&&commit.test(v))||p.sourcePublicationSha===p.previousSourceRevision||
+     p.priorBodyExtractorVersion!==requiredPublicExtractorVersion(p.url)||
+     !Number.isSafeInteger(p.prospectiveV2EscapedBytes)||p.prospectiveV2EscapedBytes<=2500||p.prospectiveV2EscapedBytes>10800||
+     !Array.isArray(p.priorAssessedExcerptShas)||p.priorAssessedExcerptShas.length<1||p.priorAssessedExcerptShas.length>64||
+     Array.from(p.priorAssessedExcerptShas).some(v=>typeof v!=='string'||!hash.test(v))||
+     new Set(p.priorAssessedExcerptShas).size!==p.priorAssessedExcerptShas.length||
+     !p.priorAssessedExcerptShas.includes(p.priorExcerptSha)||p.priorAssessedExcerptShas.includes(p.prospectiveV2ExcerptSha))return null;
+  return Object.freeze({...p,priorAssessedExcerptShas:Object.freeze([...p.priorAssessedExcerptShas])});
+}
+// A reviewed target remains protected even if its admission fails or the
+// one reviewed UTC day is over. Other ordinary V1 rows are not promoted.
+// The context is minted only by the code-owned config and current existing
+// scheduled scope/doc; the test fixture cannot mint production authority.
+type PilotExecutionSnapshot={
+  previous:EditorialTriage|undefined; documentVersion?:string; origin:string; now:number; budgetDay?:string;
+  inventoryComplete:boolean; heldLookupComplete:boolean|undefined; releaseLookupComplete:boolean|undefined;
+  visibleKeys:ReadonlySet<string>; blockedKeys:ReadonlySet<string>; manualHoldKeys:ReadonlySet<string>; latestReleaseAt?:number;
+};
+type PilotInput={
+  site:Identity; registeredActive:boolean; gscRegistered:boolean; now:number; budgetDay:string;
+  previous:EditorialTriage|undefined; documentVersion?:string; fullDecodedDoc?:unknown; rawEncodedFields?:Record<string,unknown>; encodedDocBytes?:number;
+  inventoryComplete:boolean; heldLookupComplete:boolean; releaseLookupComplete:boolean;
+  visibleKeys:ReadonlySet<string>; blockedKeys:ReadonlySet<string>; manualHoldKeys:ReadonlySet<string>;
+  latestReleaseAt?:number; keyForUrl:(u:string)=>string; validArticle:(u:string,o:string)=>boolean;
+  encodeField:(v:unknown)=>unknown;
+};
+export type ReviewedPilotContext=Readonly<{
+  entry:EditorialSampleCohortEntry; proof:EditorialSamplePilotProof; permitFreshNative:boolean;
+  reserveStorage:(prospective:unknown)=>boolean; snapshotIdentity:(previous:EditorialTriage|undefined,documentVersion:string|undefined,origin:string)=>boolean; snapshotMatches:(actual:PilotExecutionSnapshot)=>boolean;
+}>;
+const reviewedPilotContexts=new WeakSet<object>();
+export function isReviewedPilotContext(value:unknown):value is ReviewedPilotContext{
+  return !!value&&typeof value==='object'&&reviewedPilotContexts.has(value);
+}
+// Pure evidence validation for offline fixtures only; a fixture is never
+// registered in reviewedPilotContexts. Code-owned production wrapper below
+// is the only producer accepted by the normal scheduled triage.
+export function reviewedPilotEvidence(entry:EditorialSampleCohortEntry,input:PilotInput):ReviewedPilotContext|null{
+  const p=validateReviewedPilotProof(entry,input.keyForUrl,input.validArticle);
+  if(!p||!matchReviewedEditorialCohort(input.site,[entry],input.now))return null;
+  const previous=input.previous,key=input.keyForUrl(p.url),captured=Date.parse(previous?.capturedAt??'');
+  let permit=false,bound:number|null=null,docSnapshot:unknown,rawFieldsSnapshot:Record<string,unknown>|undefined;
+  const encodeField=input.encodeField;
+  // Bind admission to the exact already-read digest and actual complete
+  // scope from which it was minted. No caller can reuse a valid context on
+  // an altered previous row, inventory, hold, release or daily allocation.
+  // Capture plain immutable strings, not mutable caller Sets or objects.
+  const roster=(keys:ReadonlySet<string>)=>JSON.stringify([...keys].sort());
+  let snapshot:Readonly<{previous:string|undefined;visible:string;blocked:string;manual:string;version?:string;day:string;latestReleaseAt?:number;at:number;inventory:boolean;held:boolean;release:boolean}>|null=null;
+  try{snapshot=Object.freeze({previous:JSON.stringify(previous),visible:roster(input.visibleKeys),blocked:roster(input.blockedKeys),
+    manual:roster(input.manualHoldKeys),version:input.documentVersion,day:input.budgetDay,latestReleaseAt:input.latestReleaseAt,
+    at:input.now,inventory:input.inventoryComplete,held:input.heldLookupComplete,release:input.releaseLookupComplete});}catch{}
+  const snapshotIdentity=(prior:EditorialTriage|undefined,version:string|undefined,origin:string):boolean=>{
+    if(!snapshot||origin!==entry.origin||version!==snapshot.version)return false;
+    try{return JSON.stringify(prior)===snapshot.previous;}catch{return false;}
+  };
+  const snapshotMatches=(actual:PilotExecutionSnapshot):boolean=>{
+    if(!snapshot||!actual||!snapshotIdentity(actual.previous,actual.documentVersion,actual.origin)||actual.budgetDay!==snapshot.day||
+       !Number.isFinite(actual.now)||!Number.isFinite(new Date(actual.now).getTime())||actual.now<snapshot.at||
+       new Date(actual.now).toISOString().slice(0,10)!==snapshot.day||
+       actual.inventoryComplete!==snapshot.inventory||actual.heldLookupComplete!==snapshot.held||
+       actual.releaseLookupComplete!==snapshot.release||actual.latestReleaseAt!==snapshot.latestReleaseAt)return false;
+    try{return roster(actual.visibleKeys)===snapshot.visible&&
+      roster(actual.blockedKeys)===snapshot.blocked&&roster(actual.manualHoldKeys)===snapshot.manual;}catch{return false;}
+  };
+  const reserveStorage=(prospective:unknown):boolean=>{
+    if(!permit||bound===null||!rawFieldsSnapshot||!prospective||typeof prospective!=='object')return false;
+    if(!reserveV2DigestCapacity(docSnapshot,encodeField,prospective,bound))return false;
+    try{
+      const outcomes=prospective as {success:unknown;failure:unknown};
+      // Keep original raw Firestore fields untouched; value()/field() may
+      // not roundtrip representations it does not decode. Replace only the
+      // existing editorialTriage field in both exact projected outcomes.
+      return [outcomes.success,outcomes.failure].every(next=>Buffer.byteLength(JSON.stringify({
+        fields:{...rawFieldsSnapshot,editorialTriage:encodeField(next)}
+      }),'utf8')+bound!<=500_000);
+    }catch{return false;}
+  };
+  const full=input.fullDecodedDoc as {siteId?:unknown;repository?:unknown;productionUrl?:unknown;editorialTriage?:unknown}|undefined;
+  let sameDoc=false;try{sameDoc=!!full&&full.siteId===entry.siteId&&full.repository===entry.repository&&exactOrigin(full.productionUrl)===entry.origin&&JSON.stringify(full.editorialTriage)===JSON.stringify(previous);}catch{}
+  if(snapshot&&sameDoc&&input.registeredActive===true&&input.gscRegistered===true&&input.inventoryComplete===true&&input.heldLookupComplete===true&&input.releaseLookupComplete===true&&
+     input.budgetDay===p.utcDay&&new Date(input.now).toISOString().slice(0,10)===p.utcDay&&Date.parse(p.historyThroughAt)<=input.now&&
+     previous&&['sampled','partial','skipped'].includes(previous.status)&&date(previous.capturedAt)&&captured<=input.now&&input.now-captured<=2*86400000&&
+     typeof input.documentVersion==='string'&&input.documentVersion.length>0&&
+     input.fullDecodedDoc&&typeof input.fullDecodedDoc==='object'&&!Array.isArray(input.fullDecodedDoc)&&
+     input.rawEncodedFields&&typeof input.rawEncodedFields==='object'&&!Array.isArray(input.rawEncodedFields)&&
+     Number.isSafeInteger(input.encodedDocBytes)&&input.encodedDocBytes!>0&&
+     input.visibleKeys.has(key)&&!input.blockedKeys.has(key)&&!input.manualHoldKeys.has(key)&&
+     previous.queueRouting&&hasCompatibleRepairEvidence(previous.queueRouting.policyVersion)&&previous.queueRouting.rubricVersion===CLEF_REPAIR_RUBRIC&&
+     previous.queueRouting.capturedAt===previous.capturedAt&&previous.queueRouting.inventoryComplete===true&&
+     Array.isArray(previous.queueRouting.manualHoldKeys)&&!previous.queueRouting.manualHoldKeys.includes(key)&&
+     Array.isArray(previous.queueRouting.heldScoreKeys)&&!previous.queueRouting.heldScoreKeys.includes(key)&&
+     [previous.queueRouting.manualHoldKeys,previous.queueRouting.heldScoreKeys].every(list=>list.every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x))&&new Set(list).size===list.length)&&
+     Array.isArray(previous.queue)&&Array.isArray(previous.visits)&&!Object.hasOwn(previous,'samplePolicyAdmission')){
+    const q=previous.queue.filter(q=>q&&typeof q.url==='string'&&input.keyForUrl(q.url)===key);
+    const v=previous.visits.filter(v=>v&&v.key===key),routingObservation=v[0]?.routingObservation;
+    if(q.length===1&&v.length===1&&q[0].url===p.url&&q[0].observedAt===p.priorObservedAt&&
+       q[0].excerptSha===p.priorExcerptSha&&v[0].fullSha===p.priorFullSha&&v[0].pendingScoreReason===undefined&&
+       !Object.hasOwn(v[0],'lastNativeAttempt')&&!Object.hasOwn(v[0],'legacyV1')&&!Object.hasOwn(v[0],'nativeSampleReceipt')&&
+       verifiedNativeReceiptPolicy(q[0],v[0],captured)===CLEF_SAMPLE_POLICY_V1&&
+       routingObservation&&routingObservation.inventorySeenAt===previous.capturedAt&&
+       (!Object.hasOwn(routingObservation,'lastKnownReleaseAt')||
+        (typeof routingObservation.lastKnownReleaseAt==='number'&&Number.isSafeInteger(routingObservation.lastKnownReleaseAt)&&routingObservation.lastKnownReleaseAt>0&&routingObservation.lastKnownReleaseAt<=Date.parse(p.priorObservedAt)))&&
+       (input.latestReleaseAt===undefined||Number.isSafeInteger(input.latestReleaseAt)&&input.latestReleaseAt>0&&input.latestReleaseAt<=Date.parse(p.priorObservedAt))){
+      try{
+        bound=editorialV2StorageReserveBound(entry.origin,64,encodeField);
+        if(bound!==null&&bound>0&&input.encodedDocBytes!+bound<=500_000){
+          // Snapshot only the already-read bounded document. A later local
+          // mutation of the caller's object cannot shrink the capacity proof.
+          const serialized=JSON.stringify(input.fullDecodedDoc),rawSerialized=JSON.stringify({fields:input.rawEncodedFields});
+          if(Buffer.byteLength(serialized,'utf8')+bound<=500_000&&Buffer.byteLength(rawSerialized,'utf8')===input.encodedDocBytes){
+            docSnapshot=JSON.parse(serialized);rawFieldsSnapshot=JSON.parse(rawSerialized).fields;
+            permit=true;
+            permit=reserveStorage({success:previous,failure:previous});
+          }
+        }
+      }catch{/* no native; ordinary non-target V1 remains available */}
+    }
+  }
+  return Object.freeze({entry:Object.freeze({...entry,pilot:p}),proof:p,permitFreshNative:permit,reserveStorage,snapshotIdentity,snapshotMatches});
+}
+export function scheduledReviewedEditorialPilot(input:PilotInput):ReviewedPilotContext|null{
+  const entry=editorialSampleCohort(input.site,input.now);
+  if(!entry)return null;
+  const result=reviewedPilotEvidence(entry,input);
+  if(result)reviewedPilotContexts.add(result);
+  return result;
+}
+
 const admissionKeys=['version','siteId','repository','origin','revision','cutoverAt','policy','url','observedAt','scoredAt','fullSha','excerptSha','native'] as const;
 const nativeKeys=['cached','inputTokens','estimatedNeurons','requestSha','responseSha','cardinality','ordinal'] as const;
 // The admission witness is only a small projection of a real committed

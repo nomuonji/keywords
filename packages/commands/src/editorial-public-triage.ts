@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, v2ExcerptFromNormalizedBody, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
-import type { EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
+import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { exactScopeCanonical, exactQualificationCanonical } from './editorial-public-canonical.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
@@ -1186,13 +1186,14 @@ export function finalDraftSample(canonicalUrl:string, origin:string, html:string
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
   return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
 }
-async function readBounded(res:Response) {
+async function readBoundedBytes(res:Response):Promise<Buffer> {
   if(Number(res.headers.get('content-length')||0)>MAX_RESPONSE_BYTES||!res.body)throw Error('body_unavailable');
   const reader=res.body.getReader(), chunks:Uint8Array[]=[];let size=0;
   try{while(true){const r=await reader.read();if(r.done)break;size+=r.value.byteLength;if(size>MAX_RESPONSE_BYTES)throw Error('body_too_large');chunks.push(r.value);}}
   finally{await reader.cancel().catch(()=>{});}
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
+async function readBounded(res:Response) {return (await readBoundedBytes(res)).toString('utf8');}
 // Existing V1 writer can not safely process a migrated/unknown snapshot.
 export function incompatibleV1SampleHistory(previous:EditorialTriage|undefined):boolean {
   return !!previous&&(Object.hasOwn(previous,'samplePolicyDeferredCursors')||Object.hasOwn(previous,'samplePolicyDeferrals')||Object.hasOwn(previous,'samplePolicyAdmission')||(previous.queue??[]).some(q=>knownSamplePolicy(q?.samplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1)||
@@ -1217,28 +1218,50 @@ export function ambiguousV2SampleHistory(previous:EditorialTriage|undefined):boo
   }
   return false;
 }
-export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date(),draftV2?:OfflineV2Draft) {
+type OfflinePilotDraft={mode:'offline-target-pilot';context:ReviewedPilotContext};
+export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date(),draftV2?:OfflineV2Draft|OfflinePilotDraft) {
   // Private test-only integration seam. The production caller supplies no
   // fourth argument and stays on the byte-identical V1 path. Do not enable
   // before mixed reader/worker and actual full-doc storage migration review.
-  if(draftV2&&(draftV2.mode!=='offline-v2-candidate'||fetcher===fetch||!config.budgetDay))throw Error('inactive_sample_policy');
+  if(draftV2&&(!['offline-v2-candidate','offline-target-pilot'].includes(draftV2.mode)||fetcher===fetch||!config.budgetDay))throw Error('inactive_sample_policy');
+  const offlineAll=draftV2?.mode==='offline-v2-candidate'?draftV2:undefined;
   let requests=0,bytes=0,haltCause:string|undefined,transientFailures=0,spentNeurons=0;
-  const v2RunAssessed=new Set(draftV2?.previouslyAssessedExcerptShas);
+  const v2RunAssessed=new Set(offlineAll?.previouslyAssessedExcerptShas);
   // Only bounded codes, never an upstream body or URL.
   const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
+    const pilot=draftV2?.mode==='offline-target-pilot'?draftV2.context:options.reviewedPilot;
+    if(options.reviewedPilot&&(!isReviewedPilotContext(options.reviewedPilot)||draftV2||options.reviewedPilot.entry.origin!==origin||!config.budgetDay))throw Error('inactive_sample_policy');
+    if(pilot&&pilot.entry.origin!==origin)throw Error('inactive_sample_policy');
+    const mixed=!!pilot,v2Mode=!!offlineAll||mixed,targetKey=pilot?canonicalKey(pilot.proof.url):null;
+    const pilotIdentity=()=>!pilot||pilot.snapshotIdentity(previous,options.reviewedPilotDocumentVersion,origin);
+    const preserveSnapshot=():EditorialTriage=>({...(previous??{capturedAt,cursor:null,inventoryCount:0,queue:[],visits:[]}),status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_snapshot_unverified'});
+    if(!pilotIdentity())return preserveSnapshot();
+    const target=(u:string)=>!!targetKey&&canonicalKey(u)===targetKey;
     // Rollback / incompatible writer guard: a V1-only runtime cannot restore,
     // reuse, score or replace any site snapshot containing a V2 or unknown
     // sample policy, including evidence retained only in the visit ledger.
     // The ordinary unchanged V1 cohort (implicit or explicit V1) is untouched.
     // Preserve the complete previous q/visit/hold/source/cursor evidence, rather
     // than normalizing it through a reader intended for a different policy.
-    if(!draftV2&&previous&&incompatibleV1SampleHistory(previous)){
+    if(!v2Mode&&previous&&incompatibleV1SampleHistory(previous)){
       return {...previous,status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_writer_incompatible'};
     }
-    if(draftV2&&previous&&ambiguousV2SampleHistory(previous)){
+    if(v2Mode&&previous&&ambiguousV2SampleHistory(previous)){
       return {...previous,status:'skipped',attempted:0,scored:0,reused:0,reason:'ambiguous_sample_policy_history'};
+    }
+    // A configured narrow pilot must never silently downgrade another V2
+    // identity, unknown marker or cross-target receipt. Preserve the whole
+    // original snapshot rather than normalizing conflicting old data.
+    if(pilot&&previous&&(
+       (previous.queue??[]).some(q=>!target(q.url)&&knownSamplePolicy(q.samplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1)||
+       (previous.visits??[]).some(v=>v.key!==targetKey&&(knownSamplePolicy(v.samplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
+         Object.hasOwn(v,'nativeSampleReceipt')||Object.hasOwn(v,'lastNativeAttempt')||Object.hasOwn(v,'legacyV1')))||
+       (Object.hasOwn(previous,'samplePolicyAdmission')&&(!previous.samplePolicyAdmission||
+         previous.samplePolicyAdmission.siteId!==pilot.entry.siteId||previous.samplePolicyAdmission.repository!==pilot.entry.repository||
+         previous.samplePolicyAdmission.origin!==pilot.entry.origin||previous.samplePolicyAdmission.url!==pilot.proof.url)))){
+      return {...previous,status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_writer_incompatible'};
     }
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
     const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
@@ -1246,21 +1269,25 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const expectedExtractorByKey=new Map(visible.map(u=>[canonicalKey(u),requiredPublicExtractorVersion(u)]));
     const needsExtractorReview=(v:Visit)=>{const version=expectedExtractorByKey.get(v.key);return !!version&&v.bodyExtractorVersion!==version;};
     const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
+    const pilotVisible=pilot?new Set(visible.map(canonicalKey)):null;
+    const pilotPermit=()=>!!pilot&&pilot.permitFreshNative&&pilot.snapshotMatches({previous,documentVersion:options.reviewedPilotDocumentVersion,origin,now:clock().getTime(),budgetDay:config.budgetDay,
+      inventoryComplete:options.complete===true,heldLookupComplete:options.queueRouting?.heldLookupComplete,releaseLookupComplete:options.queueRouting?.releaseLookupComplete,
+      visibleKeys:pilotVisible!,blockedKeys:blocked,manualHoldKeys:options.queueRouting?.manuallyHeldKeys??new Set(),latestReleaseAt:targetKey?options.recentVerifiedAt?.get(targetKey):undefined});
     const priorCursors=previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null};
     const oldDeferred=previous?.samplePolicyDeferredCursors;
     const deferredCursors:SampleDeferredCursors={article:null,unknown:null};
-    if(draftV2&&oldDeferred)for(const lane of ['article','unknown'] as const){const current=priorCursors[lane],key=oldDeferred[lane];if(current&&typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)&&key===canonicalKey(current))deferredCursors[lane]=key;}
+    if(v2Mode&&oldDeferred)for(const lane of ['article','unknown'] as const){const current=priorCursors[lane],key=oldDeferred[lane];if(current&&typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)&&key===canonicalKey(current))deferredCursors[lane]=key;}
     const finish=(result:EditorialTriage)=>options.queueRouting?
       prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&(options.queueRouting||!blocked.has(canonicalKey(u)))&&(options.complete===false||valid.has(canonicalKey(u)));
-    const queue=(previous?.queue??[]).filter(q=>allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt)) );
-    const visits=(previous?.visits??[]).filter(v=>Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key)));
+    const queue=(previous?.queue??[]).filter(q=>(pilot&&target(q.url))||(allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))) );
+    const visits=(previous?.visits??[]).filter(v=>(pilot&&v.key===targetKey)||(Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key))));
     // Restore previously evicted queue entries from the retained per-URL score ledger.
     const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
-    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{}),...((v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1||v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2)?{samplePolicyVersion:v.samplePolicyVersion}:{})});}
+    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k)||pilot&&target(u))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{}),...((v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1||v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2)?{samplePolicyVersion:v.samplePolicyVersion}:{})});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
-    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,scoreRequestAttemptsByCardinality:[0,0,0,0],releasePrioritySingletonAttempts:0,releasePrioritySingletonScored:0,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits,...(draftV2&&(deferredCursors.article||deferredCursors.unknown)?{samplePolicyDeferredCursors:deferredCursors}:{})};
+    const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,scoreRequestAttemptsByCardinality:[0,0,0,0],releasePrioritySingletonAttempts:0,releasePrioritySingletonScored:0,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits,...(v2Mode&&(deferredCursors.article||deferredCursors.unknown)?{samplePolicyDeferredCursors:deferredCursors}:{}),...(pilot&&previous?.samplePolicyAdmission?{samplePolicyAdmission:previous.samplePolicyAdmission}:{})};
     if(editorialRequiresLocalReview(origin))return finish({...base,reason:'local_or_sanitized_review_required'});
     if(config.freeOnly!=='confirmed-free'||!config.tokenProvider)return finish({...base,reason:'free_ai_configuration_unavailable'});
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
@@ -1269,7 +1296,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const rotationVisits=visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&
       ((options.queueRouting&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC)||needsExtractorReview(v))?
       {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v);
-    const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors,draftV2?deferredCursors:undefined);
+    const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors,v2Mode?deferredCursors:undefined);
     // A verified release may leave the bounded, portfolio-wide Task feed before
     // its page gets a post-release slot. Use already retained positive receipts,
     // not the absence of a Task, to fill the same half-batch priority allowance.
@@ -1293,7 +1320,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const selected=priorityKeys.size?[
       ...prioritized.filter(u=>priorityKeys.has(canonicalKey(u))),
       ...selectEligible(eligible.filter(u=>!priorityKeys.has(canonicalKey(u))),base.cursor,
-        rotationVisits,at,limit-priorityKeys.size,base.routeCursors,draftV2?deferredCursors:undefined).selected,
+        rotationVisits,at,limit-priorityKeys.size,base.routeCursors,v2Mode?deferredCursors:undefined).selected,
     ]:selection.selected;
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
@@ -1328,6 +1355,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const code=error instanceof Error?error.message:'';
             return {ok:false,failure:code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error'};
           }
+          if(pilot&&target(url)&&policy===CLEF_SAMPLE_POLICY_V2&&!exactScopeCanonical(html,url))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,policy);
           return body?{ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:{ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
         }catch(error){
@@ -1335,10 +1363,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         }
       }));
     };
-    if(draftV2){
-      // D's mixed-policy routing finalizer now runs on the committed prefix.
-      // This branch is still offline only; no production caller activates it.
+    if(v2Mode){
+      // Normal rotation is shared. Only the one reviewed target may enter
+      // the staged V2 singleton; all other selected rows stay standard V1.
       const assessed=v2RunAssessed;
+      if(pilot)for(const sha of pilot.proof.priorAssessedExcerptShas)assessed.add(sha);
       for(const v of visits)for(const h of [v.excerptSha,v.legacyV1?.excerptSha,v.lastNativeAttempt?.excerptSha])if(h)assessed.add(h);
       for(const q of queue)if(q.excerptSha)assessed.add(q.excerptSha);
       const rawOldVisits=previous?.visits??[],rawOldQueue=previous?.queue??[];
@@ -1360,16 +1389,23 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         return {...old,key,at:capturedAt,unavailable:true,pendingScoreReason:old?.fullSha!==s.fullSha?'content_changed':'rubric_unconfirmed',
           lastNativeAttempt:{at:capturedAt,fullSha:s.fullSha,excerptSha:s.excerptSha,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2,outcome:cachedUnknown?'cached_unknown':'uncertain'}};
       };
-      for(let offset=0;offset<selected.length;){
-        if(stopCause()){reason='run_budget_or_provider_stop';break;}
-        const releasePriority=priorityKeys.has(canonicalKey(selected[offset]));
-        const batch=selected.slice(offset,offset+(releasePriority?1:MAX_PAGES));offset+=batch.length;
+      const witness=(s:NativeSample,v:Visit):EditorialSampleAdmission=>({version:1,siteId:pilot!.entry.siteId,repository:pilot!.entry.repository,origin:pilot!.entry.origin,revision:pilot!.entry.revision,cutoverAt:pilot!.entry.cutoverAt,policy:CLEF_SAMPLE_POLICY_V2,url:s.url,observedAt:v.at,scoredAt:v.scoredAt!,fullSha:s.fullSha,excerptSha:s.excerptSha,native:v.nativeSampleReceipt!});
+      const runV2Segment=async(segment:string[]):Promise<boolean>=>{
+      for(let offset=0;offset<segment.length;){
+        if(stopCause()){reason='run_budget_or_provider_stop';return false;}
+        const releasePriority=priorityKeys.has(canonicalKey(segment[offset]));
+        const batch=segment.slice(offset,offset+(releasePriority?1:MAX_PAGES));offset+=batch.length;
         const fetched=await fetchWindow(batch,CLEF_SAMPLE_POLICY_V2);base.attempted+=batch.length;
         const stages:NativePrefixStage<NativeSample,LocalStage>[]=[];
         const windowSeen=new Set(assessed);
         for(let i=0;i<batch.length;i++){
           const u=batch[i],s=fetched[i],key=canonicalKey(u),old=history.get(key),q=qmap.get(key);
           if(s.ok===false){renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;stages.push({kind:'local',outcome:{kind:'render_miss',url:u,failure:s.failure}});continue;}
+          if(pilot&&(s.url!==pilot.proof.url||s.fullSha!==pilot.proof.priorFullSha||s.excerptSha!==pilot.proof.prospectiveV2ExcerptSha||
+             jsonTextBytes(s.excerpt)!==pilot.proof.prospectiveV2EscapedBytes||
+             !pilotPermit()||editorialBudgetDay(clock())!==pilot.proof.utcDay)){
+            stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state'}});continue;
+          }
           const vCount=rawOldVisits.filter(v=>v.key===key).length,qCount=rawOldQueue.filter(r=>canonicalKey(r.url)===key).length;
           // Exact old q/visit authority is not synthesized from a restored q.
           const actualOldQ=qCount===1?q:undefined;
@@ -1393,9 +1429,16 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           // failure tuples before invoking the provider. This is a pure
           // callback over already-read state, not another database request.
           const worstSuccess=new Map(history),worstQueue=new Map(qmap),worstFailure=new Map(history);
-          for(let ordinal=0;ordinal<group.length;ordinal++){const s=group[ordinal];const r=newRows(s,{valueRisk:0.12345678901234567,claimRisk:0.12345678901234567,native:{cached:false,inputTokens:9007199254740991,estimatedNeurons:0.0000012345678901234567,requestSha:'f'.repeat(64),responseSha:'f'.repeat(64),cardinality:group.length,ordinal}},capturedAt);worstSuccess.set(r.key,r.v);worstQueue.set(r.key,r.q);worstFailure.set(r.key,failedVisit(s,true));}
+          let prospectiveAdmission:EditorialSampleAdmission|undefined;
+          for(let ordinal=0;ordinal<group.length;ordinal++){const s=group[ordinal];const r=newRows(s,{valueRisk:0.12345678901234567,claimRisk:0.12345678901234567,native:{cached:false,inputTokens:9007199254740991,estimatedNeurons:0.0000012345678901234567,requestSha:'f'.repeat(64),responseSha:'f'.repeat(64),cardinality:group.length,ordinal}},capturedAt);worstSuccess.set(r.key,r.v);worstQueue.set(r.key,r.q);worstFailure.set(r.key,failedVisit(s,true));if(pilot)prospectiveAdmission=witness(s,r.v);}
           let capacity=false;
-          try{capacity=draftV2.reserveStorage(origin,{success:{...base,queue:[...worstQueue.values()],visits:[...worstSuccess.values()]},failure:{...base,queue:[...qmap.values()],visits:[...worstFailure.values()]}})===true;}catch{}
+          try{
+            const success={...base,queue:[...worstQueue.values()],visits:[...worstSuccess.values()],...(prospectiveAdmission?{samplePolicyAdmission:prospectiveAdmission}:{})};
+            const failure={...base,queue:[...qmap.values()],visits:[...worstFailure.values()]};
+            capacity=pilot?pilotPermit()&&group.length===1&&group[0].url===pilot.proof.url&&
+              pilot.reserveStorage({success:finish(success),failure:finish(failure)}):
+              offlineAll!.reserveStorage(origin,{success,failure})===true;
+          }catch{}
           if(!capacity){
             localStopCause='digest_capacity_unverified';return {kind:'unattempted' as const,reason:localStopCause};
           }
@@ -1408,23 +1451,25 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           // OIDC may have crossed the UTC boundary. No native group has
           // started yet; record neither request count nor pending visits.
           if(stopCause()||!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=stopCause()??'editorial_daily_budget';return {kind:'unattempted' as const,reason:haltCause};}
+          if(!pilotIdentity())return {kind:'unattempted' as const,reason:'sample_policy_snapshot_unverified'};
+          if(pilot&&!pilotPermit())return {kind:'unattempted' as const,reason:'sample_policy_scope_changed'};
           requests++;bytes+=size;spentNeurons+=EDITORIAL_REQUEST_RESERVE;
+          for(const sample of group)assessed.add(sample.excerptSha);
           const count=base.scoreRequestAttemptsByCardinality!;count[group.length-1]=(count[group.length-1]??0)+1;
           if(releasePriority)base.releasePrioritySingletonAttempts!++;
           try{
             const res=await fetcher(PORTAL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body});
             if(!res.ok){
               const allowedReasons=new Set(['FREE_CONFIGURATION_REQUIRED','FREE_LIMIT_OR_RATE_LIMIT','PROVIDER_UNAVAILABLE','INVALID_PROVIDER_RESPONSE','BUSY','INVALID_OR_UNSANITIZED_INPUT','INPUT_LIMIT','run_budget','busy']);let code='';
-              try{const raw=await res.json();const candidate=raw?.reason??raw?.error;if(typeof candidate==='string'&&allowedReasons.has(candidate))code=candidate;}catch{}
+              try{const raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(await readBoundedBytes(res)));const candidate=raw?.reason??raw?.error;if(typeof candidate==='string'&&allowedReasons.has(candidate))code=candidate;}catch{}
               const error='portal_http_'+res.status+(code?'_'+code:'');
               if(res.status===503&&['PROVIDER_UNAVAILABLE','BUSY','INVALID_PROVIDER_RESPONSE'].includes(code)){transientFailures++;if(transientFailures>=2)haltCause=error;}
               else if([401,402,403,429,503].includes(res.status))haltCause=error;
               return {kind:'attempted_failure' as const,reason:error};
             }
             const reject=(reason:string,cachedUnknown=false)=>{haltCause=reason;return {kind:'attempted_failure' as const,reason,cachedUnknown};};
-            const responseBytes=Buffer.from(await res.arrayBuffer());
-            let json:any;
-            try{if(responseBytes.byteLength>MAX_RESPONSE_BYTES)return reject('invalid_portal_response');json=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(responseBytes));}catch{return reject('invalid_portal_response');}
+            let responseBytes:Buffer,json:any;
+            try{responseBytes=await readBoundedBytes(res);json=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(responseBytes));}catch{return reject('invalid_portal_response');}
             const answers=json?.results;
             if(!Array.isArray(answers)||answers.length!==group.length||Array.from(answers).some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1)))return reject('invalid_portal_response');
             if(!isNativeRepairRubric(json))return reject('rubric_unconfirmed');
@@ -1446,14 +1491,14 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           }catch{haltCause='portal_or_oidc_unavailable';return {kind:'attempted_failure' as const,reason:haltCause};}
         };
         const prefix=await runStagedNativePrefix(stages,attempt,local=>{
-          if(local.kind==='render_miss'){const old=history.get(canonicalKey(local.url));remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
+          if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
           if(local.kind==='no_send'){
             samplePolicyDeferrals[local.reason]=(samplePolicyDeferrals[local.reason]??0)+1;
             const s=local.sample,key=canonicalKey(s.url),old=history.get(key);
             // This exact source observation proved changed full text with an
             // already assessed excerpt. Preserve the old timestamp/risk and
             // grade as history; mark pending without starting a new cooldown.
-            if(old?.excerptSha===s.excerptSha&&old.fullSha!==s.fullSha)history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
+            if(old&&old.fullSha!==s.fullSha&&(pilot||old.excerptSha===s.excerptSha))history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
             return;
           }
           const s=local.sample,k=canonicalKey(s.url),old=history.get(k)!,q=qmap.get(k)!;
@@ -1462,31 +1507,51 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           remember(s.url,{...old});
           qmap.set(k,{...q,observedAt:capturedAt});base.reused!++;
         },(group,answers)=>{
-          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);}
+          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);}
           base.scored+=group.length;if(releasePriority)base.releasePrioritySingletonScored!+=group.length;
         },(group,failure)=>{
           for(const s of group){history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
         },i=>{const stage=stages[i];advance(batch[i],stage.kind==='local'&&stage.outcome.kind==='no_send');});
-        if(prefix.reason){reason=prefix.reason;break;}
+        if(prefix.reason){reason=prefix.reason;return false;}
       }
+      return true;
+      };
+      if(pilot){
+        for(let i=0;i<selected.length;){
+          if(stopCause()){reason='run_budget_or_provider_stop';break;}
+          if(target(selected[i])){
+            const u=selected[i++];
+            if(!pilotPermit()||u!==pilot.proof.url||editorialBudgetDay(clock())!==pilot.proof.utcDay||reason==='rubric_unconfirmed'){
+              samplePolicyDeferrals.ambiguous_prior_state=(samplePolicyDeferrals.ambiguous_prior_state??0)+1;advance(u,true);continue;
+            }
+            if(!await runV2Segment([u]))break;
+          }else{
+            const start=i;while(i<selected.length&&!target(selected[i]))i++;
+            if(!await runV1Segment(selected.slice(start,i)))break;
+          }
+        }
+      }else await runV2Segment(selected);
+      if(!pilotIdentity())return preserveSnapshot();
       const done=base.scored+(base.reused??0);
       return finish({...base,status:reason?(done?'partial':'failed'):done===selected.length?'sampled':'partial',cursor,routeCursors,
         queue:[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url)),
         visits:[...history.values()].sort((a,b)=>b.at.localeCompare(a.at)),
         // A null pair clears the previous lane marker; it is not a visit,
         // score, hold or authority. Keep this diagnostic bounded to two keys.
-        samplePolicyDeferredCursors:{...deferredCursors},...(Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferrals}:{}),
+        ...(offlineAll||previous&&Object.hasOwn(previous,'samplePolicyDeferredCursors')||deferredCursors.article||deferredCursors.unknown||Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferredCursors:{...deferredCursors}}:{}),...(Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferrals}:{}),
         ...(Object.keys(renderDiagnostics).length?{renderDiagnostics}:{}),...((localStopCause??stopCause())?{stopCause:localStopCause??stopCause()}:{}),...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
     }
-    for(let offset=0;offset<selected.length;){
-      if(stopCause()){reason='run_budget_or_provider_stop';break;}
-      // Verified recent releases form a bounded prefix of selected URLs.
+
+    async function runV1Segment(segment:string[]):Promise<boolean>{
+    for(let offset=0;offset<segment.length;){
+      if(stopCause()){reason='run_budget_or_provider_stop';return false;}
+      // Verified recent releases form a bounded prefix of segment URLs.
       // When a changed prefix page actually needs a new score, use the same
       // one-excerpt input as the editing check. This is not another check:
       // exact-text reuse below still wins, and all ordinary pages stay packed.
-      const releasePriority=priorityKeys.has(canonicalKey(selected[offset]));
+      const releasePriority=priorityKeys.has(canonicalKey(segment[offset]));
       const width=releasePriority?1:MAX_PAGES;
-      const batch=selected.slice(offset,offset+width-samples.length);
+      const batch=segment.slice(offset,offset+width-samples.length);
       offset+=batch.length;sinceReceipt.push(...batch);
       const fetched=await fetchWindow(batch,CLEF_SAMPLE_POLICY_V1);
       base.attempted+=batch.length;
@@ -1512,17 +1577,17 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       }
       // Flush a short tail, and retain the old small-batch opportunity near
       // the byte cap rather than holding it for a request that might not fit.
-      if(!releasePriority&&samples.length>0&&samples.length<MAX_PAGES&&offset<selected.length&&bytes+16000<=MAX_INPUT_BYTES)continue;
+      if(!releasePriority&&samples.length>0&&samples.length<MAX_PAGES&&offset<segment.length&&bytes+16000<=MAX_INPUT_BYTES)continue;
       if(samples.length){
         const body=JSON.stringify({nonSensitive:true,excerpts:samples.map(s=>s.excerpt)}),size=Buffer.byteLength(body);
-        if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';localStopCause=size>16000?'request_body_size':'remaining_input_bytes';break;}
-        if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=reason='editorial_daily_budget';break;}
+        if(size>16000||bytes+size>MAX_INPUT_BYTES){reason='run_budget';localStopCause=size>16000?'request_body_size':'remaining_input_bytes';return false;}
+        if(config.budgetDay&&!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=reason='editorial_daily_budget';return false;}
         requests++;bytes+=size;spentNeurons+=EDITORIAL_REQUEST_RESERVE;
         const attemptsBySize=base.scoreRequestAttemptsByCardinality!;
         attemptsBySize[samples.length-1]=(attemptsBySize[samples.length-1]??0)+1;
         if(releasePriority)base.releasePrioritySingletonAttempts!++;
         try{
-          const token=await config.tokenProvider();
+          const token=await config.tokenProvider!();
           const res=await fetcher(PORTAL,{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{authorization:'Bearer '+token,'content-type':'application/json'},body});
           if(!res.ok){
             // Only fixed reason codes are persisted; never store response bodies or credentials.
@@ -1536,10 +1601,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
               transientFailures++;
               if(transientFailures>=2)haltCause=reason;
             }else if([401,402,403,429,503].includes(res.status))haltCause=reason;
-            break;
+            return false;
           }
           const json=await res.json(),answers=json?.results;
-          if(json?.mode!=='advisory'||json?.advisoryOnly!==true||!Array.isArray(answers)||answers.length!==samples.length||answers.some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))){reason='invalid_portal_response';break;}
+          if(json?.mode!=='advisory'||json?.advisoryOnly!==true||!Array.isArray(answers)||answers.length!==samples.length||answers.some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1))){reason='invalid_portal_response';return false;}
           const rubric=options.queueRouting&&isNativeRepairRubric(json)?CLEF_REPAIR_RUBRIC:undefined;
           for(let i=0;i<samples.length;i++){
             const s=samples[i];
@@ -1562,16 +1627,19 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // missing metering never refunds the reservation.
             if(Number.isSafeInteger(json.inputTokens)&&json.inputTokens>=0)spentNeurons+=Math.max(json.estimatedNeurons,json.inputTokens*3455/1_000_000)-EDITORIAL_REQUEST_RESERVE;
           }
-        }catch{haltCause=reason='portal_or_oidc_unavailable';break;}
+        }catch{haltCause=reason='portal_or_oidc_unavailable';return false;}
       }
       // Priority revisits must not jump the ordinary rotation cursor.
       for(const u of sinceReceipt){
         if(priorityKeys.has(canonicalKey(u)))continue;
         cursor=u;
-        const lane=articleRoute(u);if(lane!=='utility')routeCursors[lane]=u;
+        const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;if(mixed)deferredCursors[lane]=null;}
       }
       samples.length=0;sinceReceipt.length=0;
     }
+      return true;
+    }
+    await runV1Segment(selected);
     const sorted=[...qmap.values()].sort((a,b)=>b.valueRisk-a.valueRisk||b.claimRisk-a.claimRisk||a.url.localeCompare(b.url));
     const latest=[...history.values()].sort((a,b)=>b.at.localeCompare(a.at));
     const done=base.scored+(base.reused??0);
