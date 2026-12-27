@@ -303,7 +303,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 {
  const site='https://omiyage.antonbase.com',url=site+'/blog/2026-08-26-reader-fixture/',marker='omiyage-blog-body-v1';
  const disclosure='This page may contain affiliate links. If OMIYAGE can earn a commission from a link, the link is treated as sponsored and the purchase does not cost you more. A commercial link does not mean OMIYAGE personally bought, tested, or endorses the product unless the article explicitly documents that experience.';
- const hero='<header class="article-hero"><div class="container container--narrow"><nav class="breadcrumb">BREADCRUMB-NOISE</nav><h1 class="article-hero__title">Current article title</h1><div class="byline">B by the OMIYAGE Editorial Desk August 26, 2026 · Filed in Gifts</div></div><div class="container"><figure class="article__hero-img"><img src="/photo.jpg" alt="Photo"><figcaption>Photo credit · Illustrative photo, not the exact product described</figcaption></figure></div></header>';
+ const hero='<header class="article-hero"><div class="container container--narrow"><nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">Home</a> <span>/</span> <a href="/blog/category/gifts/">Gifts</a> <span>/</span> <span>Current article title</span></nav><h1 class="article-hero__title">Current article title</h1><div class="byline">B by the OMIYAGE Editorial Desk August 26, 2026 · Filed in Gifts</div></div><div class="container"><figure class="article__hero-img"><img src="/photo.jpg" alt="Photo"><figcaption>Photo credit · Illustrative photo, not the exact product described</figcaption></figure></div></header>';
  const prose='<p>'+sample+'</p><h2>Real reader decision</h2><p>Specific product budget and a practical limitation.</p><div class="product"><p>Real product information</p><a href="https://example.org">Buy on Amazon</a></div><div class="disclosure">'+disclosure+'</div><div class="tags"><a href="/blog/tag/Gifts/">#Gifts</a></div>';
  const canonical='<link rel="canonical" href="'+url+'">';
  const html='<!doctype html><html><head>'+canonical+'</head><body><header class="site-header">SITE-NOISE</header><main id="main"><article>'+hero+'<div class="section section--tight"><div class="container container--narrow article-body">'+prose+'</div></div></article></main><footer>FOOTER-NOISE</footer></body></html>';
@@ -320,6 +320,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  html.replace(canonical,'<!-- <link rel="canonical" href="https://example.org/"> -->'+canonical),
  html.replace(canonical,'<LINK REL="CANONICAL" HREF="'+url+'">')
  ])assert.deepEqual(finalDraftSample(url,site,valid),current);
+ assert.notEqual(finalDraftSample(url,site,html.replace('<p>'+sample+'</p>','<p>New reader instruction.</p><p>'+sample+'</p>'))?.fullSha,current.fullSha);
  assert.equal(requiredPublicExtractorVersion(url),marker);
  assert.equal(requiredPublicExtractorVersion(url.slice(0,-1)),marker);
  assert.equal(finalDraftSample(url.slice(0,-1),site,html),null);
@@ -352,6 +353,20 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    html.replace('</article>','</article><article><h1>Related card</h1><p>'+sample+'</p></article>'),
    html.replace('<h2>Real reader decision</h2>','<h1>Extra heading</h1><h2>Real reader decision</h2>'),
    html.replace('<p>'+sample+'</p>','<aside><p>Unknown hidden safety information</p></aside><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<nav><p>Unknown safety instruction.</p></nav><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<footer><p>Unknown safety instruction.</p></footer><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<form><p>Unknown reader instruction.</p><button>Continue</button></form><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<textarea>Unknown reader instruction.</textarea><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<iframe src="https://example.org"></iframe><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<svg><text>Unknown reader instruction.</text></svg><p>'+sample+'</p>'),
+   html.replace('<p>'+sample+'</p>','<script>const extra="unknown";</script><p>'+sample+'</p>'),
+   html.replace('aria-label="Breadcrumb"','aria-label="Unknown"'),
+   html.replace('<span>Current article title</span>','<span>Different title or warning</span>'),
+   html.replace('<span>Current article title</span>','<p>Extra product safety information</p><span>Current article title</span>'),
+   html.replace('<span>Current article title</span>','Extra warning <span>Current article title</span>'),
+   html.replace('<a href="/blog/category/gifts/">Gifts</a>','<a href="/blog/category/gifts/">Unrelated warning</a>'),
+   html.replace('</nav>','</nav><nav class="breadcrumb"><p>Extra instructions</p></nav>'),
+   html.replace('<p>'+sample+'</p>','<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/">Home</a><span>/</span><span>Current article title</span></nav><p>'+sample+'</p>'),
    html.replace(disclosure,'Different unsupported disclosure'),
    html.replace('<p>'+sample+'</p>','<p title="hidden > SECRET"> '+sample+'</p>'),
    html.replace('<p>'+sample+'</p>','<p title="unclosed > SECRET '+sample+'</p>'),
