@@ -15,7 +15,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, line);
 });
 import {
-  activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
+  activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, settledLiteralFailureAge, LITERAL_FAILURE_MAX_SKIP_MS, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
   legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
@@ -341,7 +341,8 @@ export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias
     return 'pending';
   }
   // Skip only redundant routine probes of a *proved* identical release.
-  // The existing daily sweep, exact manual verification and immediate path
+  // The existing daily sweep, exact manual verification, immediate path and
+  // a selected task whose actual receipt reached the 48h max skip age
   // always retain ordinary checking, including same-release catch-up.
   const canBindLiteralFailure = (candidate:SeoTaskRecord) => Array.isArray(candidate.history)
     && candidate.history.every(h=>h&&typeof h.event==='string')
@@ -414,10 +415,15 @@ export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias
     const boundFailure = detail==='public_acceptance_text_missing' && nextStatus==='failed' && canBindLiteralFailure(task) && canBindLiteralFailure(current)
       ? boundLiteralFailureDetail(current,site,deployed) : null;
     const persistedDetail = boundFailure ?? detail;
-    if (current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== persistedDetail
+    const checkedAt = new Date().toISOString();
+    const age = boundFailure!==null ? settledLiteralFailureAge(current,site,deployed,Date.parse(checkedAt)) : null;
+    // Only an actual fresh failed probe renews an otherwise identical receipt
+    // after the hard skip deadline. Daily checks before that do not add writes.
+    const renewSettled = age!==null&&age>=LITERAL_FAILURE_MAX_SKIP_MS;
+    if (renewSettled || current.deploymentVerification.status !== nextStatus || current.deploymentVerification.detail !== persistedDetail
       || (boundFailure!==null&&(current.deploymentVerification.deployedCommitSha!==deployed.sha||current.deploymentVerification.productionUrl!==site.productionUrl))) {
       await seoTaskUpdate({ id: task.id, expectedRevision: current.revision,
-        deploymentVerification: { status: nextStatus, checkedAt: new Date().toISOString(), productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: persistedDetail }
+        deploymentVerification: { status: nextStatus, checkedAt, productionUrl: site.productionUrl, deployedCommitSha: deployed.sha, detail: persistedDetail }
       });
     }
     console.log(`${task.id}: deployment exists but publication check failed: ${detail}`);

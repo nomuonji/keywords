@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
-import { activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
+import { activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, settledLiteralFailureAge, LITERAL_FAILURE_MAX_SKIP_MS, matchingPagesProject, boundLegacyPagesOrigin, legacyPagesHtmlTarget, completedProductionPagesDeployment, duePublicationBatch, isExactPublicationDispatch, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget } from './seo-publication-evidence.js';
 
 const repo = {name:'job-world',source:{type:'github',config:{owner:'nomuonji',repo_name:'job-world'}},domains:['job.antonbase.com']};
 const whisky = {name:'whisky-en',source:{type:'github',config:{owner:'nomuonji',repo_name:'whisky-media-en'}},domains:['whisky-en.antonbase.com']};
@@ -552,18 +552,34 @@ console.log('Publication link acceptance matches actual anchors and generated CI
 const settledSite={id:'settled-site',status:'active',repository:'example/private-repo',productionUrl:'https://docs.example.org/',deploymentProvider:'cloudflare_pages'};
 const settledUrl=settledSite.productionUrl+'article/';
 const settledTask={id:'settled-task',siteId:settledSite.id,repo:settledSite.repository,status:'completed',completedAt:'2026-01-02T00:00:00.000Z',
-  resultCommitSha:sha,executionClaim:null,gitOperationCheckpoint:{phase:'handed_off'},targetUrls:[settledUrl],
+  resultCommitSha:sha,executionClaim:null,gitOperationCheckpoint:{phase:'handed_off'},deliveryHandoff:{state:'merged'},targetUrls:[settledUrl],
   acceptanceChecks:[{url:settledUrl,containsText:'from the date of manufacture',internalLinks:[]}],
   deploymentVerification:{status:'failed',checkedAt:'2026-01-04T00:00:00.000Z',productionUrl:settledSite.productionUrl,
     deployedCommitSha:sha,detail:'public_acceptance_text_missing'}};
 const pagesRelease={sha,at:'2026-01-03T00:00:00.123456Z',pagesDeploymentId:'11111111-1111-4111-8111-111111111111'};
-const nextSweep=Date.parse('2026-01-06T00:00:00Z');
+const nextSweep=Date.parse('2026-01-05T00:00:00Z');
 const detail=boundLiteralFailureDetail(settledTask,settledSite,pagesRelease)!;
 assert.match(detail,/^public_acceptance_text_missing; pagesDeployment=[a-f0-9-]+; deployedAt=2026-01-03T00:00:00\.123456000Z; scope=[a-f0-9]{64}$/);
 assert.equal(unchangedSettledLiteralFailure(settledTask,settledSite,pagesRelease,nextSweep),false,'legacy record lacks bound release');
 const storedFailure={...settledTask,deploymentVerification:{...settledTask.deploymentVerification,detail}};
 assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,nextSweep),true);
 assert.equal(storedFailure.deploymentVerification.status,'failed');
+const lastRealCheck=Date.parse(storedFailure.deploymentVerification.checkedAt);
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS-1),true);
+assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS),false);
+assert.equal(settledLiteralFailureAge(storedFailure,settledSite,pagesRelease,lastRealCheck+LITERAL_FAILURE_MAX_SKIP_MS),LITERAL_FAILURE_MAX_SKIP_MS);
+// Daily 04:13 can rotate onto exactly the same half for 24 stable due tasks.
+// Even those never chosen by daily must not be skipped when ordinary selects them
+// beyond the actual receipt age limit. The bounded batch itself is unchanged.
+const dailyClock=Date.parse('2026-01-05T04:13:00Z');
+const rotation24=Array.from({length:24},(_,i)=>{
+ const t={...settledTask,id:'rotation-'+String(i).padStart(2,'0')};
+ return {...t,deploymentVerification:{...t.deploymentVerification,detail:boundLiteralFailureDetail(t,settledSite,pagesRelease)!}};
+});
+const firstDaily=duePublicationBatch(rotation24,dailyClock,12),secondDaily=duePublicationBatch(rotation24,dailyClock+86_400_000,12);
+assert.deepEqual(firstDaily.map(t=>t.id),secondDaily.map(t=>t.id));
+const routine=duePublicationBatch(rotation24,dailyClock+86_400_000+2*60*60*1000,12);
+assert.equal(routine.every(t=>!firstDaily.some(d=>d.id===t.id)&&!unchangedSettledLiteralFailure(t,settledSite,pagesRelease,dailyClock+86_400_000+2*60*60*1000)),true);
 assert.equal(unchangedSettledLiteralFailure(storedFailure,settledSite,{...pagesRelease,at:'2026-01-03T00:00:00.123456000+00:00'},nextSweep),true);
 for(const changed of [
   {...pagesRelease,pagesDeploymentId:'22222222-2222-4222-8222-222222222222'},

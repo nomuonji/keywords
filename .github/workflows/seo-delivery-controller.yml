@@ -188,5 +188,6 @@ jobs:
           # Only the ordinary 2h sweep may skip a previously proved identical
           # Pages release with an unchanged literal failure. Daily 04:13 UTC,
           # exact/manual and push checks retain the ordinary recovery path.
+          # Even ordinary sweeps never defer beyond the 48h real-check age.
           SEO_PUBLICATION_DEFER_UNCHANGED_FAILURE: ${{ github.event_name == 'schedule' && github.event.schedule == '17 */2 * * *' }}
         run: npx tsx scripts/seo-publication-verifier.ts

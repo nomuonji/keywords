@@ -107,14 +107,14 @@ function exactUtcInstant(raw:unknown):string|null{
 }
 type LiteralFailureTask = {
   id:string; siteId:string; repo:string; status:string; completedAt?:string|null; resultCommitSha:string|null;
-  executionClaim?:unknown; gitOperationCheckpoint?:{phase:string}|null;
+  executionClaim?:unknown; gitOperationCheckpoint?:{phase:string}|null; deliveryHandoff?:{state:string};
   targetUrls:readonly string[]; acceptanceChecks?:readonly {url:string;containsText:string;internalLinks:readonly string[]}[];
   deploymentVerification:{status:string;checkedAt?:string|null;productionUrl?:string|null;deployedCommitSha?:string|null;detail:string;legacyPagesAliasBinding?:unknown};
 };
 type LiteralFailureSite = {id:string;status:string;repository:string;productionUrl:string;deploymentProvider:string};
 export function boundLiteralFailureDetail(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof):string|null{
   if(task.status!=='completed'||!task.id||task.siteId!==site.id||site.status!=='active'||site.repository!==task.repo||
-     site.deploymentProvider!=='cloudflare_pages'||task.executionClaim!==null||
+     site.deploymentProvider!=='cloudflare_pages'||task.executionClaim!==null||task.deliveryHandoff?.state!=='merged'||
      (task.gitOperationCheckpoint!==null&&task.gitOperationCheckpoint?.phase!=='handed_off')||
      !exactUtcInstant(task.completedAt)||!(/^[a-f0-9]{40}$/.test(task.resultCommitSha??''))||
      !/^[a-f0-9]{40}$/.test(deployed.sha)||!pagesId(deployed.pagesDeploymentId)||
@@ -134,14 +134,21 @@ export function boundLiteralFailureDetail(task:LiteralFailureTask,site:LiteralFa
     return LITERAL_FAILURE+'; pagesDeployment='+deployed.pagesDeploymentId+'; deployedAt='+deployedAt+'; scope='+scope;
   }catch{return null;}
 }
-export function unchangedSettledLiteralFailure(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof,now:number):boolean{
+export const LITERAL_FAILURE_MAX_SKIP_MS = 48 * 60 * 60 * 1000;
+export function settledLiteralFailureAge(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof,now:number):number|null{
   const receipt=task.deploymentVerification;
   if(receipt.status!=='failed'||receipt.productionUrl!==site.productionUrl||
-     receipt.deployedCommitSha!==deployed.sha||!Number.isFinite(now))return false;
+     receipt.deployedCommitSha!==deployed.sha||!Number.isFinite(now))return null;
   const checked=exactUtcInstant(receipt.checkedAt),at=exactUtcInstant(deployed.at);
-  if(!checked||!at||at>checked||Date.parse(checked)>now)return false;
+  if(!checked||!at||at>checked||Date.parse(checked)>now)return null;
   const expected=boundLiteralFailureDetail(task,site,deployed);
-  return expected!==null&&receipt.detail===expected;
+  return expected!==null&&receipt.detail===expected?now-Date.parse(checked):null;
+}
+export function unchangedSettledLiteralFailure(task:LiteralFailureTask,site:LiteralFailureSite,deployed:ProductionProof,now:number):boolean{
+  const age=settledLiteralFailureAge(task,site,deployed,now);
+  // A daily fixed slot can miss the same half of a rotating backlog forever.
+  // Do not suppress any selected task once its last real check is 48h old.
+  return age!==null&&age<LITERAL_FAILURE_MAX_SKIP_MS;
 }
 
 type PublicationAttemptIdentity = {
