@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type {ReportScopeDiagnostic} from './editorial-site-worklist.js';
 import { readCompletePagesProjects, type PagesResultInfo } from './cloudflare-pages-pagination.js';
 
 const entityId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
@@ -201,7 +202,8 @@ async function resolveProject(site: SiteTarget) {
 // Scope-only legacy Pages alias identity. Uses the existing Pages read credential
 // and complete bounded pagination; never calls a deployment/write endpoint.
 // This does not attest a Task's historical release or any Clef score.
-export async function readCloudflarePagesAliasScope(repository:string,productionHost:string,aliasHost:string,signal:AbortSignal):Promise<boolean> {
+export async function readCloudflarePagesAliasScope(repository:string,productionHost:string,aliasHost:string,signal:AbortSignal,report?:ReportScopeDiagnostic):Promise<boolean> {
+  report?.('alias_source_unproven');
   const dns=(x:unknown):x is string=>typeof x==='string'&&x.length<=253&&
     /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(x)&&
     x.split('.').every(part=>part.length<=63);
@@ -210,6 +212,7 @@ export async function readCloudflarePagesAliasScope(repository:string,production
     !dns(productionHost)||productionHost!==productionHost.toLowerCase()||!dns(aliasHost)||aliasHost===productionHost||
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test(aliasHost))return false;
   const name=aliasHost.slice(0,-'.pages.dev'.length);
+  report?.('provider_config_unproven');
   const config=cloudflareConfiguration();if(!config.configured)return false;
   const read=async<T>(path:string)=>{
     signal.throwIfAborted();
@@ -231,12 +234,15 @@ export async function readCloudflarePagesAliasScope(repository:string,production
     p.source?.type==='github'&&typeof p.source.config?.owner==='string'&&typeof p.source.config?.repo_name==='string'&&
     p.source.config.owner.toLowerCase()===parts[0]!.toLowerCase()&&p.source.config.repo_name.toLowerCase()===parts[1]!.toLowerCase()&&
     p.production_branch==='main';
+  report?.('provider_list_unproven');
   const projects=await readCompletePagesProjects<any>((page,perPage)=>read<any[]>(`/pages/projects?page=${page}&per_page=${perPage}`));
   const aliasMatches=projects.filter(p=>hosts(p).has(aliasHost)),prodMatches=projects.filter(p=>hosts(p).has(productionHost));
   if(aliasMatches.length!==1||prodMatches.length!==1||aliasMatches[0]!==prodMatches[0]||!bound(aliasMatches[0]))return false;
   const listed=aliasMatches[0];
+  report?.('provider_detail_unproven');
   const current=(await read<any>(`/pages/projects/${encodeURIComponent(name)}`)).result;
   if(!bound(current)||current.id!==listed.id)return false;
+  report?.('provider_deployment_unproven');
   const dep=current.canonical_deployment,trigger=dep?.deployment_trigger;
   const at=dep?.latest_stage?.ended_on??dep?.created_on;
   if(!dep||typeof dep.id!=='string'||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(dep.id)||

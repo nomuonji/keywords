@@ -41,7 +41,7 @@ export async function seoPlanningDigestGet(input: unknown) {
             const init={method:'POST',body:JSON.stringify(body)};
             taskQueryInit=init;
             return firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);
-          },Date.now(),digest.repository,async(source,scope,names)=>{
+          },Date.now(),digest.repository,async(source,scope,names,report)=>{
             // No extra DB call: bind the complete task snapshot to the actual
             // routed project/database before a single read-only alias probe.
             if(!taskQueryInit)return null;
@@ -49,9 +49,12 @@ export async function seoPlanningDigestGet(input: unknown) {
             const expectedParent=firestoreDocumentNameFor(routed,'seoTasks/_scopeProof').slice(0,-'_scopeProof'.length);
             if(!names.length||!names.every(name=>name.startsWith(expectedParent)&&
               /^[^/]+$/.test(name.slice(expectedParent.length))))return null;
-            scopeSignal!.throwIfAborted();
-            const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
-            return verifyLivePagesAliasScope(source,scope,scopeSignal!);
+            try{
+              scopeSignal!.throwIfAborted();
+              report('alias_source_unproven');
+              const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
+              return await verifyLivePagesAliasScope(source,scope,scopeSignal!,report);
+            }finally{if(scopeSignal!.aborted)report('deadline');}
           });
       }
     }

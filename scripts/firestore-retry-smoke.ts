@@ -190,8 +190,14 @@ try {
      history:[{event:'ready',at:readTime,actor:'fixture',detail:'legacy old target'}],
      deliveryHandoff:{state:'none',validationSummary:'',lastError:'',updatedAt:null,handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null},
      deploymentVerification:{status:'pending',productionUrl:src,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
-   return [{document:{name:'projects/fixture-'+(foreignDb?'wrong':mode)+'/databases/(default)/documents/seoTasks/legacy',
+   const rows=[{document:{name:'projects/fixture-'+(foreignDb?'wrong':mode)+'/databases/(default)/documents/seoTasks/legacy',
      fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime}];
+   if(mode==='routeAliasMissingFields')delete rows[0]!.document.fields.completedAt;
+   if(mode==='routeAliasMultiple')rows.push({...rows[0]!,document:{...rows[0]!.document,name:rows[0]!.document.name+'-second'}});
+   if(mode==='routeAliasOtherTask'){
+     const other=taskRows(1)[0]!;other.readTime=readTime;other.document.fields.repo=field('fixture/different');rows.push(other);
+   }
+   return rows;
  };
  const providerProject=()=>({id:'a0000000-0000-0000-0000-000000000001',name:'synthetic',subdomain:cfAlias,
    domains:[cfAlias,'synthetic.antonbase.com'],source:{type:'github',config:{owner:'fixture',repo_name:'synthetic'}},
@@ -217,18 +223,19 @@ try {
          return Response.json({success:true,result:list,result_info:{page:1,per_page:10,count:list.length,total_count:list.length,total_pages:1}});
        }
        assert.ok(u.endsWith('/pages/projects/synthetic'));
+       if(mode==='routeAliasWrongDetail')project.production_branch='different';
        if(mode==='routeAliasWrongCommit')project.canonical_deployment.deployment_trigger.metadata.commit_dirty=true;
        return Response.json({success:true,result:project});
      }
      if(mode.startsWith('routeAlias')&&(u.startsWith('https://'+cfAlias+'/')||u.startsWith(origin+'/'))){
        observed.push({kind:'public',method:init?.method??'GET',signal});
        assert.equal(init?.method,'GET');assert.equal(init?.redirect,'manual');assert.equal(new Headers(init?.headers).get('authorization'),null);
-       if(mode==='routeAliasPublic429')return new Response('',{status:429});
+       if(mode==='routeAliasPublic429'||(mode==='routeAliasCurrent429'&&u.startsWith(origin+'/')))return new Response('',{status:429});
        const target=mode==='routeAliasHold'?url:origin+'/blog/other/';
        const oldTarget=mode==='routeAliasHold'?'https://'+cfAlias+'/blog/article':aliasTarget;
        if(u===oldTarget)return new Response(null,{status:308,headers:{location:mode==='routeAliasBadRedirect'?'/blog/different/':new URL(oldTarget).pathname+'/'}});
        assert.ok(u===oldTarget+'/'||u===target);
-       const canonical=mode==='routeAliasBadCanonical'?'https://foreign.example/blog/other/':target;
+       const canonical=mode==='routeAliasBadCanonical'||(mode==='routeAliasCurrentCanonical'&&u===target)?'https://foreign.example/blog/other/':target;
        return new Response(docHtml(canonical),{status:200,headers:{'content-type':'text/html; charset=utf-8',link:mode==='routeAliasBadHeader'?'<'+target+'>; rel="canonical"':'<https://fonts.googleapis.com>; rel="preconnect"'}});
      }
      assert.ok(token||u.startsWith('https://firestore.googleapis.com/'));
@@ -330,14 +337,21 @@ try {
      }
    }
    process.env.CLOUDFLARE_ACCOUNT_ID='fixture-account';process.env.CLOUDFLARE_API_TOKEN='fixture-cf-token';
-   for(const [name,provider,publicCount,success] of [
-     ['routeAliasGood',2,3,true],['routeAliasHold',2,3,true],
-     ['routeAliasForeignDb',0,0,false],['routeAliasWrongRepo',1,0,false],['routeAliasAmbiguous',1,0,false],
-     ['routeAliasWrongCommit',2,0,false],['routeAliasProvider429',1,0,false],['routeAliasTimeout',1,0,false],
-     ['routeAliasPublic429',2,1,false],['routeAliasBadRedirect',2,1,false],
-     ['routeAliasBadCanonical',2,2,false],['routeAliasBadHeader',2,2,false],
+   for(const [name,provider,publicCount,success,diagnostic] of [
+     ['routeAliasGood',2,3,true,undefined],['routeAliasHold',2,3,true,undefined],
+     ['routeAliasMissingFields',0,0,false,'legacy_candidate_ineligible'],['routeAliasMultiple',0,0,false,'legacy_candidate_multiple'],
+     ['routeAliasOtherTask',0,0,false,'other_task_unproven'],['routeAliasForeignDb',0,0,false,'task_parent_unproven'],
+     ['routeAliasConfigMissing',0,0,false,'provider_config_unproven'],
+     ['routeAliasWrongRepo',1,0,false,'provider_list_unproven'],['routeAliasAmbiguous',1,0,false,'provider_list_unproven'],
+     ['routeAliasWrongDetail',2,0,false,'provider_detail_unproven'],['routeAliasWrongCommit',2,0,false,'provider_deployment_unproven'],
+     ['routeAliasProvider429',1,0,false,'provider_list_unproven'],['routeAliasTimeout',1,0,false,'deadline'],
+     ['routeAliasPublic429',2,1,false,'legacy_public_read_unproven'],['routeAliasBadRedirect',2,1,false,'legacy_public_read_unproven'],
+     ['routeAliasBadCanonical',2,2,false,'legacy_public_canonical_unproven'],['routeAliasBadHeader',2,2,false,'legacy_public_read_unproven'],
+     ['routeAliasCurrent429',2,3,false,'current_public_read_unproven'],['routeAliasCurrentCanonical',2,3,false,'current_public_canonical_unproven'],
    ] as const){
      reset(name);
+     if(name==='routeAliasConfigMissing')delete process.env.CLOUDFLARE_API_TOKEN;
+     else process.env.CLOUDFLARE_API_TOKEN='fixture-cf-token';
      const scoped=await seoPlanningDigestGet({siteId,editorialWorklist:true});
      assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,2);
      assert.deepEqual(observedTaskLimits,[200]);
@@ -349,8 +363,10 @@ try {
        assert.equal(scoped.editorialWorklist.activeReviewQueue.length,name==='routeAliasHold'?0:1,name);
      }else{
        assert.equal(scoped.editorialWorklist.status,'unavailable',name);
+       assert.equal(scoped.editorialWorklist.reason,'scope_or_alias',name);
        assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[],name);
      }
+     assert.equal(scoped.editorialWorklist.scopeDiagnostic,diagnostic,name);
    }
    reset('routeAliasOrdinary');
    const aliasOrdinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});

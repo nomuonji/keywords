@@ -27,7 +27,16 @@ type SiteWorklistUnavailableReason =
   |'invalid_envelope'|'empty'|'cap'|'readtime_invalid'|'readtime_not_uniform'
   |'readtime_monotonic_distinct'|'readtime_nonmonotonic'|'duplicate_doc'
   |'invalid_task_encoding'|'repair_invalid';
-const unavailable=(reason:SiteWorklistUnavailableReason)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null});
+// Bounded stage evidence only: never task identity, raw upstream errors, or a
+// permission diagnosis. Stage means that this requirement was not established.
+export type ScopeDiagnostic =
+  |'task_scope_unproven'|'legacy_candidate_ineligible'|'legacy_candidate_multiple'|'other_task_unproven'
+  |'task_parent_unproven'|'alias_source_unproven'|'provider_config_unproven'|'provider_list_unproven'
+  |'provider_detail_unproven'|'provider_deployment_unproven'|'legacy_public_read_unproven'|'legacy_public_canonical_unproven'
+  |'current_public_read_unproven'|'current_public_canonical_unproven'|'deadline';
+export type ReportScopeDiagnostic=(stage:ScopeDiagnostic)=>void;
+const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
+  ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{})});
 const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
@@ -51,7 +60,7 @@ const projectionFields=[...fields,...wrongTargetProofFields];
 const liveAliasProofFields=['completedAt','acceptanceChecks'];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
-type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[])=>Promise<string|null>;
+type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[],report:ReportScopeDiagnostic)=>Promise<string|null>;
 
 // Only a genuinely unstarted, unbound, single-target old proposal can use
 // fresh read-only provider identity proof. It will always remain held, never
@@ -301,13 +310,15 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
   fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver) {
   let reason:SiteWorklistUnavailableReason='precheck_invalid';
+  let scopeDiagnostic:ScopeDiagnostic|undefined;
+  const report:ReportScopeDiagnostic=stage=>{scopeDiagnostic=stage;};
   try {
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
     if(!e||!base.counts||!e.inventoryComplete||!Array.isArray(e.manualHoldKeys)||
       e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable(reason);
     if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue,scopedRepairQueue:countsView(base)};
     if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable('no_failing_rows');
-    reason='scope_or_alias';
+    reason='scope_or_alias';report('task_scope_unproven');
     const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
@@ -335,14 +346,15 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       const t=decodeTask(d);
       if(ids.has(d.name))return unavailable('duplicate_doc');
       ids.add(d.name);
-      reason='scope_or_alias';
+      reason='scope_or_alias';report('task_scope_unproven');
       // Defer the single exceptional candidate until all other rows and the
       // complete response have been validated. No external I/O on partial or
       // ambiguous scope, and never resolve arbitrary foreign URLs.
       let evidence:Evidence;
       try{evidence=taskEvidence(t,site,evidenceTime,false);}catch{
         const src=resolveLiveAlias?unstartedLegacyScopeTarget(t,site,evidenceTime):null;
-        if(!src||pendingAlias)return unavailable(reason);
+        if(!src)return unavailable(reason,resolveLiveAlias?'legacy_candidate_ineligible':scopeDiagnostic);
+        if(pendingAlias)return unavailable(reason,'legacy_candidate_multiple');
         pendingAlias=src;continue;
       }
       if(!evidence.valid||t.repo!==repository||t.siteId!==siteId)unprovenOther=true;
@@ -350,14 +362,16 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
     }
     if(pendingAlias){
-      if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason);
-      const target=await resolveLiveAlias(pendingAlias,{id:siteId,repository,productionUrl:siteUrl},[...ids]);
-      if(!target)return unavailable(reason);
+      if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
+      report('task_parent_unproven');
+      const target=await resolveLiveAlias(pendingAlias,{id:siteId,repository,productionUrl:siteUrl},[...ids],report);
+      if(!target)return unavailable(reason,scopeDiagnostic);
+      report('task_scope_unproven');
       // Restrict the result itself even though it comes only from the private
       // server resolver. The canonical path may differ by a final slash only.
       const src=new URL(pendingAlias), mapped=new URL(target);
       if(mapped.href!==target||mapped.origin!==origin||mapped.username||mapped.password||mapped.search||mapped.hash||
-        mapped.pathname.replace(/\/$/,'')!==src.pathname.replace(/\/$/,''))return unavailable(reason);
+        mapped.pathname.replace(/\/$/,'')!==src.pathname.replace(/\/$/,''))return unavailable(reason,scopeDiagnostic);
       const k=keyFor(target);
       if(scoredKeys.has(k))holds.add(k);
     }
@@ -376,6 +390,6 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(error instanceof FirestoreError&&error.status===429)return unavailable(error.kind==='daily_quota'?'query_daily_quota':'query_rate_limited');
       if(error instanceof DOMException&&error.name==='TimeoutError')return unavailable('query_timeout');
     }
-    return unavailable(reason);
+    return unavailable(reason,scopeDiagnostic);
   }
 }
