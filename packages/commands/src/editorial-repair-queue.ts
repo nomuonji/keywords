@@ -22,6 +22,21 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v2';
       if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
     }
+    // The three witnessed Kampo pages have historic scores from the old
+    // all-header extractor. Today the generic selector retains their article
+    // H1. Treat only these exact canonical URLs as a new extraction identity.
+    if([
+      'https://kampo.antonbase.com/herbs/chinpi/',
+      'https://kampo.antonbase.com/herbs/sojutsu/',
+      'https://kampo.antonbase.com/prescriptions/choreito/',
+    ].includes(url))return 'kampo-doc-header-body-v1';
+    // Two actual Whisky EN article pages prove the historic all-header
+    // extractor omitted the visible Journal/H1/date. Refresh via the existing
+    // ordinary rotation; no retrospective score/marker backfill.
+    if(u.origin==='https://whisky-en.antonbase.com'&&u.href===url&&!u.search&&!u.hash&&!u.username&&!u.password&&[
+      '/article/japanese-whisky-bottle-sizes/',
+      '/article/japanese-whisky-markup-abroad/',
+    ].includes(u.pathname))return 'whisky-en-article-header-v1';
     // The Dec 19–20 Omiyage observations used the old all-header removal;
     // current actual article-hero text is part of the same complete article.
     // Require a fresh witnessed extraction, never infer a marker from dates.

@@ -297,6 +297,164 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 }
 
 
+// The witnessed Kampo Docusaurus layout lost article H1 in the old
+// all-header extractor. Keep current generic text exactly, version only the
+// three known canonical URLs, and use the existing bounded refresh.
+{
+ const site='https://kampo.antonbase.com',marker='kampo-doc-header-body-v1';
+ const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/'];
+ const fixture=(url:string)=>'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body>'+
+   '<main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article>'+
+   '<nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="パンくずリストのナビゲーション"><ul class="breadcrumbs"><li>Reader guide</li></ul></nav>'+
+   '<div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo"><button type="button" class="clean-btn tocCollapsibleButton_TO0P">このページの見出し</button></div>'+
+   '<div class="theme-doc-markdown markdown"><header><h1>Reader decision title</h1></header><p>'+sample+'</p><h2>Compare evidence</h2><p>Confirm the information with the official document.</p></div>'+
+   '<footer class="theme-doc-footer docusaurus-mt-lg">2026年12月16日に最終更新</footer></article></div></div></div></div></main></body></html>';
+ for(const path of paths){
+   const url=site+path,html=fixture(url),cur=finalDraftSample(url,site,html);
+   assert.ok(cur,url);
+   assert.equal(requiredPublicExtractorVersion(url),marker);
+   assert.equal(publicExcerpt(html,site),cur.excerpt);
+   assert.deepEqual(finalDraftSample(site+'/herbs/unmarked/',site,html),cur);
+   assert.match(cur.excerpt,/このページの見出し Reader decision title/);
+   assert.match(cur.excerpt,/Confirm the information with the official document/);
+   for(const other of [url.slice(0,-1),url+'?q=x',url+'#x',url.replace('https:','http:'),url.replace(site,origin),site+'/herbs/unknown/',site+'/prescriptions/unknown/',site+'/herbs/%63hinpi/'])
+     assert.equal(requiredPublicExtractorVersion(other),undefined,other);
+   for(const bad of [
+     html.replace('rel="canonical"','rel="alternate"'),
+     html.replace('</head>','<link rel="canonical" href="'+url+'"></head>'),
+     html.replace('<header><h1>Reader decision title</h1></header>',''),
+     html.replace('<h1>','<h1 hidden>'),
+     html.replace('<h1>Reader decision title</h1>','<h1>Reader decision title</h1><h1>Second title</h1>'),
+     html.replace('theme-doc-markdown markdown','different-layout'),
+     html.replace('<header>','<header class="unknown">'),
+     html.replace('<p>'+sample+'</p>','<aside>Safety content</aside><p>'+sample+'</p>'),
+     html.replace('</article>','<p>Unexpected sibling</p></article>'),
+     html.replace('2026年12月16日に最終更新','A different footer'),
+     html.replace('<head>','<head><meta name="robots" content="noindex">'),
+     html.replace('<p>'+sample+'</p>','<p>reader@example.com '+sample+'</p>'),
+     html.replace('<p>'+sample+'</p>','<p title="attribute > not text">'+sample+'</p>'),
+   ])assert.equal(finalDraftSample(url,site,bad),null);
+   assert.notEqual(finalDraftSample(url,site,html.replace('Reader decision title','Changed title'))?.fullSha,cur.fullSha);
+ }
+ const url=site+paths[0],html=fixture(url),current=finalDraftSample(url,site,html)!;
+ const old=finalDraftSample(site+'/herbs/unmarked/',site,html.replace('<header><h1>Reader decision title</h1></header>',''))!;
+ const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
+ const key=canonicalKey(url),keys=new Set([key]),empty=new Set<string>(),flags={heldLookupComplete:true,releaseLookupComplete:true};
+ const prior=(valueRisk:number,receipt=old)=>prepareEditorialQueueEvidence({
+   status:'sampled',capturedAt:priorAt,cursor:null,inventoryCount:1,attempted:1,scored:1,
+   queue:[{url,observedAt:priorAt,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1}],
+   visits:[{key,at:priorAt,scoredAt:priorAt,fullSha:receipt.fullSha,excerptSha:receipt.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+ },keys,empty,undefined,flags,true,canonicalKey);
+ const past=prior(.24),oldJSON=JSON.stringify(past),same=prior(.12,current);
+ for(const p of [past,prior(.12),same])
+   assert.deepEqual(readEditorialRepairRouting(p,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+ let reads=0,posts=0,mode='ok';
+ const runner=(time:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'fixture-only'},async(input,init)=>{
+   if(init?.method==='POST'){
+     posts++;
+     assert.deepEqual(JSON.parse(String(init.body)),{nonSensitive:true,excerpts:[current.excerpt]});
+     if(mode==='denied')return new Response('',{status:429});
+     return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:[{valueRisk:.2,claimRisk:.1}],inputTokens:500,estimatedNeurons:2});
+   }
+   reads++;assert.equal(String(input),url);
+   return new Response(mode==='layout-error'?html.replace('<header>','<header hidden>'):html,{headers:{'content-type':'text/html'}});
+ },()=>new Date(time));
+ const held=await runner(now)(site,[url],past,{queueRouting:{...flags,manuallyHeldKeys:keys},blockedKeys:keys,limit:1});
+ assert.equal(held.attempted,0);assert.equal(reads,0);assert.equal(posts,0);
+ assert.equal(readEditorialRepairRouting(held,canonicalKey,now).counts?.held,1);
+ const fresh=await runner(now)(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(fresh.attempted,1);assert.equal(fresh.scored,1);assert.equal(fresh.reused,0);
+ assert.equal(fresh.visits?.[0].fullSha,current.fullSha);assert.equal(fresh.queue[0].excerptSha,current.excerptSha);
+ assert.equal(fresh.visits?.[0].bodyExtractorVersion,marker);assert.equal(fresh.queue[0].bodyExtractorVersion,marker);
+ assert.deepEqual(readEditorialRepairRouting(fresh,canonicalKey,now).counts,{actionable:1,recheck:0,clefPassCurrent:0,held:0});
+ assert.equal(JSON.stringify(past),oldJSON);
+ const noTransfer=await runner(now)(site,[url],same,{queueRouting:flags,limit:1});
+ assert.equal(noTransfer.scored,1);assert.equal(noTransfer.reused,0);assert.equal(posts,2);
+ assert.equal((await runner(now+day)(site,[url],fresh,{queueRouting:flags,limit:1})).attempted,0);
+ mode='layout-error';
+ const bad=await runner(now)(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(bad.scored,0);assert.equal(posts,2);assert.equal(bad.visits?.[0].bodyExtractorVersion,undefined);
+ mode='ok';
+ assert.equal((await runner(now+day)(site,[url],bad,{queueRouting:flags,limit:1})).attempted,0);
+ mode='denied';const bounded=runner(now);
+ const denied=await bounded(site,[url],past,{queueRouting:flags,limit:1});
+ assert.equal(denied.scored,0);const prevPosts=posts;
+ assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
+ assert.equal(posts,prevPosts);
+ console.log('Kampo 3 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
+}
+
+// Existing current generic output is the comparison control; publicExcerpt
+// without route marker and finalDraftSample for an unmarked control agree.
+const whiskyHeaderFixture=(canonical:string)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="canonical" href="${canonical}"></head><body><header><nav>Site</nav></header><main class="container site-main" id="main"><p class="ad-disclosure">Disclosure</p><nav class="breadcrumb" aria-label="Breadcrumb">Writing</nav><article class="article"><header class="article__head"><p class="eyebrow">Journal</p><h1>Visible title</h1><p class="article__date"><time datetime="2026-10-26T00:00:00Z">26 October 2026</time> · updated <time datetime="2026-10-26T00:00:00Z">26 October 2026</time></p></header><div class="article__body prose stack"><p>${'Reader evidence and comparison for an example article. '.repeat(8)}</p><h2>Additional evidence</h2><p>New independent reader decision.</p></div></article><script type="application/ld+json">{"@type":"Article"}</script><p class="source-note article__next">Related writing</p><h2 class="article__bottles">Related records</h2><div class="grid"><article class="card card--bottle"><h3>Card, not article</h3></article></div></main></body></html>`;
+const whiskyHeaderOrigin='https://whisky-en.antonbase.com';
+for(const path of ['/article/japanese-whisky-bottle-sizes/','/article/japanese-whisky-markup-abroad/']){
+ const target=whiskyHeaderOrigin+path, html=whiskyHeaderFixture(target);
+ assert.equal(requiredPublicExtractorVersion(target),'whisky-en-article-header-v1');
+ const actual=finalDraftSample(target,whiskyHeaderOrigin,html);
+ assert.ok(actual);
+ assert.equal(actual.excerpt,publicExcerpt(html,whiskyHeaderOrigin));
+ assert.deepEqual(actual,finalDraftSample(whiskyHeaderOrigin+'/article/unmarked-control/',whiskyHeaderOrigin,html));
+ assert.ok(actual.excerpt.includes('Journal Visible title 26 October 2026'));
+ assert.ok(!actual.excerpt.includes('Card, not article'));
+ for(const x of [
+ html.replace('rel="canonical"','rel="alternate"'),
+ html.replace('</body>','<link rel="canonical" href="'+target+'"></body>'),
+ html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><aside>Important visible warning</aside>'),
+ html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><nav>Important visible warning</nav>'),
+ html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><footer>Important visible warning</footer>'),
+ html.replace('<div class="article__body prose stack">','<div class="article__body prose stack"><form>Important visible warning</form>'),
+ html.replace('<h1>Visible title</h1>','<h2>Visible title</h2>'),
+ html.replace('<h1>','<h1 hidden>'),
+ html.replace('class="article__head"','class="article__head" aria-hidden="true"'),
+ html.replace('<time datetime=','<time hidden datetime='),
+ html.replace('<p class="eyebrow">Journal</p>','<p class="eyebrow"><span>Journal</span></p>'),
+ html.replace(' · updated ',' other visible date text '),
+ html.replace('<h3>Card, not article</h3>','<h1>Second headline</h1>'),
+ html.replace('card--bottle','card--other'),
+ html.replace('class="article__body prose stack"','class="unknown"'),
+ ])assert.equal(finalDraftSample(target,whiskyHeaderOrigin,x),null);
+ const changed=finalDraftSample(target,whiskyHeaderOrigin,html.replace('New independent reader decision.','New reader warning and decision.'));
+ assert.ok(changed&&changed.fullSha!==actual.fullSha);
+}
+for(const url of [
+ whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad',
+ whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad/?a=1',
+ whiskyHeaderOrigin+'/article/%6aapanese-whisky-markup-abroad/',
+ whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad/child/',
+ whiskyHeaderOrigin+'/article/Japanese-whisky-markup-abroad/',
+ 'https://whisky-jp.antonbase.com/article/japanese-whisky-markup-abroad/',
+ whiskyHeaderOrigin+'/article/unmarked-control/',
+ ])assert.equal(requiredPublicExtractorVersion(url),undefined);
+
+// Whisky header marker also uses the same existing bounded observation path.
+{
+ const site=whiskyHeaderOrigin,marker='whisky-en-article-header-v1',url=site+'/article/japanese-whisky-markup-abroad/';
+ const html=whiskyHeaderFixture(url),current=finalDraftSample(url,site,html)!;
+ const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
+ const key=canonicalKey(url),keys=new Set([key]),empty=new Set<string>(),flags={heldLookupComplete:true,releaseLookupComplete:true};
+ const previous=prepareEditorialQueueEvidence({status:'sampled',capturedAt:priorAt,cursor:null,inventoryCount:1,attempted:1,scored:1,
+   queue:[{url,observedAt:priorAt,excerptSha:current.excerptSha,valueRisk:.12,claimRisk:.2}],
+   visits:[{key,at:priorAt,scoredAt:priorAt,fullSha:current.fullSha,excerptSha:current.excerptSha,valueRisk:.12,claimRisk:.2,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]},
+   keys,empty,undefined,flags,true,canonicalKey);
+ assert.deepEqual(readEditorialRepairRouting(previous,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+ let posts=0,reads=0;
+ const scan=(at:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'fixture-only'},async(input,init)=>{
+   if(init?.method==='POST'){
+     posts++;assert.deepEqual(JSON.parse(String(init.body)),{nonSensitive:true,excerpts:[current.excerpt]});
+     return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:[{valueRisk:.12,claimRisk:.1}],inputTokens:500,estimatedNeurons:2});
+   }
+   reads++;assert.equal(String(input),url);return new Response(html,{headers:{'content-type':'text/html'}});
+ },()=>new Date(at));
+ const held=await scan(now)(site,[url],previous,{queueRouting:flags,blockedKeys:keys,limit:1});
+ assert.equal(held.attempted,0);assert.equal(posts,0);assert.equal(reads,0);
+ const fresh=await scan(now)(site,[url],previous,{queueRouting:flags,limit:1});
+ assert.equal(fresh.scored,1);assert.equal(fresh.reused,0);assert.equal(posts,1);
+ assert.equal(fresh.visits?.[0].bodyExtractorVersion,marker);assert.equal(fresh.visits?.[0].fullSha,current.fullSha);
+ assert.deepEqual(readEditorialRepairRouting(fresh,canonicalKey,now).counts,{actionable:0,recheck:0,clefPassCurrent:1,held:0});
+ assert.equal((await scan(now+day)(site,[url],fresh,{queueRouting:flags,limit:1})).attempted,0);assert.equal(posts,1);assert.equal(reads,1);
+}
+
 // Omiyage's Dec 19–20 native observations removed the entire article header.
 // The actual public layout now includes H1, byline and image caption. Only
 // exact dated article routes with the witnessed canonical layout adopt the
