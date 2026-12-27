@@ -118,8 +118,9 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 
  // Diagnostic only: no eligibility or query-budget changes, no raw identities
  // or error text in unavailable responses. Check every diagnostic branch.
- const assertUnavailable=(result:any,reason:string)=>{
-   assert.deepEqual(result,{status:'unavailable',activeReviewQueue:[],reason,scopedRepairQueue:null});
+ const assertUnavailable=(result:any,reason:string,scopeDiagnostic?:'task_scope_unproven')=>{
+   assert.deepEqual(result,{status:'unavailable',activeReviewQueue:[],reason,scopedRepairQueue:null,
+     ...(scopeDiagnostic===undefined?{}:{scopeDiagnostic})});
  };
  const oldSnapshot=JSON.stringify(raw);
  const readAt=(d:any,readTime:string)=>({...d,readTime});
@@ -145,8 +146,8 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  assertUnavailable(await lookup([doc(),readAt(doc(task,2),'2026-12-22T12:00:00+00:00')]),'readtime_not_uniform');
  assertUnavailable(await lookup([doc(),doc()]),'duplicate_doc');
  assertUnavailable(await lookup([malformed]),'invalid_task_encoding');
- assertUnavailable(await lookup([doc({...task,siteId:'different-site'})]),'scope_or_alias');
- assertUnavailable(await lookup([doc({...task,targetUrls:['https://unproved.pages.dev/articles/one/']})]),'scope_or_alias');
+ assertUnavailable(await lookup([doc({...task,siteId:'different-site'})]),'scope_or_alias','task_scope_unproven');
+ assertUnavailable(await lookup([doc({...task,targetUrls:['https://unproved.pages.dev/articles/one/']})]),'scope_or_alias','task_scope_unproven');
  assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>{throw Error('private exception text')},now),'query_failure');
  for(const [error,expected] of [[new FirestoreError(429,'daily_quota','sites'),'query_daily_quota'],[new FirestoreError(429,undefined,'sites'),'query_rate_limited'],[new DOMException('not exposed','TimeoutError'),'query_timeout']] as const){
    assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>{throw error},now),expected);
@@ -220,7 +221,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    {...wrong,deploymentVerification:{...verification,productionUrl:url}},omit(wrong,'deploymentVerification')
  ];
  for(const bad of badWrong){
-   assertUnavailable(await scoped([doc(localActive),doc(bad,2)]),'scope_or_alias');
+   assertUnavailable(await scoped([doc(localActive),doc(bad,2)]),'scope_or_alias','task_scope_unproven');
    assert.equal(editorialMixedTaskEvidence(bad,scope,now),null);
    const cohortBad=readEditorialCohort([doc(localActive),doc(bad,2)],[scope],now);
    assert.notEqual(cohortBad.bySite.get(site)?.valid,true);
@@ -230,7 +231,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const localWrong={...wrong,targetUrls:[url],deploymentVerification:{...verification,productionUrl:url}};
  assert.deepEqual(editorialMixedTaskEvidence(localWrong,scope,now)?.keys,[key]);
  const malformedProof=doc(wrong,2);malformedProof.document.fields.executionClaim={mapValue:{unexpected:[]}};
- assertUnavailable(await scoped([doc(localActive),malformedProof]),'scope_or_alias');
+ assertUnavailable(await scoped([doc(localActive),malformedProof]),'scope_or_alias','task_scope_unproven');
  assert.equal(readEditorialCohort([doc(localActive),malformedProof],[scope],now).bySite.get(site)?.valid,false);
  // An extra malformed proof field must not change pre-existing ordinary
  // local task evidence, where the special exception is never needed.
