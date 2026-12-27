@@ -22,6 +22,10 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v2';
       if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
     }
+    // The Dec 19–20 Omiyage observations used the old all-header removal;
+    // current actual article-hero text is part of the same complete article.
+    // Require a fresh witnessed extraction, never infer a marker from dates.
+    if(u.origin==='https://omiyage.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/blog\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\/?$/.test(u.pathname))return 'omiyage-blog-body-v1';
     if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';
     if(u.origin==='https://whisky-jp.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/whisky\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-jp-detail-v1';
     if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';
