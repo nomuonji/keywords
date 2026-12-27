@@ -497,6 +497,43 @@ for(const bad of [
   assert.deepEqual(digest.activeReviewQueue.map(q=>q.url),[urls[1],urls[0]]);
   assert.ok(digest.activeReviewQueue.every(q=>q.fullSha===sha));
   assert.ok(readEditorialRepairRouting(completeScope,canonicalKey,time).activeReviewQueue.every(q=>!Object.hasOwn(q,'fullSha')));
+
+  // The scoped routing intentionally combines original and verified-release
+  // evidence. A legitimate scoped release can numerically replace a malformed
+  // stored lastKnownReleaseAt without changing routing. That must not turn
+  // the original digest visit into optional full-body proof.
+  const originalReleaseTask={...task,status:'completed',targetUrls:[urls[0]],deploymentVerification:{
+    status:'verified',checkedAt:new Date(time-500).toISOString(),productionUrl:urls[0],deployedCommitSha:'a'.repeat(40)}};
+  const originalObservation=async(original:EditorialTriage,released=originalReleaseTask)=>{
+    let count=0;
+    const before=JSON.stringify(original);
+    const result=await siteEditorialWorklist(id,siteOrigin,original,async()=>{
+      count++;return [{document:{name:'projects/test/databases/(default)/documents/seoTasks/released-known',
+       fields:Object.fromEntries(Object.entries(released).map(([key,item])=>[key,field(item)]))},readTime:readAt}];
+    },time+500,repository);
+    assert.equal(count,1);assert.equal(JSON.stringify(original),before);
+    if(result.status!=='site_tasks_verified')throw Error('expected_released_scope');
+    return result;
+  };
+  for(const lastKnownReleaseAt of [null,String(time-1000),-1,undefined]){
+    const original=structuredClone(raw);
+    Object.assign(original.visits![0].routingObservation!,{lastKnownReleaseAt});
+    const projected=await originalObservation(original);
+    assert.deepEqual(projected.scopedRepairQueue.counts,expected(2,2,1,1));
+    const retained=projected.activeReviewQueue.find(q=>q.url===urls[0]);assert.ok(retained);
+    assert.equal(Object.hasOwn(retained,'fullSha'),false);
+    assert.equal(projected.activeReviewQueue.find(q=>q.url===urls[1])?.fullSha,sha);
+  }
+  const originalAbsent=await originalObservation(raw);
+  assert.deepEqual(originalAbsent.scopedRepairQueue.counts,expected(2,2,1,1));
+  assert.equal(originalAbsent.activeReviewQueue.find(q=>q.url===urls[0])?.fullSha,sha);
+  const originalValid=structuredClone(raw);
+  originalValid.visits![0].routingObservation!.lastKnownReleaseAt=time-1000;
+  assert.equal((await originalObservation(originalValid)).activeReviewQueue.find(q=>q.url===urls[0])?.fullSha,sha);
+  const lateObservation=await originalObservation(raw,{...originalReleaseTask,deploymentVerification:{
+    ...originalReleaseTask.deploymentVerification,checkedAt:readAt}});
+  assert.deepEqual(lateObservation.scopedRepairQueue.counts,expected(1,3,1,1));
+  assert.equal(lateObservation.activeReviewQueue.some(q=>q.url===urls[0]),false);
   // A larger complete read must not drop ownership/refusal/release evidence
   // after the former boundary. These are still the original validator and
   // exact observed row hashes; the base score state is not changed.

@@ -572,7 +572,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length}};
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
     if(!r.counts)return unavailable(reason);
-    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,scoped,siteUrl),scopedRepairQueue:countsView(r)};
+    // The scoped routing may combine old/new release times. Only the original
+    // digest visit can prove the optional body hash; never normalize malformed
+    // stored observation fields into positive evidence through that projection.
+    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(r)};
   }catch(error){
     if(reason==='query_failure'){
       if(error instanceof FirestoreError&&error.status===429)return unavailable(error.kind==='daily_quota'?'query_daily_quota':'query_rate_limited');
