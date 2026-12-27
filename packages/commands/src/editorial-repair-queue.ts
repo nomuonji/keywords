@@ -24,13 +24,22 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v2';
       if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
     }
-    // The three witnessed Kampo pages have historic scores from the old
+    // The explicitly witnessed Kampo pages have historic scores from the old
     // all-header extractor. Today the generic selector retains their article
-    // H1. Treat only these exact canonical URLs as a new extraction identity.
+    // H1. Treat only exact canonical URLs with confirmed layout and historic
+    // full/excerpt evidence as a new extraction identity.
     if([
       'https://kampo.antonbase.com/herbs/chinpi/',
       'https://kampo.antonbase.com/herbs/sojutsu/',
       'https://kampo.antonbase.com/prescriptions/choreito/',
+      'https://kampo.antonbase.com/herbs/saishin/',
+      'https://kampo.antonbase.com/herbs/ougon/',
+      'https://kampo.antonbase.com/herbs/keihi/',
+      'https://kampo.antonbase.com/herbs/botanpi/',
+      'https://kampo.antonbase.com/prescriptions/kakkontokasenkyushini/',
+      'https://kampo.antonbase.com/prescriptions/keishikaryukotsuboreito/',
+      'https://kampo.antonbase.com/prescriptions/kamikihito/',
+      'https://kampo.antonbase.com/prescriptions/juzentaihoto/',
     ].includes(url))return 'kampo-doc-header-body-v1';
     // Two actual Whisky EN article pages prove the historic all-header
     // extractor omitted the visible Journal/H1/date. Refresh via the existing
