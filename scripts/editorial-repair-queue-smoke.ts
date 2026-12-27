@@ -484,6 +484,7 @@ for(const bad of [
   if(scoped.status!=='site_tasks_verified')throw Error('expected_scoped_worklist');
   assert.equal(scoped.sourceCapturedAt,capturedAt);assert.equal(scoped.taskReadTime,readAt);
   assert.equal(scoped.activeReviewQueue.length,1);
+  assert.deepEqual(scoped.activeReviewQueue,[{...queue[0],fullSha:sha}]);
   assert.equal(scoped.scopedRepairQueue.observation,'tracked_rows_as_of_source_capture_not_live_inventory');
   assert.deepEqual(scoped.scopedRepairQueue.counts,expected(1,2,1,2));
   assert.deepEqual(scoped.scopedRepairQueue.recheckEvidence,{unscoredInObservedInventory:1,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:1});
@@ -493,6 +494,46 @@ for(const bad of [
   reads=0;const digest=await siteEditorialWorklist(id,siteOrigin,completeScope,fetchFixture,time,repository);
   assert.equal(reads,0);if(digest.status!=='digest')throw Error('expected_digest_worklist');
   assert.deepEqual(digest.scopedRepairQueue.counts,readEditorialRepairRouting(completeScope,canonicalKey,time).counts);
+  assert.deepEqual(digest.activeReviewQueue.map(q=>q.url),[urls[1],urls[0]]);
+  assert.ok(digest.activeReviewQueue.every(q=>q.fullSha===sha));
+  assert.ok(readEditorialRepairRouting(completeScope,canonicalKey,time).activeReviewQueue.every(q=>!Object.hasOwn(q,'fullSha')));
+
+  // The scoped routing intentionally combines original and verified-release
+  // evidence. A legitimate scoped release can numerically replace a malformed
+  // stored lastKnownReleaseAt without changing routing. That must not turn
+  // the original digest visit into optional full-body proof.
+  const originalReleaseTask={...task,status:'completed',targetUrls:[urls[0]],deploymentVerification:{
+    status:'verified',checkedAt:new Date(time-500).toISOString(),productionUrl:urls[0],deployedCommitSha:'a'.repeat(40)}};
+  const originalObservation=async(original:EditorialTriage,released=originalReleaseTask)=>{
+    let count=0;
+    const before=JSON.stringify(original);
+    const result=await siteEditorialWorklist(id,siteOrigin,original,async()=>{
+      count++;return [{document:{name:'projects/test/databases/(default)/documents/seoTasks/released-known',
+       fields:Object.fromEntries(Object.entries(released).map(([key,item])=>[key,field(item)]))},readTime:readAt}];
+    },time+500,repository);
+    assert.equal(count,1);assert.equal(JSON.stringify(original),before);
+    if(result.status!=='site_tasks_verified')throw Error('expected_released_scope');
+    return result;
+  };
+  for(const lastKnownReleaseAt of [null,String(time-1000),-1,undefined]){
+    const original=structuredClone(raw);
+    Object.assign(original.visits![0].routingObservation!,{lastKnownReleaseAt});
+    const projected=await originalObservation(original);
+    assert.deepEqual(projected.scopedRepairQueue.counts,expected(2,2,1,1));
+    const retained=projected.activeReviewQueue.find(q=>q.url===urls[0]);assert.ok(retained);
+    assert.equal(Object.hasOwn(retained,'fullSha'),false);
+    assert.equal(projected.activeReviewQueue.find(q=>q.url===urls[1])?.fullSha,sha);
+  }
+  const originalAbsent=await originalObservation(raw);
+  assert.deepEqual(originalAbsent.scopedRepairQueue.counts,expected(2,2,1,1));
+  assert.equal(originalAbsent.activeReviewQueue.find(q=>q.url===urls[0])?.fullSha,sha);
+  const originalValid=structuredClone(raw);
+  originalValid.visits![0].routingObservation!.lastKnownReleaseAt=time-1000;
+  assert.equal((await originalObservation(originalValid)).activeReviewQueue.find(q=>q.url===urls[0])?.fullSha,sha);
+  const lateObservation=await originalObservation(raw,{...originalReleaseTask,deploymentVerification:{
+    ...originalReleaseTask.deploymentVerification,checkedAt:readAt}});
+  assert.deepEqual(lateObservation.scopedRepairQueue.counts,expected(1,3,1,1));
+  assert.equal(lateObservation.activeReviewQueue.some(q=>q.url===urls[0]),false);
   // A larger complete read must not drop ownership/refusal/release evidence
   // after the former boundary. These are still the original validator and
   // exact observed row hashes; the base score state is not changed.
@@ -695,4 +736,117 @@ for(const bad of [
   const duplicate=readEditorialRepairRouting({...raw,queue:[...raw.queue,raw.queue[0]]},canonicalKey,time);
   assert.equal(duplicate.counts,null);assert.equal(duplicate.recheckEvidence,null);assert.equal(duplicate.evidenceCoverage,null);
   console.log('Editorial reporting: base unknown/partial preserved, existing scoped counts returned; no extra query');
+}
+
+
+// Optional observation body hash on explicit site-worklist only. The
+// ordinary routing output and daily/compact decision state must be identical;
+// every ambiguity omits the new proof, not a previously actionable row.
+{
+  const activeRaw:EditorialTriage = structuredClone(initial);
+  const q=readEditorialRepairRouting(activeRaw,canonicalKey,start).activeReviewQueue[0]!;
+  const key=canonicalKey(q.url), v=activeRaw.visits!.find(x=>x.key===key)!;
+  const full='b'.repeat(64), fake='e'.repeat(64);
+  v.fullSha=full; // Distinct full and excerpt hashes: never return excerpt as full.
+  let reads=0;
+  const inspect=async(raw:EditorialTriage,siteUrl=origin,at=start)=>{
+    const before=JSON.stringify(raw);
+    const normal=readEditorialRepairRouting(raw,canonicalKey,at);
+    const explicit=await siteEditorialWorklist('exact-worklist-fixture',siteUrl,raw,async()=>{reads++;throw Error('unexpected_scope_read');},at,'owner/example');
+    assert.equal(explicit.status,'digest');assert.equal(reads,0);
+    if(explicit.status!=='digest')throw Error('expected_digest');
+    assert.deepEqual(explicit.scopedRepairQueue.counts,normal.counts);
+    const without=(r:any)=>{const {fullSha,...old}=r;return old;};
+    assert.deepEqual(explicit.activeReviewQueue.map(without),normal.activeReviewQueue.map(without));
+    assert.equal(JSON.stringify(raw),before);
+    assert.ok(normal.activeReviewQueue.every(row=>!Object.hasOwn(row,'fullSha')||Object.hasOwn(raw.queue.find(x=>x.url===row.url)!,'fullSha')));
+    return explicit.activeReviewQueue.find(row=>row.url===raw.queue.find(row=>canonicalKey(row.url)===key)?.url);
+  };
+  assert.equal((await inspect(activeRaw))?.fullSha,full);
+  const storedSpoof=structuredClone(activeRaw);
+  Object.assign(storedSpoof.queue.find(row=>row.url===q.url)!,{fullSha:fake});
+  assert.equal((await inspect(storedSpoof))?.fullSha,full);
+  // An identical or conflicting duplicate is ambiguous, even when routing
+  // still picks its last compatible receipt. Never enrich that active row.
+  for(const duplicate of [structuredClone(v),{...v,fullSha:fake}]){
+    const cloned=structuredClone(storedSpoof);
+    cloned.visits!.unshift(duplicate);
+    const row=await inspect(cloned);assert.ok(row);
+    assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  // Unrequired historical marker differences or malformed optional flags
+  // can still be selected by existing routing. Omit only our convenience hash.
+  for(const patch of [{bodyExtractorVersion:'unmatched-marker'},{unavailable:null},{pendingScoreReason:'unknown-future-state'}]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!,patch);
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const unknownMarker=structuredClone(storedSpoof);
+  Object.assign(unknownMarker.queue.find(row=>row.url===q.url)!,{bodyExtractorVersion:'unsupported-old-marker'});
+  Object.assign(unknownMarker.visits!.find(x=>x.key===key)!,{bodyExtractorVersion:'unsupported-old-marker'});
+  const unknownMarkerRow=await inspect(unknownMarker);assert.ok(unknownMarkerRow);
+  assert.equal(Object.hasOwn(unknownMarkerRow,'fullSha'),false);
+  // Scope-complete digest historically allows these route representations in
+  // ordinary routing; the binding must not trust their canonical-key aliases.
+  for(const url of [q.url+'?tracking=1',q.url.replace('example.antonbase.com','EXAMPLE.antonbase.com'),q.url+'/']){
+    const cloned=structuredClone(storedSpoof);
+    cloned.queue.find(row=>row.url===q.url)!.url=url;
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const wrongSite=await inspect(storedSpoof,'https://other.antonbase.com');
+  assert.ok(wrongSite);assert.equal(Object.hasOwn(wrongSite,'fullSha'),false);
+  // Existing rejection/recheck decisions remain unchanged and no optional
+  // proof is fabricated for rows no longer present in the active list.
+  for(const patch of [{fullSha:'x'},{excerptSha:fake},{at:new Date(start-1).toISOString()},
+    {scoredAt:new Date(start+1).toISOString()},{scoreRubricVersion:'old-rubric'},{valueRisk:.99},
+    {claimRisk:.99},{unavailable:true},{pendingScoreReason:'content_changed'}]){
+    const cloned=structuredClone(activeRaw);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!,patch);
+    assert.equal(await inspect(cloned),undefined);
+  }
+
+  // An exact native timestamp is UTC .sssZ with a real calendar date.
+  // These are existing routing selections, not new criteria for that engine:
+  // Date.parse normalizes Feb31 and truncates sub-millisecond differences.
+  const times=(at:string,scoredAt:string,capturedAt:string)=>{
+    const cloned=structuredClone(storedSpoof);
+    cloned.capturedAt=capturedAt;cloned.queueRouting!.capturedAt=capturedAt;
+    cloned.queue.forEach(row=>row.observedAt=at);
+    cloned.visits!.forEach(receipt=>{
+      receipt.at=at;receipt.scoredAt=scoredAt;
+      receipt.routingObservation={inventorySeenAt:capturedAt};
+    });
+    return cloned;
+  };
+  for(const [at,scoredAt,capturedAt] of [
+    ['2026-02-31T03:00:00.000Z','2026-02-31T03:00:00.000Z','2026-02-31T03:00:00.000Z'],
+    ['2026-12-27T03:00:00.000000001Z','2026-12-27T03:00:00.000000002Z','2026-12-27T03:00:00.000000003Z'],
+    ['2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000000001Z','2026-12-27T03:00:00.000Z'],
+    ['2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000Z','2026-12-27T03:00:00.000000001Z'],
+    ['2026-12-27T12:00:00.000+09:00','2026-12-27T12:00:00.000+09:00','2026-12-27T12:00:00.000+09:00'],
+    ['2026-12-27T03:00:00Z','2026-12-27T03:00:00Z','2026-12-27T03:00:00Z'],
+  ] as const){
+    const row=await inspect(times(at,scoredAt,capturedAt),origin,Date.parse(capturedAt));
+    assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  const leap='2024-02-29T03:00:00.000Z';
+  assert.equal((await inspect(times(leap,leap,leap),origin,Date.parse(leap)))?.fullSha,full);
+
+  // Optional release observation is either absent or a positive safe integer
+  // epoch-millisecond timestamp no later than observed/captured. Malformed
+  // values ignored by old routing still cannot prove a full hash.
+  for(const malformed of ['9999999999999',null,undefined,NaN,Infinity,0,-1,start-.5]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!.routingObservation!,{lastKnownReleaseAt:malformed});
+    const row=await inspect(cloned);assert.ok(row);assert.equal(Object.hasOwn(row,'fullSha'),false);
+  }
+  for(const lastKnownReleaseAt of [start-1,start]){
+    const cloned=structuredClone(storedSpoof);
+    Object.assign(cloned.visits!.find(x=>x.key===key)!.routingObservation!,{lastKnownReleaseAt});
+    assert.equal((await inspect(cloned))?.fullSha,full);
+  }
+  const laterRelease=structuredClone(activeRaw);
+  laterRelease.visits!.find(x=>x.key===key)!.routingObservation!.lastKnownReleaseAt=start+1;
+  assert.equal(await inspect(laterRelease),undefined);
+  console.log('Scoped editorial body hash: exact unique receipt only; no extra read, mutation, or routing change');
 }

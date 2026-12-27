@@ -1,6 +1,6 @@
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
-import { canonicalKey, type EditorialTriage } from './editorial-public-triage.js';
-import { readEditorialRepairRouting } from './editorial-repair-queue.js';
+import { canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
+import { CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
@@ -53,6 +53,61 @@ function distinctReadTimes(rows:any[]):SiteWorklistUnavailableReason {
   return ordered.some((s,i)=>i>0&&s<ordered[i-1]!)?'readtime_nonmonotonic':'readtime_monotonic_distinct';
 }
 const validDate=(s:unknown):s is string=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(s)&&Number.isFinite(Date.parse(s));
+
+// Read-only convenience for an explicitly requested site worklist. The
+// routing engine has already selected these rows. Bind an optional full-body
+// hash only to a unique, exact native visit from this very digest. Missing or
+// ambiguous proof changes neither routing nor the old row fields.
+type ScopedReviewCandidate = ReviewCandidate & { fullSha?: string };
+// Native triage records clock().toISOString(), with exact UTC milliseconds.
+// Date.parse alone accepts impossible calendar dates and discards finer
+// precision; neither may establish this optional evidence.
+const canonicalObservationDate=(s:unknown):s is string=>
+  typeof s==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(s)&&
+  Number.isFinite(Date.parse(s))&&new Date(Date.parse(s)).toISOString()===s;
+function withObservedFullSha(active:readonly ReviewCandidate[], raw:EditorialTriage, siteUrl:string):ScopedReviewCandidate[] {
+  // Never trust a field of this new response name if it is present in an old
+  // persisted queue row. Only the verified visit below can supply it.
+  const clean=active.map(q=>{
+    const {fullSha:_unbound,...row}=q as ReviewCandidate & {fullSha?:unknown};
+    return row;
+  });
+  let origin:string;
+  try{
+    const site=new URL(siteUrl);
+    if(site.protocol!=='https:'||site.username||site.password||site.port||site.search||site.hash)return clean;
+    origin=site.origin;
+  }catch{return clean;}
+  if(!clean.length||!Array.isArray(raw.visits)||!canonicalObservationDate(raw.capturedAt))return clean;
+  const captured=Date.parse(raw.capturedAt);
+  type Visit=NonNullable<EditorialTriage['visits']>[number];
+  const visits=new Map<string,Visit>(), duplicate=new Set<string>();
+  for(const v of raw.visits){
+    if(typeof v?.key!=='string'||!/^[0-9a-f]{32}$/.test(v.key))continue;
+    if(visits.has(v.key))duplicate.add(v.key);
+    else visits.set(v.key,v);
+  }
+  const validRisk=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
+  const sha=(v:unknown):v is string=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
+  return clean.map(q=>{
+    if(typeof q.url!=='string'||publicArticleUrl(q.url,origin)!==q.url||/\/{2,}/.test(new URL(q.url).pathname))return q;
+    const key=canonicalKey(q.url), v=visits.get(key), marker=requiredPublicExtractorVersion(q.url);
+    const observation=v?.routingObservation, released=observation?.lastKnownReleaseAt;
+    const releasePresent=!!observation&&Object.hasOwn(observation,'lastKnownReleaseAt');
+    if(!key||duplicate.has(key)||!v||
+      v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||
+      (v.unavailable!==undefined&&v.unavailable!==false)||v.pendingScoreReason!==undefined||
+      !canonicalObservationDate(q.observedAt)||!canonicalObservationDate(v.scoredAt)||
+      v.at!==q.observedAt||Date.parse(v.scoredAt)>Date.parse(v.at)||Date.parse(v.at)>captured||
+      !sha(v.fullSha)||!sha(q.excerptSha)||q.excerptSha!==v.excerptSha||
+      !validRisk(q.valueRisk)||!validRisk(q.claimRisk)||q.valueRisk!==v.valueRisk||q.claimRisk!==v.claimRisk||
+      q.bodyExtractorVersion!==marker||v.bodyExtractorVersion!==marker||
+      observation?.inventorySeenAt!==raw.capturedAt||
+      releasePresent&&!(typeof released==='number'&&Number.isSafeInteger(released)&&released>0&&released<=Date.parse(v.at)&&released<=captured))return q;
+    return {...q,fullSha:v.fullSha};
+  });
+}
+
 
 
 const fields=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification'];
@@ -434,7 +489,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const base=readEditorialRepairRouting(raw,canonicalKey,now), e=raw.queueRouting;
     if(!e||!base.counts||!e.inventoryComplete||!Array.isArray(e.manualHoldKeys)||
       e.manualHoldKeys.some(k=>typeof k!=='string'||!/^[a-f0-9]{32}$/.test(k)))return unavailable(reason);
-    if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:base.activeReviewQueue,scopedRepairQueue:countsView(base)};
+    if(e.heldLookupComplete&&e.releaseLookupComplete)return {status:'digest' as const,activeReviewQueue:withObservedFullSha(base.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(base)};
     if(!raw.queue.some(q=>q.valueRisk>base.valueRiskMax)||!Array.isArray(raw.visits))return unavailable('no_failing_rows');
     reason='scope_or_alias';report('task_scope_unproven');
     const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
@@ -517,7 +572,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length}};
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
     if(!r.counts)return unavailable(reason);
-    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:r.activeReviewQueue,scopedRepairQueue:countsView(r)};
+    // The scoped routing may combine old/new release times. Only the original
+    // digest visit can prove the optional body hash; never normalize malformed
+    // stored observation fields into positive evidence through that projection.
+    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(r)};
   }catch(error){
     if(reason==='query_failure'){
       if(error instanceof FirestoreError&&error.status===429)return unavailable(error.kind==='daily_quota'?'query_daily_quota':'query_rate_limited');
