@@ -1,4 +1,5 @@
 import {exactScopeCanonical} from './editorial-public-canonical.js';
+import type {ReportScopeDiagnostic} from './editorial-site-worklist.js';
 export {exactScopeCanonical} from './editorial-public-canonical.js';
 import {readCloudflarePagesAliasScope} from './cloudflare-pages.js';
 
@@ -38,7 +39,8 @@ async function htmlResponse(response:Response,signal:AbortSignal):Promise<string
   return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size));
 }
 
-export async function observeLegacyScopePublic(source:string,productionOrigin:string,signal:AbortSignal):Promise<string|null>{
+export async function observeLegacyScopePublic(source:string,productionOrigin:string,signal:AbortSignal,report?:ReportScopeDiagnostic):Promise<string|null>{
+  report?.('alias_source_unproven');
   const src=new URL(source);
   if(src.href!==source||!pathPattern.test(src.pathname)||!originPattern.test(productionOrigin)||
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test(src.hostname)||
@@ -48,6 +50,7 @@ export async function observeLegacyScopePublic(source:string,productionOrigin:st
     const r=await fetch(url,{method:'GET',redirect:'manual',signal,headers:{accept:'text/html'}});
     if(signal.aborted){discardUnread(r);signal.throwIfAborted();}return r;
   };
+  report?.('legacy_public_read_unproven');
   let old=await get(source),finalSource=source;
   if([301,302,307,308].includes(old.status)){
     discardUnread(old);
@@ -59,13 +62,17 @@ export async function observeLegacyScopePublic(source:string,productionOrigin:st
   }
   const target=productionOrigin+new URL(finalSource).pathname;
   const oldHtml=await htmlResponse(old,signal);
+  report?.('legacy_public_canonical_unproven');
   if(!exactScopeCanonical(oldHtml,target))return null;
+  report?.('current_public_read_unproven');
   const live=await get(target),liveHtml=await htmlResponse(live,signal);
+  report?.('current_public_canonical_unproven');
   const valid=exactScopeCanonical(liveHtml,target);signal.throwIfAborted();
   return valid?target:null;
 }
 
-export async function verifyLivePagesAliasScope(source:string,scope:Scope,signal:AbortSignal):Promise<string|null>{
+export async function verifyLivePagesAliasScope(source:string,scope:Scope,signal:AbortSignal,report?:ReportScopeDiagnostic):Promise<string|null>{
+  report?.('alias_source_unproven');
   // Narrow the target before any credential-bearing provider request. Digest
   // registry identity is the existing trusted site/repository/production URL;
   // the provider is independently proved through the actual Pages project.
@@ -75,6 +82,6 @@ export async function verifyLivePagesAliasScope(source:string,scope:Scope,signal
     !originPattern.test(u.origin)||u.href!==source||!pathPattern.test(u.pathname)||
     !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test(u.hostname)||
     u.origin===p.origin||u.search||u.hash||u.username||u.password||u.port)return null;
-  if(!await readCloudflarePagesAliasScope(scope.repository,p.hostname,u.hostname,signal))return null;
-  return observeLegacyScopePublic(source,p.origin,signal);
+  if(!await readCloudflarePagesAliasScope(scope.repository,p.hostname,u.hostname,signal,report))return null;
+  return observeLegacyScopePublic(source,p.origin,signal,report);
 }
