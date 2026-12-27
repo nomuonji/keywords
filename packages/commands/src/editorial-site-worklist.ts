@@ -1,6 +1,6 @@
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
-import { canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
-import { CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
+import { articleRoute, canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
@@ -479,6 +479,109 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
     return e;
   }catch{return null;}
 }
+
+// A lookup hint is NOT a claim, release, new score or actionable row. It
+// identifies only a held, explicitly recorded unstarted same-task retry to
+// inspect for genuinely new work. The worker still reads the canonical current
+// Task/revision, checks source/optimization/paths/branch, and may never replay
+// the previous native sample. No historical score is returned by this hint.
+type CheckedTask={name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence};
+type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_review_unmet';historicalSourceProof:'verified_historical_visit'|'unverified_missing_visit';next:'verify_current_task_and_source'};
+function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Scope,now:number,
+  releases:ReadonlyMap<string,number>,holds:ReadonlySet<string>):SameTaskReclaimHint[] {
+  const origin=new URL(site.productionUrl).origin;
+  const manualKeys=new Set(raw.queueRouting?.manualHoldKeys??[]);
+  const hints:SameTaskReclaimHint[]=[];
+  const date=(s:unknown):s is string=>canonicalObservationDate(s)&&Date.parse(s)<=now;
+  const pathIdentity=(url:unknown):string|null=>{
+    try{
+      if(typeof url!=='string')return null;
+      const u=new URL(url);
+      if(u.origin!==origin||u.href!==url||u.protocol!=='https:'||u.username||u.password||u.port||
+        u.search||u.hash||/%|\/{2,}/.test(u.pathname))return null;
+      return u.pathname.replace(/\/+$/,'');
+    }catch{return null;}
+  };
+  // Do not infer anything from failed lexical normalization, foreign targets
+  // or an unexpected repository. Existing routing is untouched; these only
+  // prevent this optional lookup hint from appearing.
+  if(!site.repository||checked.some(({task:t,evidence:e})=>!e.valid||t.repo!==site.repository||
+    t.siteId!==site.id||t.targetUrls.some((u:unknown)=>pathIdentity(u)===null)))return hints;
+  // Full-body proof comes only from the original digest, exactly as for the
+  // ordinary scoped fullSha convenience field. Never trust old row fields,
+  // mismatched marker, duplicate visit, or the later scoped release projection.
+  const rows=withObservedFullSha(raw.queue,raw,site.productionUrl);
+  for(const entry of checked){
+    const {name,task:t,rawFields,evidence:e}=entry;
+    const taskId=name.slice(name.lastIndexOf('/')+1);
+    if(!/^[A-Za-z0-9_-]{1,200}$/.test(taskId)||t.status!=='in_progress'||
+      EDITORIAL_SCOPE_TASK_PROJECTION.some(k=>!Object.hasOwn(rawFields,k)||!validField(rawFields[k]))||
+      !Array.isArray(t.targetUrls)||t.targetUrls.length!==1||t.completedAt!==null||
+      t.resultCommitSha!==null||t.gitOperationCheckpoint!==null||
+      hasRecordedSeoTaskRefusal(t)||!correctionHistory(t,now))continue;
+    const url=t.targetUrls[0];
+    if(typeof url!=='string'||!/^https:\/\/[a-z0-9.-]+\/(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\/?$/.test(url)||
+      publicArticleUrl(url,origin)!==url||articleRoute(url)==='utility')continue;
+    const key=canonicalKey(url),path=pathIdentity(url);
+    if(!key||!path||e.keys.length!==1||e.keys[0]!==key||!e.blocked.has(key)||
+      !holds.has(key)||e.manual.has(key)||manualKeys.has(key))continue;
+    // A previous or current task for the same canonical/decoded route may
+    // still own it or carry a denial. Never remove either hold or assume
+    // that different URLs imply distinct editable files.
+    if(checked.some(other=>other!==entry&&(
+      other.evidence.blocked.has(key)||other.evidence.manual.has(key)||
+      (other.evidence.blocked.size>0||other.evidence.manual.size>0)&&
+      other.task.targetUrls.some((u:unknown)=>pathIdentity(u)===path))))continue;
+    const q=rows.find(q=>q.url===url);
+    if(!q||!canonicalObservationDate(raw.capturedAt)||!canonicalObservationDate(q.observedAt)||
+      Date.parse(q.observedAt)>Date.parse(raw.capturedAt)||
+      Date.parse(raw.capturedAt)-Date.parse(q.observedAt)>=30*86_400_000||
+      typeof q.valueRisk!=='number'||!Number.isFinite(q.valueRisk)||q.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||q.valueRisk>1||
+      typeof q.claimRisk!=='number'||!Number.isFinite(q.claimRisk)||q.claimRisk<0||q.claimRisk>1||
+      typeof q.excerptSha!=='string'||!/^[a-f0-9]{64}$/.test(q.excerptSha)||
+      (releases.get(key)??0)>Date.parse(q.observedAt))continue;
+    // A held ticket's old visit can legitimately be absent from the digest.
+    // In that narrow unversioned case give only a Task lookup pointer, not a
+    // source/grade/current-inventory attestation. A present conflicting visit
+    // or required extractor marker never qualifies for this distinction.
+    const missingVisit=!raw.visits?.some(v=>v.key===key);
+    const historicalSourceProof=q.fullSha?'verified_historical_visit' as const:
+      missingVisit&&requiredPublicExtractorVersion(url)===undefined&&q.bodyExtractorVersion===undefined?
+        'unverified_missing_visit' as const:null;
+    if(!historicalSourceProof)continue;
+    const c=t.executionClaim;
+    if(!correctionExactKeys(c,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||
+      typeof c.actor!=='string'||!c.actor.trim()||typeof c.runId!=='string'||!c.runId.trim()||
+      !date(c.claimedAt)||!date(c.heartbeatAt)||!date(c.expiresAt)||
+      Date.parse(c.claimedAt)>Date.parse(c.heartbeatAt)||Date.parse(c.heartbeatAt)>Date.parse(c.expiresAt))continue;
+    const h=t.deliveryHandoff, v=t.deploymentVerification;
+    if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+      h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
+      ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)||
+      !correctionExactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
+      v.status!=='pending'||v.productionUrl!==url||v.deployedCommitSha!==null||v.checkedAt!==null||
+      typeof v.detail!=='string'||!Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.length||
+      t.acceptanceChecks.some((a:any)=>!correctionExactKeys(a,['url','containsText','internalLinks'])||
+        a.url!==url||typeof a.containsText!=='string'||!a.containsText.trim()||
+        !Array.isArray(a.internalLinks)||a.internalLinks.some((l:unknown)=>typeof l!=='string'||!l.trim())))continue;
+    // The typed execution history is only a reason to inspect the same task,
+    // never the native receipt itself. Do not parse score/permission prose.
+    const history=t.history;
+    if(history.length<3||history[0].event!=='ready'||history[1].event!=='worker_claimed'||
+      history.some((x:any)=>!date(x.at)))continue;
+    let lastClaim=history[1],lastUnmet=false,valid=true;
+    for(const x of history.slice(2)){
+      if(x.event==='editorial_review_unmet'&&x.actor===lastClaim.actor){lastUnmet=true;continue;}
+      if(x.event==='worker_reclaimed'&&lastUnmet){lastClaim=x;lastUnmet=false;continue;}
+      valid=false;break;
+    }
+    if(!valid||!lastUnmet||lastClaim.actor!==c.actor||lastClaim.at!==c.claimedAt||
+      Date.parse(history.at(-1).at)>Date.parse(c.heartbeatAt))continue;
+    hints.push({taskId,url,reason:'expired_editorial_review_unmet',historicalSourceProof,next:'verify_current_task_and_source'});
+  }
+  return hints.sort((a,b)=>a.url.localeCompare(b.url)||a.taskId.localeCompare(b.taskId));
+}
+
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
   fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver, proveTaskParent?:(names:readonly string[])=>boolean) {
@@ -514,7 +617,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const releases=new Map<string,number>();
     const site={id:siteId,repository,productionUrl:siteUrl}, evidenceTime=Math.min(Date.parse(readTime),Date.now());
     let pendingAlias:string|null=null,unprovenOther=false,wrongTarget:CorrectedWrongTarget|null=null;
-    const checked:{name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence}[]=[];
+    const checked:CheckedTask[]=[];
     for(const d of docs as any[]){
       reason='invalid_task_encoding';
       const t=decodeTask(d);
@@ -575,7 +678,17 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // The scoped routing may combine old/new release times. Only the original
     // digest visit can prove the optional body hash; never normalize malformed
     // stored observation fields into positive evidence through that projection.
-    return {status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(r)};
+    const result={status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(r)};
+    // No query when the digest was already complete, no retry on an
+    // unavailable/foreign/capped scope, and no new route-parent read. Even
+    // a diagnostic exception cannot affect the normal scoped result.
+    try{
+      if(!pendingAlias&&!wrongTarget&&!unprovenOther&&proveTaskParent?.([...ids])){
+        const hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);
+        if(hints.length)return {...result,sameTaskReclaimHints:hints};
+      }
+    }catch{/* optional hint only */}
+    return result;
   }catch(error){
     if(reason==='query_failure'){
       if(error instanceof FirestoreError&&error.status===429)return unavailable(error.kind==='daily_quota'?'query_daily_quota':'query_rate_limited');
