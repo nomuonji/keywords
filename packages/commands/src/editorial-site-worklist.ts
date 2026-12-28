@@ -524,7 +524,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   const handoffStates=new Set(['none','push_pending','branch_ready','pr_open','ci_failed','merged']);
   const sha=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
   const date=(v:unknown):v is string=>typeof v==='string'&&Date.parse(v)<=now&&
-    (canonicalObservationDate(v)||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z'));
+    (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z')||canonicalObservationDate(v));
   // Only explicitly typed, non-operation history can be treated as non-writing.
   // Unknown events/fields are legacy uncertainty, not absence of a prior write.
   const noWriteEvents=new Set(['ready','worker_claimed','cancelled_wrong_target','superseded_duplicate']);
