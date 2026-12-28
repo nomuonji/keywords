@@ -1060,11 +1060,64 @@ function whiskyEnArticleHeaderWitness(html:string,pathname:string):string|null {
   return witness;
 }
 
+// The exact Neet article's Astro visible Q&#x26;A is rendered as Q&A.
+// Witness the existing generic article selection, never broaden the scope.
+function neetNumericAmpWitness(html:string,expected:string):string|null {
+  type T=import('parse5').DefaultTreeAdapterMap;
+  type N=T['node'];type E=T['element'];
+  const isElement=(n:N):n is E=>'tagName' in n;
+  const children=(n:N):N[]=>'childNodes' in n?n.childNodes:[];
+  const elements=(n:N):E[]=>children(n).filter(isElement);
+  const collect=(n:N):E[]=>[...(isElement(n)?[n]:[]),...children(n).flatMap(collect)];
+  const attr=(e:E,name:string)=>e.attrs.find(a=>a.name===name&&!a.namespace)?.value;
+  const exact=(e:E|undefined,tag:string,attrs:Record<string,string>={})=>!!e&&
+    e.namespaceURI==='http://www.w3.org/1999/xhtml'&&e.tagName===tag&&
+    e.attrs.length===Object.keys(attrs).length&&Object.entries(attrs).every(([k,v])=>attr(e,k)===v);
+  const onlyElements=(n:N)=>children(n).every(c=>isElement(c)||c.nodeName==='#text'&&'value' in c&&!c.value.trim());
+  let witness:string|null=null;
+  if(requiredPublicExtractorVersion(expected)!=='neet-article-hex-amp-v1'||
+    !exactScopeCanonical(html,expected,doc=>{
+      const all=collect(doc),mains=all.filter(e=>e.tagName==='main'),articles=all.filter(e=>e.tagName==='article');
+      // Use the strict parser's decoded attributes, not the legacy regex.
+      // Any robots/googlebot noindex (including none) is a refusal to index.
+      if(all.some(e=>e.tagName==='meta'&&['robots','googlebot'].includes((attr(e,'name')??'').trim().toLowerCase())&&
+        (attr(e,'content')??'').toLowerCase().split(/[\s,;]+/).some(x=>x==='noindex'||x==='none')))return false;
+      if(mains.length!==1||articles.length!==1||!exact(mains[0],'main',{id:'main'})||
+        !exact(articles[0],'article',{class:'article-main'})||!headerWitnessAncestorsVisible(articles[0]))return false;
+      const article=articles[0],grid=article.parentNode;
+      if(!grid||!isElement(grid)||!exact(grid,'div',{class:'wrap article-page-grid'})||grid.parentNode!==mains[0]||
+        !onlyElements(grid)||elements(grid).length!==2||elements(grid)[0]!==article||
+        !exact(elements(grid)[1],'aside',{class:'article-sidebar'}))return false;
+      const parts=elements(article);
+      if(!onlyElements(article)||parts.length!==4||!exact(parts[0],'div',{class:'article-cover tint-red'})||
+        !exact(parts[1],'div',{class:'prose'})||!exact(parts[2],'section',{class:'sources','aria-labelledby':'sources-heading'})||
+        !exact(parts[3],'div',{class:'article-note'}))return false;
+      const cover=elements(parts[0]);
+      if(!onlyElements(parts[0])||cover.length!==2||!exact(cover[0],'span',{class:'article-cover-index'})||
+        !exact(cover[1],'span',{class:'article-cover-symbol','aria-hidden':'true'})||
+        cover.some(e=>children(e).some(c=>c.nodeName!=='#text')))return false;
+      const allowed=new Set(['article','div','span','p','h2','ul','ol','li','a','section','strong','em','table','thead','tbody','tr','th','td','blockquote','code','pre','br']);
+      const reading=collect(article);
+      if(reading.some(e=>!allowed.has(e.tagName)||e.namespaceURI!=='http://www.w3.org/1999/xhtml'||
+        e.attrs.some(a=>!a.namespace&&(/^(hidden|inert|style)$/.test(a.name)||
+        a.name==='aria-hidden'&&a.value.trim().toLowerCase()!=='false'&&e!==cover[1]))))return false;
+      if(!elements(parts[1]).some(e=>e.tagName==='p')||!elements(parts[1]).some(e=>e.tagName==='h2'))return false;
+      const loc=article.sourceCodeLocation;
+      if(!loc?.startTag||!loc.endTag||loc.startTag.endOffset>loc.endTag.startOffset)return false;
+      witness=html.slice(loc.startTag.endOffset,loc.endTag.startOffset);
+      return true;
+    }))return null;
+  return witness;
+}
+
 function publicBody(html:string,allowMain=true,origin?:string,pathname?:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1):BodySample|null {
   if(knownSamplePolicy(policy)===null)return null;
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
+  const neetHexAmp=requiredExtractor==='neet-article-hex-amp-v1';
+  const neetWitness=neetHexAmp&&origin&&pathname!==undefined?neetNumericAmpWitness(html,origin+pathname):null;
+  if(neetHexAmp&&neetWitness===null)return null;
   const kampoHeading=requiredExtractor==='kampo-doc-header-body-v1';
   if(kampoHeading&&(!origin||!pathname||!exactScopeCanonical(html,origin+pathname,kampoKnownHeaderTree)))return null;
   const whiskyHeaderWitness=requiredExtractor==='whisky-en-article-header-v1'&&pathname!==undefined?
@@ -1158,6 +1211,18 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string,p
     if(visible===null||visible!==body.replace(/<[^>]*>/g,' '))return null;
   }
   if(requiredExtractor==='whisky-en-article-header-v1'&&body!==whiskyHeaderWitness)return null;
+  if(neetHexAmp){
+    if(articles.length!==1||body!==neetWitness)return null;
+    const visible=otonaVisibleText(body);
+    // Reject unknown/malformed quoted-tag boundaries rather than altering
+    // the generic article's text. One-pass decode ONLY the witnessed hex amp.
+    if(visible===null||visible!==body.replace(/<[^>]*>/g,' '))return null;
+    // The actual proof covers the numeric hexadecimal ampersand spelling;
+    // an unsupported decimal representation is held for its own evidence.
+    if(/&#0*38;/.test(visible))return null;
+    const plain=visible.replace(/&(?:amp|lt|gt|quot|#39|nbsp|#[xX]0*26);/g,m=>/^&#[xX]0*26;$/.test(m)?'&':decode(m));
+    return samplePlainBody(plain,policy);
+  }
   return samplePlainBody(decode(body.replace(/<[^>]*>/g,' ')),policy);
 }
 // Shared only after the caller has obtained the complete visible reading text.
