@@ -299,10 +299,12 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 
 // The witnessed Kampo Docusaurus layout lost article H1 in the old
 // all-header extractor. Keep current generic text exactly, version only the
-// three known canonical URLs, and use the existing bounded refresh.
+// eleven individually witnessed canonical URLs, and use the existing bounded refresh.
 {
  const site='https://kampo.antonbase.com',marker='kampo-doc-header-body-v1';
- const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/'];
+ const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/',
+   '/herbs/saishin/','/herbs/ougon/','/herbs/keihi/','/herbs/botanpi/','/prescriptions/kakkontokasenkyushini/','/prescriptions/keishikaryukotsuboreito/','/prescriptions/kamikihito/','/prescriptions/juzentaihoto/'
+ ];
  const fixture=(url:string)=>'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body>'+
    '<main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article>'+
    '<nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl" aria-label="パンくずリストのナビゲーション"><ul class="breadcrumbs"><li>Reader guide</li></ul></nav>'+
@@ -317,7 +319,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    assert.deepEqual(finalDraftSample(site+'/herbs/unmarked/',site,html),cur);
    assert.match(cur.excerpt,/このページの見出し Reader decision title/);
    assert.match(cur.excerpt,/Confirm the information with the official document/);
-   for(const other of [url.slice(0,-1),url+'?q=x',url+'#x',url.replace('https:','http:'),url.replace(site,origin),site+'/herbs/unknown/',site+'/prescriptions/unknown/',site+'/herbs/%63hinpi/'])
+   for(const other of [url.slice(0,-1),url+'?q=x',url+'#x',url.replace('https:','http:'),url.replace(site,origin),site+'/herbs/unknown/',site+'/prescriptions/unknown/',site+'/herbs/%63hinpi/',site+'/herbs/mao/',site+'/prescriptions/maoto/',url.replace(/\/([a-z])([a-z0-9-]+)\/$/,(_,c,tail)=>'/%'+c.charCodeAt(0).toString(16)+tail+'/')])
      assert.equal(requiredPublicExtractorVersion(other),undefined,other);
    for(const bad of [
      html.replace('rel="canonical"','rel="alternate"'),
@@ -331,6 +333,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
      html.replace('</head>','<link rel="canonical" href="'+url+'"></head>'),
      html.replace('<header><h1>Reader decision title</h1></header>',''),
      html.replace('<h1>','<h1 hidden>'),
+     html.replace('<h1>Reader decision title</h1>','<h1><span>Reader decision title</span></h1>'),
      html.replace('<h1>Reader decision title</h1>','<h1>Reader decision title</h1><h1>Second title</h1>'),
      html.replace('theme-doc-markdown markdown','different-layout'),
      html.replace('<header>','<header class="unknown">'),
@@ -342,8 +345,23 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
      html.replace('<p>'+sample+'</p>','<p title="attribute > not text">'+sample+'</p>'),
    ])assert.equal(finalDraftSample(url,site,bad),null);
    assert.notEqual(finalDraftSample(url,site,html.replace('Reader decision title','Changed title'))?.fullSha,cur.fullSha);
+   // Every explicitly added URL invalidates an unversioned historical receipt
+   // as routing evidence, even if its score passes or current text happened
+   // to hash identically. The immutable old observation is retained.
+   const at='2026-12-26T02:00:00.000Z',now=Date.parse('2026-12-27T02:00:00Z'),key=canonicalKey(url);
+   for(const valueRisk of [.12,.24]){
+     const base=prepareEditorialQueueEvidence({status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+       queue:[{url,observedAt:at,excerptSha:cur.excerptSha,valueRisk,claimRisk:.1}],
+       visits:[{key,at,scoredAt:at,fullSha:cur.fullSha,excerptSha:cur.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+     },new Set([key]),new Set(),undefined,{heldLookupComplete:true,releaseLookupComplete:true},true,canonicalKey);
+     const snapshot=JSON.stringify(base);
+     assert.deepEqual(readEditorialRepairRouting(base,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+     assert.equal(JSON.stringify(base),snapshot);
+   }
  }
- const url=site+paths[0],html=fixture(url),current=finalDraftSample(url,site,html)!;
+ // Check prior and new herb/prescription routes through the same daily lane.
+ for(const path of [paths[0],paths[3],paths[7]]){
+ const url=site+path,html=fixture(url),current=finalDraftSample(url,site,html)!;
  const old=finalDraftSample(site+'/herbs/unmarked/',site,html.replace('<header><h1>Reader decision title</h1></header>',''))!;
  const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
  const key=canonicalKey(url),keys=new Set([key]),empty=new Set<string>(),flags={heldLookupComplete:true,releaseLookupComplete:true};
@@ -388,7 +406,8 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  assert.equal(denied.scored,0);const prevPosts=posts;
  assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
  assert.equal(posts,prevPosts);
- console.log('Kampo 3 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
+ }
+ console.log('Kampo 11 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
 }
 
 // Existing current generic output is the comparison control; publicExcerpt
