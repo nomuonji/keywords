@@ -28,6 +28,9 @@ const MAX_REQUESTS=64, MAX_INPUT_BYTES=500_000;
 // release only on a valid metered reply; uncertainty/failure keeps the reserve.
 export const EDITORIAL_DAILY_NEURONS=1000;
 const EDITORIAL_REQUEST_RESERVE=100;
+// Owner-approved one-time reconsideration of old public V1 failures. Only the
+// existing ordinary bounded rotation can select them; no new allocation.
+const V1_FAILURE_FULL_RECHECK_CUTOVER=Date.parse('2026-12-28T08:44:00.000Z');
 type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>;budgetDay?:string;ordinaryFullPolicy?:true};
 export function editorialBudgetDay(now:Date){return now.toISOString().slice(0,10);}
 export function canSpendEditorialBudget(spent:number,day:string,now:Date){
@@ -1405,8 +1408,28 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(stopCause())return finish({...base,reason:'run_budget_or_provider_stop',stopCause:stopCause()});
     // Make previously successful unversioned rows available to the same bounded
     // rotation. Do not bypass the existing 7-day retry for a recorded failure.
+    // Use only exact original stored pairs, not the restored bounded queue.
+    // This is an ordinary selection hint, NEVER permission to send. A later
+    // exact render must still match the old full AND ordinary excerpt.
+    const oldFailureKeys=new Set<string>();
+    if(fullMode&&previous){
+      const rawQueue=previous.queue??[],rawVisits=previous.visits??[];
+      const oldCapture=Date.parse(previous.capturedAt),eligibleExact=new Map(eligible.map(u=>[canonicalKey(u),u]));
+      const uniqueRawQueue=new Map<string,ReviewCandidate|null>(),uniqueRawVisits=new Map<string,Visit|null>();
+      for(const q of rawQueue){const k=canonicalKey(q.url);uniqueRawQueue.set(k,uniqueRawQueue.has(k)?null:q);}
+      for(const v of rawVisits)uniqueRawVisits.set(v.key,uniqueRawVisits.has(v.key)?null:v);
+      for(const [key,old] of uniqueRawVisits){
+        const u=eligibleExact.get(key),q=uniqueRawQueue.get(key);
+        if(!u||!q||!old)continue;
+        if(q.url===u&&old.valueRisk!==undefined&&old.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&
+          old.pendingScoreReason===undefined&&!Object.hasOwn(old,'lastNativeAttempt')&&!Object.hasOwn(old,'legacyV1')&&!Object.hasOwn(old,'nativeSampleReceipt')&&
+          Number.isFinite(oldCapture)&&oldCapture<=at&&verifiedNativeReceiptPolicy(q,old,oldCapture)===CLEF_SAMPLE_POLICY_V1)
+          oldFailureKeys.add(old.key);
+      }
+    }
+    const earlyRecheck=(v:Visit)=>oldFailureKeys.has(v.key)&&Date.parse(v.at)<V1_FAILURE_FULL_RECHECK_CUTOVER;
     const rotationVisits=visits.map(v=>v.scoredAt&&v.fullSha&&!v.unavailable&&
-      ((options.queueRouting&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC)||needsExtractorReview(v))?
+      ((options.queueRouting&&v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC)||needsExtractorReview(v)||earlyRecheck(v))?
       {...v,at:new Date(Math.min(Date.parse(v.at),at-30*86400000)).toISOString()}:v);
     const selection=selectEligible(eligible,base.cursor,rotationVisits,at,limit,base.routeCursors,v2Mode?deferredCursors:undefined);
     // A verified release may leave the bounded, portfolio-wide Task feed before
@@ -1488,7 +1511,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       for(const q of queue)if(q.excerptSha)assessed.add(q.excerptSha);
       const rawOldVisits=previous?.visits??[],rawOldQueue=previous?.queue??[];
       type NativeSample=Extract<RenderFetchResult,{ok:true}>&{legacyV1?:LegacyV1Receipt};
-      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral};
+      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
       const samplePolicyDeferrals:Partial<Record<SamplePolicyDeferral,number>>={};
       type Answer={valueRisk:number;claimRisk:number;native:NativeSampleReceipt};
       const advance=(u:string,noSend=false)=>{const key=canonicalKey(u);if(priorityKeys.has(key))return;cursor=u;const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;deferredCursors[lane]=noSend?key:null;}};
@@ -1532,9 +1555,19 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const sameLegacy=oldPolicy===CLEF_SAMPLE_POLICY_V1&&old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&(!expectedExtractor||old.bodyExtractorVersion===expectedExtractor)&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&old.scoreRubricVersion===CLEF_REPAIR_RUBRIC&&!old.lastNativeAttempt;
             const exact=old&&actualOldQ?verifiedNativeReceiptPolicy(actualOldQ,old,at):null;
             const sameFull=oldPolicy===CLEF_SAMPLE_POLICY_V3&&exact===CLEF_SAMPLE_POLICY_V3&&!!old&&!!s.completeArticle&&s.completeArticle.fullSha===old.fullSha&&old.excerptSha===s.completeArticle.excerptSha&&!old.lastNativeAttempt&&old.pendingScoreReason===undefined;
-            if(sameLegacy||sameFull){stages.push({kind:'local',outcome:{kind:'reuse',sample:s,policy:sameFull?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V1}});continue;}
-            // Selection and ordinary fresh-native indication are decided by the original V1 sampler first.
-            // Do not force a new score for an unchanged known grade. New full identity is only for an actually fresh eligible observation.
+            // An early slot is ONLY for the previously failed exact live body.
+            // A different body may use the normal due/release lane later.
+            if(old&&earlyRecheck(old)&&at-Date.parse(old.at)<30*86400000&&!priorityKeys.has(key)&&!sameLegacy){
+              stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state',recheckMismatch:true}});continue;
+            }
+            // An unchanged public V1 FAIL may enter exactly one distinct full
+            // V3 evaluation. The previous grade remains as a legacy witness.
+            // Ineligible/identical/oversize/known text reuses the old grade;
+            // its actual render refreshes visit.at, ending early selection.
+            const recheck=!!sameLegacy&&oldFailureKeys.has(key)&&!!s.completeArticle&&
+              s.completeArticle.excerptSha!==s.excerptSha&&!windowSeen.has(s.completeArticle.excerptSha);
+            if((sameLegacy&&!recheck)||sameFull){stages.push({kind:'local',outcome:{kind:'reuse',sample:s,policy:sameFull?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V1}});continue;}
+            // Otherwise normal fresh-native indication remains unchanged.
             if(oldPolicy===CLEF_SAMPLE_POLICY_V3&&!s.completeArticle){stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state'}});continue;}
             const full=s.completeArticle;
             const useFull=!!full&&(oldPolicy===CLEF_SAMPLE_POLICY_V3||full.excerptSha!==s.excerptSha)&&(!old?.scoredAt||oldPolicy===CLEF_SAMPLE_POLICY_V3||!!old.legacyV1||exact===CLEF_SAMPLE_POLICY_V1)&&(!old||oldPolicy===CLEF_SAMPLE_POLICY_V3||old.valueRisk===undefined||old.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK||old.fullSha!==s.fullSha);
@@ -1636,7 +1669,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // This exact source observation proved changed full text with an
             // already assessed excerpt. Preserve the old timestamp/risk and
             // grade as history; mark pending without starting a new cooldown.
-            if(old&&old.fullSha!==s.fullSha&&(fullMode||pilot||old.excerptSha===s.excerptSha))history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
+            if(old&&local.recheckMismatch)history.set(key,{...old,unavailable:true,pendingScoreReason:old.fullSha!==s.fullSha?'content_changed':'rubric_unconfirmed'});
+            else if(old&&old.fullSha!==s.fullSha&&(fullMode||pilot||old.excerptSha===s.excerptSha))history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
             return;
           }
           const s=local.sample,k=canonicalKey(s.url),old=history.get(k)!,q=qmap.get(k)!;

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EditorialTriage } from './editorial-public-triage.js';
-import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, readEditorialRepairRouting, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
 export const EDITORIAL_PORTFOLIO_RECEIPT_VERSION = 1 as const;
@@ -12,7 +12,9 @@ export const EDITORIAL_PORTFOLIO_UNOBSERVED_STATUSES = ['planned','building','pa
 const siteStatuses = new Set(['planned','building','active','paused','archived']);
 
 /** Point-in-time public page observations, never inventory, edit permission, or queue departures. */
+type SameVersionFullRechecks={aboveThreshold:number;atOrBelowThreshold:number;priorActionablePassed:number};
 export type ThisRunPublicScores={returned:number;aboveThreshold:number;atOrBelowThreshold:number;unverified:number};
+type ConfirmedPublicScores={thisRunPublicScores:ThisRunPublicScores;sameVersionFullRechecks?:SameVersionFullRechecks};
 type FreshPublicRow={url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number};
 function validThisRunPublicScores(x:unknown):x is ThisRunPublicScores {
   if(!isRecord(x)||Object.keys(x).length!==4||
@@ -20,26 +22,33 @@ function validThisRunPublicScores(x:unknown):x is ThisRunPublicScores {
   const n=x as ThisRunPublicScores;
   return n.returned>0&&n.returned<=64&&n.returned===n.aboveThreshold+n.atOrBelowThreshold+n.unverified;
 }
+function validSameVersionFullRechecks(r:unknown,n:unknown):r is SameVersionFullRechecks {
+  if(!validThisRunPublicScores(n)||!isRecord(r)||Object.keys(r).length!==3||!['aboveThreshold','atOrBelowThreshold','priorActionablePassed'].every(k=>validCount(r[k])))return false;
+  const q=r as SameVersionFullRechecks;
+  return (!!q.aboveThreshold||!!q.atOrBelowThreshold)&&q.aboveThreshold<=n.aboveThreshold&&q.atOrBelowThreshold<=n.atOrBelowThreshold&&q.priorActionablePassed<=q.atOrBelowThreshold;
+}
 // Only the accepted, uncached, metered native response path calls observe. Store no text or URLs in the receipt.
 // Match canonical target, current source/excerpt/grade and capture time in the existing successful PATCH response.
 // Old site rows, a no-score run, a failed CAS, an unavailable/ambiguous write never create a score observation.
-export function createPublicScoreObservation(canonical:(url:string)=>string,origin:string){
+export function createPublicScoreObservation(canonical:(url:string)=>string,origin:string,previous?:EditorialTriage){
   const rows=new Map<string,FreshPublicRow|null>();
-  return {
-    observe(row:FreshPublicRow){
-      try{
-        if(new URL(row.url).origin!==origin||![row.fullSha,row.excerptSha].every(x=>/^[a-f0-9]{64}$/.test(x))||
-          ![row.valueRisk,row.claimRisk].every(n=>Number.isFinite(n)&&n>=0&&n<=1))return;
-        const k=canonical(row.url);
-        if(k)rows.set(k,rows.has(k)?null:{...row});
-      }catch{/* no evidence */}
-    },
-    confirmed(result:EditorialTriage,saved:unknown):ThisRunPublicScores|undefined{
+  const confirmedDetailed=(result:EditorialTriage,saved:unknown):ConfirmedPublicScores|undefined=>{
       try{
         if(!validCount(result.scored)||!result.scored||result.scored>64||!['sampled','partial'].includes(result.status)||
           !isRecord(saved)||saved.status!==result.status||saved.capturedAt!==result.capturedAt||saved.scored!==result.scored||
           !Array.isArray(saved.visits)||!Array.isArray(saved.queue)||!Array.isArray(result.visits)||!Array.isArray(result.queue))return;
         let aboveThreshold=0,atOrBelowThreshold=0;
+        const rechecks:SameVersionFullRechecks={aboveThreshold:0,atOrBelowThreshold:0,priorActionablePassed:0};
+        const captureAt=Date.parse(result.capturedAt);
+        const priorRouting=previous?readEditorialRepairRouting(previous,canonical,captureAt):null;
+        const currentRouting=readEditorialRepairRouting(saved as unknown as EditorialTriage,canonical,captureAt);
+        const equalRecord=(a:unknown,b:unknown)=>isRecord(a)&&isRecord(b)&&Object.keys(a).length===Object.keys(b).length&&Object.entries(a).every(([key,val])=>Object.hasOwn(b,key)&&b[key]===val);
+        const validUnheld=(route:unknown,key:string)=>isRecord(route)&&['heldScoreKeys','manualHoldKeys'].every(name=>{
+          const list=route[name];return Array.isArray(list)&&Array.from(list).every(x=>typeof x==='string'&&/^[a-f0-9]{32}$/.test(x))&&new Set(list).size===list.length&&!list.includes(key);
+        });
+        const sameCurrentRouting=(a:unknown,b:unknown)=>isRecord(a)&&isRecord(b)&&
+          ['policyVersion','rubricVersion','capturedAt','inventoryComplete','heldLookupComplete','releaseLookupComplete','unscoredInInventory','heldInScope'].every(k=>a[k]===b[k])&&
+          ['heldScoreKeys','manualHoldKeys'].every(k=>Array.isArray(a[k])&&Array.isArray(b[k])&&JSON.stringify(a[k])===JSON.stringify(b[k]));
         for(const [k,row] of rows){
           if(!row)continue;
           const sourceVs=result.visits.filter(v=>v.key===k);
@@ -74,11 +83,50 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
             visit.claimRisk===row.claimRisk&&candidate.claimRisk===row.claimRisk;
           if(!matches(sq,sv)||!matches(q,v))continue;
           if(row.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)aboveThreshold++;else atOrBelowThreshold++;
+          // Count only a confirmed SAME-body old V1 fail → V3 evaluation.
+          // The original store, current result and successful CAS response
+          // must all agree on the exact old legacy witness. No edit/release.
+          if(originalPolicy===CLEF_SAMPLE_POLICY_V3&&previous&&sv.legacyV1){
+            const oldQ=previous.queue.filter(c=>canonical(c.url)===k),oldV=(previous.visits??[]).filter(c=>c.key===k);
+            if(oldQ.length!==1||oldV.length!==1)continue;
+            const [pq]=oldQ,[pv]=oldV;
+            if(pq.url!==row.url||verifiedNativeReceiptPolicy(pq,pv,Date.parse(previous.capturedAt))!==CLEF_SAMPLE_POLICY_V1||
+              pq.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||pv.fullSha!==row.fullSha||pq.excerptSha===row.excerptSha||
+              pv.pendingScoreReason!==undefined||Object.hasOwn(pv,'lastNativeAttempt')||Object.hasOwn(pv,'legacyV1')||Object.hasOwn(pv,'nativeSampleReceipt'))continue;
+            const expectedLegacy={at:pv.at,scoredAt:pv.scoredAt,fullSha:pv.fullSha,excerptSha:pv.excerptSha,valueRisk:pv.valueRisk,claimRisk:pv.claimRisk,scoreRubricVersion:pv.scoreRubricVersion,...(pv.bodyExtractorVersion?{bodyExtractorVersion:pv.bodyExtractorVersion}:{})};
+            if(!equalRecord(sv.legacyV1,expectedLegacy)||!equalRecord(v.legacyV1,expectedLegacy))continue;
+            if(row.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)rechecks.aboveThreshold++;
+            else {
+              rechecks.atOrBelowThreshold++;
+              const flags=currentRouting.evidenceCoverage,route=saved.queueRouting,observation=v.routingObservation;
+              // This subset alone has an actual previously active queue
+              // member, plus a currently verified unheld V3 pass in the
+              // same successful CAS. Unknown/partial evidence is never exit.
+              if(priorRouting?.activeReviewQueue.some(c=>c.url===pq.url&&c.observedAt===pq.observedAt&&c.excerptSha===pq.excerptSha&&c.valueRisk===pq.valueRisk&&c.claimRisk===pq.claimRisk&&c.samplePolicyVersion===pq.samplePolicyVersion)&&
+                flags?.inventoryComplete&&flags.heldLookupComplete&&flags.releaseLookupComplete&&currentRouting.counts&&
+                validUnheld(previous.queueRouting,k)&&validUnheld(result.queueRouting,k)&&validUnheld(route,k)&&sameCurrentRouting(result.queueRouting,route)&&
+                isRecord(observation)&&equalRecord(sv.routingObservation,observation)&&observation.inventorySeenAt===result.capturedAt&&
+                (!Object.hasOwn(observation,'lastKnownReleaseAt')||typeof observation.lastKnownReleaseAt==='number'&&Number.isSafeInteger(observation.lastKnownReleaseAt)&&observation.lastKnownReleaseAt>0&&observation.lastKnownReleaseAt<=captureAt))
+                rechecks.priorActionablePassed++;
+            }
+          }
         }
-        const n={returned:result.scored,aboveThreshold,atOrBelowThreshold,unverified:result.scored-aboveThreshold-atOrBelowThreshold};
-        return validThisRunPublicScores(n)?n:undefined;
+        const n:ThisRunPublicScores={returned:result.scored,aboveThreshold,atOrBelowThreshold,unverified:result.scored-aboveThreshold-atOrBelowThreshold};
+        if(!validThisRunPublicScores(n))return undefined;
+        return {thisRunPublicScores:n,...(validSameVersionFullRechecks(rechecks,n)?{sameVersionFullRechecks:rechecks}:{})};
       }catch{return undefined;}
+  };
+  return {
+    observe(row:FreshPublicRow){
+      try{
+        if(new URL(row.url).origin!==origin||![row.fullSha,row.excerptSha].every(x=>/^[a-f0-9]{64}$/.test(x))||
+          ![row.valueRisk,row.claimRisk].every(n=>Number.isFinite(n)&&n>=0&&n<=1))return;
+        const k=canonical(row.url);
+        if(k)rows.set(k,rows.has(k)?null:{...row});
+      }catch{/* no evidence */}
     },
+    confirmed(result:EditorialTriage,saved:unknown):ThisRunPublicScores|undefined{return confirmedDetailed(result,saved)?.thisRunPublicScores;},
+    confirmedDetailed,
   };
 }
 
@@ -94,6 +142,8 @@ export type EditorialPortfolioSiteObservation = {
   // Readers of legacy receipts do not infer these counts from aggregate scores.
   samplePolicyBreakdown?: SamplePolicyBreakdown;
   thisRunPublicScores?: ThisRunPublicScores;
+  // Optional separate site observation, preserving the old 4-key reader contract.
+  sameVersionFullRechecks?: SameVersionFullRechecks;
 };
 export type EditorialPortfolioReceipt = {
   schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
@@ -189,6 +239,8 @@ export function buildEditorialPortfolioReceipt(input: {
     const hasRunScores=Object.hasOwn(o,'thisRunPublicScores');
     if(hasRunScores&&(!validThisRunPublicScores(o.thisRunPublicScores)||status==='failed'||!timestamp||
       Date.parse(timestamp)<Date.parse(input.startedAt)||Date.parse(timestamp)>Date.parse(input.completedAt)))throw Error('invalid_this_run_observation');
+    const hasRunRechecks=Object.hasOwn(o,'sameVersionFullRechecks');
+    if(hasRunRechecks&&(!hasRunScores||!validSameVersionFullRechecks(o.sameVersionFullRechecks,o.thisRunPublicScores)))throw Error('invalid_same_version_full_rechecks');
     const hasRoutingEvidence=o.recheckEvidence!==undefined||o.evidenceCoverage!==undefined;
     if(hasRoutingEvidence&&!validRoutingEvidence(o.recheckEvidence,o.evidenceCoverage,counts,o.coverage))throw Error('invalid_routing_evidence');
     const hasSamplePolicyBreakdown=o.samplePolicyBreakdown!==undefined;
@@ -196,7 +248,7 @@ export function buildEditorialPortfolioReceipt(input: {
     return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts,
       ...(status!=='failed'&&hasRoutingEvidence?{recheckEvidence:o.recheckEvidence,evidenceCoverage:o.evidenceCoverage}:{}),
       ...(status!=='failed'&&hasSamplePolicyBreakdown?{samplePolicyBreakdown:o.samplePolicyBreakdown}:{}),
-      ...(hasRunScores?{thisRunPublicScores:o.thisRunPublicScores}:{}) };
+      ...(hasRunScores?{thisRunPublicScores:o.thisRunPublicScores}:{}),...(hasRunRechecks?{sameVersionFullRechecks:o.sameVersionFullRechecks}:{}) };
   });
   const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
   const activeSites=sites.filter(s=>s.siteStatus==='active');
@@ -268,6 +320,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
     if(Object.hasOwn(site,'thisRunPublicScores')&&(!validThisRunPublicScores(site.thisRunPublicScores)||
       site.status==='failed'||site.status==='excluded'||!validTime(site.capturedAt)||
       Date.parse(site.capturedAt)<Date.parse(raw.startedAt)||Date.parse(site.capturedAt)>Date.parse(raw.completedAt)))return false;
+    if(Object.hasOwn(site,'sameVersionFullRechecks')&&(!Object.hasOwn(site,'thisRunPublicScores')||!validSameVersionFullRechecks(site.sameVersionFullRechecks,site.thisRunPublicScores)))return false;
     if((Object.hasOwn(site,'recheckEvidence')||Object.hasOwn(site,'evidenceCoverage'))&&!validRoutingEvidence(site.recheckEvidence,site.evidenceCoverage,site.counts,site.coverage))return false;
     if(Object.hasOwn(site,'samplePolicyBreakdown')&&(!validSamplePolicyBreakdown(site.samplePolicyBreakdown,site.counts)||site.status==='failed'||site.status==='excluded'))return false;
     if (site.siteStatus !== 'active' && site.status !== 'excluded') return false;
