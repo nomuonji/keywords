@@ -299,12 +299,13 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 
 // The witnessed Kampo Docusaurus layout lost article H1 in the old
 // all-header extractor. Keep current generic text exactly, version only the
-// twenty-three individually witnessed canonical URLs, and use the existing bounded refresh.
+// twenty-six individually witnessed canonical URLs, and use the existing bounded refresh.
 {
  const site='https://kampo.antonbase.com',marker='kampo-doc-header-body-v1';
  const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/',
    '/herbs/saishin/','/herbs/ougon/','/herbs/keihi/','/herbs/botanpi/','/prescriptions/kakkontokasenkyushini/','/prescriptions/keishikaryukotsuboreito/','/prescriptions/kamikihito/','/prescriptions/juzentaihoto/',
-   '/herbs/bushi/','/prescriptions/goshajinkigan/','/prescriptions/jumihaidokuto/','/prescriptions/hochuekkito/','/symptoms/lower-back-pain/','/prescriptions/bofutsushosan/','/prescriptions/keishikajutsubuto/','/prescriptions/jijinmeimokuto/','/prescriptions/makyoyokukanto/','/prescriptions/makyokansekitou/','/prescriptions/boibukuryoto/','/prescriptions/orengedokuto/'
+   '/herbs/bushi/','/prescriptions/goshajinkigan/','/prescriptions/jumihaidokuto/','/prescriptions/hochuekkito/','/symptoms/lower-back-pain/','/prescriptions/bofutsushosan/','/prescriptions/keishikajutsubuto/','/prescriptions/jijinmeimokuto/','/prescriptions/makyoyokukanto/','/prescriptions/makyokansekitou/','/prescriptions/boibukuryoto/','/prescriptions/orengedokuto/',
+   '/prescriptions/saikokaryukotsuboreito/','/symptoms/snoring-throat-discomfort/','/symptoms/numbness-from-cold/'
  ];
  const fixture=(url:string)=>'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body>'+
    '<main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article>'+
@@ -361,7 +362,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    }
  }
  // Check prior and new herb/prescription/symptom routes through the same daily lane.
- for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15]]){
+ for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15],paths[23],paths[24]]){
  const url=site+path,html=fixture(url),current=finalDraftSample(url,site,html)!;
  const old=finalDraftSample(site+'/herbs/unmarked/',site,html.replace('<header><h1>Reader decision title</h1></header>',''))!;
  const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
@@ -408,7 +409,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
  assert.equal(posts,prevPosts);
  }
- console.log('Kampo 23 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
+ console.log('Kampo 26 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
 }
 
 // Existing current generic output is the comparison control; publicExcerpt
@@ -1892,4 +1893,50 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     assert.equal(check('<article>'+sample+'</article>'),null);
   }
   console.log('Qualification doc actual three public renders: exact source bytes, complete QuickFacts and primary body, only related shelf excluded; raw DOM/canonical/unknown display/privacy fail closed');
+}
+
+// Neet's actual 12/28 Astro raw uses Q&#x26;A in the witnessed article;
+// numeric decode happens once and only inside the exact generic reading body.
+{
+  const u='https://neet.antonbase.com/articles/jobless-today/',o='https://neet.antonbase.com';
+  const text='Public reader guidance with specific examples. '.repeat(16);
+  const fixture=(amp:string)=>'<!doctype html><html lang="ja"><head><link rel="canonical" href="'+u+'"></head><body><main id="main"><header class="article-header"><h1>Title</h1></header><div class="wrap article-page-grid"><article class="article-main"><div class="article-cover tint-red"><span class="article-cover-index">ASIDE / ROUTINE</span><span class="article-cover-symbol" aria-hidden="true">日</span></div><div class="prose"><h2>Public guide</h2><p>'+text+'Q'+amp+'A</p></div><section class="sources" aria-labelledby="sources-heading"><h2 id="sources-heading">References</h2><ul><li><a href="https://example.com">Official source</a></li></ul></section><div class="article-note">Check the original source.</div></article><aside class="article-sidebar"><p>Other pages</p></aside></div></main></body></html>';
+  const prove=(h:string)=>finalDraftSample(u,o,h);
+  const hex=prove(fixture('&#x26;')),named=prove(fixture('&amp;'));
+  assert.ok(hex&&named);
+  assert.equal(requiredPublicExtractorVersion(u),'neet-article-hex-amp-v1');
+  assert.deepEqual(hex,named);
+  assert.deepEqual(prove(fixture('&#X00026;')),named);
+  assert.notEqual(prove(fixture('&amp;#x26;'))?.fullSha,hex.fullSha);
+  assert.equal(prove(fixture('&#38;')),null);
+  assert.equal(requiredPublicExtractorVersion(u.slice(0,-1)),undefined);
+  assert.equal(requiredPublicExtractorVersion(o+'/articles/cost-of-being-jobless/'),undefined);
+  const actual=fixture('&#x26;');
+  for(const changed of [
+    actual.replace(u,'https://example.com/articles/jobless-today/'),
+    actual.replace('</head>','<link rel="canonical" href="'+u+'"></head>'),
+    actual.replace('class="article-main"','class="article-unknown"'),
+    actual.replace('class="prose"','class="prose" hidden'),
+    actual.replace('<h2>Public guide','<aside>Reader note</aside><h2>Public guide'),
+    actual.replace('<p>'+text,'<p title="x > y">'+text),
+    actual.replace('</head>','<meta name="robots" content="noindex"></head>'),
+    actual.replace('</head>','<meta name=robots content=noindex></head>'),
+    actual.replace('</head>','<meta name="robots" content="no&#x69;ndex"></head>'),
+    actual.replace('</head>','<meta name="ro&#98;ots" content="NONE"></head>'),
+    actual.replace('</head>','<meta name="robots" content="index"><meta name="robots" content="follow,noindex"></head>'),
+    actual.replace('</head>','<meta name="Googlebot" content="NOINDEX"></head>'),
+    actual.replace('</head>','<meta content="follow;noindex" name="Robots"></head>'),
+  ])assert.equal(prove(changed),null);
+  const at='2026-12-28T00:00:00.000Z',now=Date.parse('2026-12-28T04:00:00Z'),key=canonicalKey(u);
+  for(const valueRisk of [.12,.24]){
+    const e=prepareEditorialQueueEvidence({
+      status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+      queue:[{url:u,observedAt:at,excerptSha:hex.excerptSha,valueRisk,claimRisk:.1}],
+      visits:[{key,at,scoredAt:at,fullSha:hex.fullSha,excerptSha:hex.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+    },new Set([key]),new Set(),undefined,{heldLookupComplete:true,releaseLookupComplete:true},true,canonicalKey);
+    const prior=JSON.stringify(e);
+    assert.deepEqual(readEditorialRepairRouting(e,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+    assert.equal(JSON.stringify(e),prior);
+  }
+  console.log('Neet exact article canonical/hex amp witness: single-pass decode only, generic other sites untouched, unknown/hidden/quoted/noindex fail closed');
 }

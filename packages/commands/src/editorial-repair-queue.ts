@@ -24,6 +24,8 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       if(u.origin==='https://otonano.antonbase.com')return 'otona-blog-body-v2';
       if(u.origin==='https://miai.antonbase.com')return 'miai-blog-body-v1';
     }
+    // One witnessed raw Astro numeric ampersand spelling; no alias or prior receipt transfer.
+    if(url==='https://neet.antonbase.com/articles/jobless-today/')return 'neet-article-hex-amp-v1';
     // The explicitly witnessed Kampo pages have historic scores from the old
     // all-header extractor. Today the generic selector retains their article
     // H1. Treat only exact canonical URLs with confirmed layout and historic
@@ -52,6 +54,9 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       'https://kampo.antonbase.com/prescriptions/makyokansekitou/',
       'https://kampo.antonbase.com/prescriptions/boibukuryoto/',
       'https://kampo.antonbase.com/prescriptions/orengedokuto/',
+      'https://kampo.antonbase.com/prescriptions/saikokaryukotsuboreito/',
+      'https://kampo.antonbase.com/symptoms/snoring-throat-discomfort/',
+      'https://kampo.antonbase.com/symptoms/numbness-from-cold/',
     ].includes(url))return 'kampo-doc-header-body-v1';
     // Two actual Whisky EN article pages prove the historic all-header
     // extractor omitted the visible Journal/H1/date. Refresh via the existing
