@@ -1,4 +1,4 @@
-import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
+import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion, matchedEditorialSamplePolicy, verifiedNativeReceiptPolicy } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
@@ -122,6 +122,7 @@ const projectionFields=[...fields,...wrongTargetProofFields];
 // These two additional fields are required only for the live identity-only
 // exception, never for ordinary worklist or daily task evidence.
 const liveAliasProofFields=['completedAt','acceptanceChecks'];
+const ownershipProofFields=['articleIds'];
 type Scope={id:string;repository?:string;productionUrl:string};
 type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
 type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[],report:ReportScopeDiagnostic)=>Promise<string|null>;
@@ -184,7 +185,7 @@ function decodeTask(d:any):any {
     fields.some(k=>Object.hasOwn(d.fields,k)&&!validField(d.fields[k]))||
     !['siteId','targetUrls'].every(k=>Object.hasOwn(d.fields,k)))throw Error('invalid task fields');
   return Object.fromEntries([...fields.filter(k=>Object.hasOwn(d.fields,k)),
-    ...[...wrongTargetProofFields,...liveAliasProofFields].filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
+    ...[...wrongTargetProofFields,...liveAliasProofFields,...ownershipProofFields].filter(k=>Object.hasOwn(d.fields,k)&&validField(d.fields[k]))].map(k=>[k,value(d.fields[k])]));
 }
 // Only an explicitly cancelled, never-delivered, wholly foreign mistaken
 // target can be neutral evidence. This is not an alias or a release: no URL
@@ -491,6 +492,151 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):
 // the previous native sample. No historical score is returned by this hint.
 type CheckedTask={name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence};
 type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_review_unmet';historicalSourceProof:'verified_historical_visit'|'unverified_missing_visit';next:'verify_current_task_and_source'};
+
+// Read-only planning snapshot of the *already verified* site Task query.
+// Task IDs only for targeted lookup; no raw histories, actors, run/branch IDs, acceptance texts or
+// details. This is as-of evidence for one fresh intake, not ownership/claim
+// authorization, a durable cache, or a replacement for current Task CAS.
+const ownershipSnapshotMaxBytes=64*1024;
+type OwnershipCheckpoint={state:'none'|'unknown'}|{state:'recorded';phase:string;paths:string[]};
+type OwnershipRow={
+  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
+  checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
+  handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
+};
+type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:string;repository:string;
+  sourceCapturedAt:string;taskReadTime:string;taskCount:number;purpose:'task_list_projection_only';rows:OwnershipRow[]};
+function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number):TaskOwnershipSnapshot|null {
+  if(!site.repository||!checked.length||checked.length>=EDITORIAL_SCOPE_TASK_LIMIT)return null;
+  const origin=new URL(site.productionUrl).origin;
+  const exactUrl=(url:unknown):url is string=>{
+    if(typeof url!=='string'||url.length>2048)return false;
+    try {
+      const u=new URL(url);
+      return u.href===url&&u.protocol==='https:'&&u.origin===origin&&!u.username&&!u.password&&!u.port&&
+        !u.search&&!u.hash&&!/[?#]/.test(url)&&!/%(?:2f|5c|25)|%(?![0-9a-fA-F]{2})/i.test(u.pathname)&&
+        !/\/{2,}/.test(u.pathname)&&!!decodeURIComponent(u.pathname)&&!!scopedKey(url,origin);
+    } catch{return false;}
+  };
+  const pathOK=(p:unknown):p is string=>typeof p==='string'&&p.length>0&&p.length<=240&&p.trim()===p&&
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)&&!p.startsWith('/')&&!/[\\\x00-\x1f\x7f]/.test(p)&&
+    p.split('/').every(part=>!!part&&part!=='.'&&part!=='..'&&part.toLowerCase()!=='.git');
+  const handoffStates=new Set(['none','push_pending','branch_ready','pr_open','ci_failed','merged']);
+  const sha=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
+  const date=(v:unknown):v is string=>typeof v==='string'&&Date.parse(v)<=now&&
+    (canonicalObservationDate(v)||/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z'));
+  // Only explicitly typed, non-operation history can be treated as non-writing.
+  // Unknown events/fields are legacy uncertainty, not absence of a prior write.
+  const noWriteEvents=new Set(['ready','worker_claimed','cancelled_wrong_target','superseded_duplicate']);
+  const verifiedCompletionEvents=new Set([...noWriteEvents,'worker_reclaimed','draft_editorial_pass_pending_release',
+    'worker_git_handoff_intent','direct_repository_batch_merged','production_rendered_body_verified','git_operation_started',
+    'delivery_push_reconciled','delivery_pr_opened','central_ci_passed','delivery_merged','deployment_verified','direct_pr_open',
+    'git_handoff_intent','production_verified','delivery_push_pending','git_checkpoint_started','git_checkpoint_handoff_intent',
+    'delivery_failed','central_ci_target_verifier_retry','delivery_branch_push_pending','clef_native_retrospective','direct_repository_batch_pr_open']);
+  const rows:OwnershipRow[]=[];let foreignCancelled=0;
+  for(const {name,task:t,rawFields,evidence} of checked){
+    const taskId=name.slice(name.lastIndexOf('/')+1);
+    if(!/^[a-zA-Z0-9_-]{1,100}$/.test(taskId)||!evidence.valid||t.siteId!==site.id||t.repo!==site.repository||!states.has(t.status)||
+      !Array.isArray(t.targetUrls)||!t.targetUrls.length||
+      new Set(t.targetUrls).size!==t.targetUrls.length||!Array.isArray(t.history))return null;
+    const present=(key:string)=>Object.hasOwn(rawFields,key);
+    if(!present('articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||
+      !t.articleIds.every((id:unknown)=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id))||
+      new Set(t.articleIds).size!==t.articleIds.length)return null;
+    // The existing, exact #434 cancellation is already valid neutral task
+    // evidence. Preserve at most one such row without mapping its foreign
+    // target. All other foreign/alias/correction ambiguity omits the snapshot.
+    let targetScope:OwnershipRow['targetScope']='same_origin';
+    if(!t.targetUrls.every(exactUrl)){
+      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1)return null;
+      targetScope='explicit_cancelled_wrong_target';
+    } else {
+      // Multiple spellings/aliases for one canonical path need a separate
+      // existing identity resolution, not a complete-looking optional list.
+      if(t.targetUrls.some((u:string)=>new URL(u).pathname.includes('%'))||
+        new Set(t.targetUrls.map((u:string)=>new URL(u).pathname.replace(/\/+$/,''))).size!==t.targetUrls.length)return null;
+    }
+    if(['executionClaim','deliveryHandoff','gitOperationCheckpoint'].some(key=>present(key)&&!validField(rawFields[key])))return null;
+    let checkpoint:OwnershipCheckpoint;
+    const cp=t.gitOperationCheckpoint;
+    if(!present('gitOperationCheckpoint'))checkpoint={state:'unknown'};
+    else if(cp===null)checkpoint={state:'none'};
+    else {
+      if(!cp||!phases.has(cp.phase)||!Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||
+        !cp.paths.every(pathOK)||new Set(cp.paths).size!==cp.paths.length)return null;
+      if(cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return null;
+      // A phase + paths alone is not a trustworthy checkpoint. Keep the old
+      // full-list path for malformed/incomplete checkpoint records.
+      if(!correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
+        typeof cp.runId!=='string'||!cp.runId.trim()||!['prepared','verified_branch'].includes(cp.transport)||
+        cp.branch!=='seo/'+taskId||!sha(cp.baseSha)||!(cp.headSha===null||sha(cp.headSha))||
+        (cp.phase==='handoff_intent'||cp.phase==='handed_off')&&!sha(cp.headSha)||
+        typeof cp.detail!=='string'||!date(cp.updatedAt))return null;
+      checkpoint={state:'recorded',phase:cp.phase,paths:[...cp.paths]};
+    }
+    let claimState:OwnershipRow['claimState']='unknown';
+    if(present('executionClaim')){
+      if(t.executionClaim===null)claimState='none';
+      else if(t.executionClaim&&typeof t.executionClaim==='object'&&!Array.isArray(t.executionClaim))claimState='present';
+      else return null;
+    }
+    let handoffState='unknown';
+    if(present('deliveryHandoff')){
+      const h=t.deliveryHandoff;
+      if(!h||typeof h!=='object'||Array.isArray(h)||!handoffStates.has(h.state))return null;
+      // A legacy/contradictory 'none' cannot prove absence of a handoff.
+      if(h.state==='none'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+        h.validationSummary!==''||h.lastError!==''||
+        ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)))handoffState='unknown';
+      else if(h.state==='merged'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+        typeof h.branch!=='string'||!h.branch.startsWith('seo/')||typeof h.headSha!=='string'||!/^[a-f0-9]{40}$/.test(h.headSha)||
+        typeof h.baseSha!=='string'||!/^[a-f0-9]{40}$/.test(h.baseSha)||
+        !Number.isSafeInteger(h.prNumber)||h.prNumber<=0||h.prUrl!=='https://github.com/'+site.repository+'/pull/'+h.prNumber||
+        !validDate(h.handedOffAt)||!validDate(h.updatedAt)||typeof h.validationSummary!=='string'||h.lastError!==''))handoffState='unknown';
+      else handoffState=h.state;
+    }
+    const recordedRefusal=hasRecordedSeoTaskRefusal(t);
+    const priorDenialOrReview=recordedRefusal||cp?.phase==='review_required'||t.history.some((h:any)=>/refus|denied|safety_write_rejected|authorization_denied/i.test(h.event));
+    const heldTargets=evidence.blocked.size>0||evidence.manual.size>0;
+    const typedHistory=t.history.length>0&&t.history.length<100&&t.history[0]?.event==='ready'&&t.history.every((ev:any,i:number)=>
+      correctionExactKeys(ev,['event','at','actor','detail'])&&typeof ev.event==='string'&&!!ev.event.trim()&&
+      date(ev.at)&&(i===0||Date.parse(ev.at)>=Date.parse(t.history[i-1].at))&&typeof ev.actor==='string'&&!!ev.actor.trim()&&typeof ev.detail==='string');
+    // A fully witnessed current completion can close known delivery history,
+    // but not untyped/unknown/truncated history, a cancellation/supersede,
+    // a missing checkpoint, or any prior denial/review. No history prose or
+    // any new claim permission is exported.
+    const h=t.deliveryHandoff,v=t.deploymentVerification;
+    const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
+      !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&
+      claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
+      date(h.updatedAt)&&date(h.handedOffAt)&&Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
+      present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
+      present('resultCommitSha')&&validField(rawFields.resultCommitSha)&&sha(t.resultCommitSha)&&
+      v?.status==='verified'&&v.deployedCommitSha===t.resultCommitSha&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
+      evidence.keys.length>0&&evidence.keys.every(k=>evidence.releases.has(k))&&!heldTargets;
+    const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged'].includes(ev.event)?[i]:[]);
+    const startEvents=t.history.filter((ev:any)=>['git_operation_started','git_checkpoint_started','direct_repository_batch_started','worker_reclaimed'].includes(ev.event));
+    const completedReceipt=verifiedCompletion&&Date.parse(cp.updatedAt)>=Date.parse(t.history[0].at)&&
+      completionIndices.length===1&&Date.parse(t.history[completionIndices[0]].at)===Date.parse(t.completedAt)&&startEvents.length<=1&&startEvents.every((ev:any)=>Date.parse(ev.at)<=Date.parse(cp.updatedAt))&&
+      // Array order is authoritative even when adjacent timestamps are equal.
+      // A later possible write or second completion cannot be absorbed by an
+      // earlier receipt (and legacy multi-start scope remains uncertain).
+      t.history.slice(completionIndices[0]+1).every((ev:any)=>['production_rendered_body_verified','deployment_verified','production_verified','clef_native_retrospective'].includes(ev.event));
+    const priorOperationUnresolved=!completedReceipt&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
+      checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||
+      !present('resultCommitSha')||t.resultCommitSha!==null||!present('completedAt')||t.completedAt!==null);
+    const protectedScope=targetScope!=='same_origin'||active.has(t.status)||priorDenialOrReview||priorOperationUnresolved||heldTargets||
+      checkpoint.state==='unknown'||checkpoint.state==='recorded'&&checkpoint.phase!=='handed_off'||
+      claimState!=='none'||!['none','merged'].includes(handoffState);
+    rows.push({taskId,status:t.status,targetUrls:[...t.targetUrls],articleIds:[...t.articleIds],targetScope,recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
+      checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',
+      requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0});
+  }
+  const snapshot:TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1',siteId:site.id,repository:site.repository,
+    sourceCapturedAt,taskReadTime,taskCount:rows.length,purpose:'task_list_projection_only',rows};
+  return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=ownershipSnapshotMaxBytes?snapshot:null;
+}
+
 function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Scope,now:number,
   releases:ReadonlyMap<string,number>,holds:ReadonlySet<string>):SameTaskReclaimHint[] {
   const origin=new URL(site.productionUrl).origin;
@@ -603,7 +749,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
     const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:(resolveLiveAlias?EDITORIAL_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
+      select:{fields:(resolveLiveAlias?EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);
@@ -688,10 +834,15 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // a diagnostic exception cannot affect the normal scoped result.
     try{
       if(!pendingAlias&&!wrongTarget&&!unprovenOther&&proveTaskParent?.([...ids])){
-        const hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);
-        if(hints.length)return {...result,sameTaskReclaimHints:hints};
+        let hints:SameTaskReclaimHint[]=[];
+        try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
+        let ownership:TaskOwnershipSnapshot|null=null;
+        // Ordinary production interactive scope uses the exact 13-field
+        // projection. A legacy 10-field or alias result is not equivalent.
+        try{if(resolveLiveAlias&&checked.length===docs.length)ownership=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime);}catch{/* optional snapshot only */}
+        if(hints.length||ownership)return {...result,...(hints.length?{sameTaskReclaimHints:hints}:{}),...(ownership?{taskOwnershipSnapshot:ownership}:{})};
       }
-    }catch{/* optional hint only */}
+    }catch{/* optional diagnostics only */}
     return result;
   }catch(error){
     if(reason==='query_failure'){

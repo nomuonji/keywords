@@ -416,7 +416,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 // without route marker and finalDraftSample for an unmarked control agree.
 const whiskyHeaderFixture=(canonical:string)=>`<!doctype html><html lang="en"><head><meta charset="utf-8"><link rel="canonical" href="${canonical}"></head><body><header><nav>Site</nav></header><main class="container site-main" id="main"><p class="ad-disclosure">Disclosure</p><nav class="breadcrumb" aria-label="Breadcrumb">Writing</nav><article class="article"><header class="article__head"><p class="eyebrow">Journal</p><h1>Visible title</h1><p class="article__date"><time datetime="2026-10-26T00:00:00Z">26 October 2026</time> · updated <time datetime="2026-10-26T00:00:00Z">26 October 2026</time></p></header><div class="article__body prose stack"><p>${'Reader evidence and comparison for an example article. '.repeat(8)}</p><h2>Additional evidence</h2><p>New independent reader decision.</p></div></article><script type="application/ld+json">{"@type":"Article"}</script><p class="source-note article__next">Related writing</p><h2 class="article__bottles">Related records</h2><div class="grid"><article class="card card--bottle"><h3>Card, not article</h3></article></div></main></body></html>`;
 const whiskyHeaderOrigin='https://whisky-en.antonbase.com';
-for(const path of ['/article/japanese-whisky-bottle-sizes/','/article/japanese-whisky-markup-abroad/']){
+for(const path of ['/article/japanese-whisky-bottle-sizes/','/article/japanese-whisky-markup-abroad/','/article/japanese-whisky-vs-scotch/']){
  const target=whiskyHeaderOrigin+path, html=whiskyHeaderFixture(target);
  assert.equal(requiredPublicExtractorVersion(target),'whisky-en-article-header-v1');
  const actual=finalDraftSample(target,whiskyHeaderOrigin,html);
@@ -448,12 +448,21 @@ for(const path of ['/article/japanese-whisky-bottle-sizes/','/article/japanese-w
  html.replace('<h3>Card, not article</h3>','<h1>Second headline</h1>'),
  html.replace('card--bottle','card--other'),
  html.replace('class="article__body prose stack"','class="unknown"'),
+ html.replace('</head>','<meta name=robots content=noindex></head>'),
+ html.replace('</head>','<meta name="robots" content="no&#x69;ndex"></head>'),
+ html.replace('</head>','<meta name="ro&#98;ots" content="NONE"></head>'),
+ html.replace('</head>','<meta name="robots" content="index"><meta name="robots" content="follow,noindex"></head>'),
+ html.replace('</head>','<meta name="Googlebot" content="NOINDEX"></head>'),
  ])assert.equal(finalDraftSample(target,whiskyHeaderOrigin,x),null);
+ assert.deepEqual(finalDraftSample(target,whiskyHeaderOrigin,html.replace('</head>','<meta name="robots" content="index,follow"></head>')),actual);
  const changed=finalDraftSample(target,whiskyHeaderOrigin,html.replace('New independent reader decision.','New reader warning and decision.'));
  assert.ok(changed&&changed.fullSha!==actual.fullSha);
 }
 for(const url of [
  whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad',
+ whiskyHeaderOrigin+'/article/japanese-whisky-vs-scotch',
+ whiskyHeaderOrigin+'/article/japanese-whisky-vs-scotch/?a=1',
+ whiskyHeaderOrigin+'/article/%6aapanese-whisky-vs-scotch/',
  whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad/?a=1',
  whiskyHeaderOrigin+'/article/%6aapanese-whisky-markup-abroad/',
  whiskyHeaderOrigin+'/article/japanese-whisky-markup-abroad/child/',
@@ -463,8 +472,8 @@ for(const url of [
  ])assert.equal(requiredPublicExtractorVersion(url),undefined);
 
 // Whisky header marker also uses the same existing bounded observation path.
-{
- const site=whiskyHeaderOrigin,marker='whisky-en-article-header-v1',url=site+'/article/japanese-whisky-markup-abroad/';
+for(const path of ['/article/japanese-whisky-markup-abroad/','/article/japanese-whisky-vs-scotch/']){
+ const site=whiskyHeaderOrigin,marker='whisky-en-article-header-v1',url=site+path;
  const html=whiskyHeaderFixture(url),current=finalDraftSample(url,site,html)!;
  const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
  const key=canonicalKey(url),keys=new Set([key]),empty=new Set<string>(),flags={heldLookupComplete:true,releaseLookupComplete:true};

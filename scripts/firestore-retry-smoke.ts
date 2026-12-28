@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT, EDITORIAL_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT, EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
 import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { exactScopeCanonical } from '../packages/commands/src/editorial-live-pages-alias.js';
@@ -261,7 +261,7 @@ try {
      dbCalls++;
      if(u.endsWith(':runQuery')){
        const q=JSON.parse(String(init?.body)).structuredQuery;observedTaskLimits.push(q.limit);
-       if(mode.startsWith('route'))assert.deepEqual(q.select?.fields?.map((x:any)=>x.fieldPath),EDITORIAL_SCOPE_TASK_PROJECTION);
+       if(mode.startsWith('route'))assert.deepEqual(q.select?.fields?.map((x:any)=>x.fieldPath),EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
      }
      if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
      if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;

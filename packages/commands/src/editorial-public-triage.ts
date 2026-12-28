@@ -1026,6 +1026,10 @@ function whiskyEnArticleHeaderWitness(html:string,pathname:string):string|null {
   let witness:string|null=null;
   if(!exactScopeCanonical(html,expected,doc=>{
     const all=collect(doc),mains=all.filter(e=>e.tagName==='main');
+    // Strict parser's decoded attributes; any explicit robots/googlebot
+    // noindex/none must not pass this exact article-header witness.
+    if(all.some(e=>e.tagName==='meta'&&['robots','googlebot'].includes((attr(e,'name')??'').trim().toLowerCase())&&
+      (attr(e,'content')??'').toLowerCase().split(/[\s,;]+/).some(x=>x==='noindex'||x==='none')))return false;
     if(mains.length!==1||!exact(mains[0],'main','container site-main')||attr(mains[0],'id')!=='main'||!onlyAttrs(mains[0],['class','id'])||!whitespace(mains[0]))return false;
     const m=elements(mains[0]);
     if(m.length!==7||!exact(m[0],'p','ad-disclosure')||!exact(m[1],'nav','breadcrumb')||

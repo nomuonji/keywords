@@ -352,7 +352,7 @@ for(const bad of [
   assert.ok(get(skipped,later).recheckSample.every(x=>x.reason==='public_text_unverified'));
   assert.equal(requiredPublicExtractorVersion(ua),'whisky-en-detail-v1');
   assert.equal(requiredPublicExtractorVersion(ub),'whisky-en-detail-v1');
-  assert.equal(requiredPublicExtractorVersion(whiskyOrigin+'/article/japanese-whisky-vs-scotch/'),undefined);
+  assert.equal(requiredPublicExtractorVersion(whiskyOrigin+'/article/japanese-whisky-vs-scotch/'),'whisky-en-article-header-v1');
   assert.equal(requiredPublicExtractorVersion('https://whisky-jp.antonbase.com/distillery/asaka/'),undefined);
   let fetchCount=0,providerCount=0,returnOld=false,renderFails=false;
   const mock:typeof fetch=async(input,init)=>{
@@ -697,7 +697,7 @@ for(const bad of [
   const correctedLookup=async(rows:ReturnType<typeof row>[],prove?:typeof parentProof)=>{
     const original=JSON.stringify(rows);let count=0;
     const res=await siteEditorialWorklist(id,siteOrigin,raw,async q=>{count++;
-      assert.equal(q.structuredQuery.limit,200);assert.equal(q.structuredQuery.select.fields.length,12);
+      assert.equal(q.structuredQuery.limit,200);assert.equal(q.structuredQuery.select.fields.length,13);
       return rows;
     },time+500,repository,correctionResolver,prove);
     assert.equal(count,1);assert.equal(JSON.stringify(rows),original);assert.equal(providerCalls,0);
@@ -970,7 +970,7 @@ for(const bad of [
    const result=await siteEditorialWorklist(id,siteOrigin,snapshot,async body=>{
      reads++;
      assert.equal(body.structuredQuery.limit,200);
-     assert.equal(body.structuredQuery.select.fields.length,12);
+     assert.equal(body.structuredQuery.select.fields.length,13);
      assert.equal(body.structuredQuery.where.fieldFilter.value.stringValue,id);
      return rows;
    },now,repository,noAlias,prove);
@@ -1088,4 +1088,138 @@ for(const bad of [
  }
  assert.equal(aliases,0);
  console.log('Same-task reclaim hints: one complete existing projection, strict current ownership/old observation identity; held counts and all writer/claim gates unchanged');
+}
+
+// On-demand task-scope snapshot: exact 13-field projection only. Unknown
+// identity/path rows remain explicit, and the existing routing/claims are unchanged.
+{
+ const {field,firestoreEditorialScopeRead,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION}=await import('../packages/db/src/firestore.js');
+ const {siteEditorialWorklist}=await import('../packages/commands/src/editorial-site-worklist.js');
+ const projectFields=(task:Record<string,unknown>,keys:string[])=>Object.fromEntries(keys.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])]));
+ const parent='projects/fixture/databases/(default)/documents/seoTasks/';
+
+ const site='wiki-book-discovery',repo='nomuonji/book-discovery',origin='https://books.antonbase.com';
+ // Aborted before any network/OAuth invocation: prove narrow allowlist
+ // accepts only existing exact 12 fields or added exact 13 field order.
+ const signal=AbortSignal.abort();
+ const query=(keys:readonly string[],limit=200):any=>({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:site}}},select:{fields:keys.map(fieldPath=>({fieldPath}))},limit}});
+ const guard=async(body:any,want:string)=>assert.rejects(firestoreEditorialScopeRead(':runQuery',{method:'POST',body:JSON.stringify(body)},signal),(e:any)=>want==='allowed'?e?.name==='AbortError':e?.message==='not_editorial_scope_read');
+ await guard(query([...EDITORIAL_SCOPE_TASK_PROJECTION]),'allowed');
+ await guard(query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION]),'allowed');
+ await guard(query([...EDITORIAL_SCOPE_TASK_PROJECTION].slice(0,10)),'allowed');
+ await guard(query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION].reverse()),'denied');
+ await guard(query([...EDITORIAL_SCOPE_TASK_PROJECTION,'wrongField']),'denied');
+ await guard(query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION,'extraField']),'denied');
+ await guard(query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION],201),'denied');
+ const changedSite=query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION]);changedSite.structuredQuery.where.fieldFilter.field.fieldPath='repo';await guard(changedSite,'denied');
+ const offset=query([...EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION]);offset.structuredQuery.offset=1;await guard(offset,'denied');
+ const now=Date.now()-500,iso=x=>new Date(x).toISOString(),at=iso(now),capture=iso(now-500),observed=iso(now-86400000);
+ let readCalls=0,writeCalls=0,aliasCalls=0,parentCalls=0;
+ const proof=(names:readonly string[])=>{parentCalls++;return names.length>0&&names.every(n=>n.startsWith(parent)&&/^[^/]+$/.test(n.slice(parent.length)))};
+ const loader=(tasks:any[],raw:EditorialTriage,opts:any={})=>siteEditorialWorklist(site,origin,raw,async body=>{
+  readCalls++;const key=body.structuredQuery.select.fields.map((f:any)=>f.fieldPath);
+  assert.equal(body.structuredQuery.limit,200);assert.equal(body.structuredQuery.where.fieldFilter.value.stringValue,site);
+  assert.equal(key.length,opts.noAlias?10:13);
+  if(!opts.noAlias)assert.deepEqual(key,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
+  const list=tasks.map(t=>({document:{name:parent+t.id,fields:projectFields(t,key)},readTime:opts.badReadTime??at}));
+  return opts.transform?opts.transform(list):list;
+ },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return null;},opts.noProof?()=>false:proof);
+ const publicTarget=(slug:string)=>origin+'/library/'+slug+'/';
+ const currentRaw:EditorialTriage={status:'sampled',capturedAt:capture,cursor:null,inventoryCount:2,attempted:0,scored:0,
+  queue:['held','fresh'].map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1})),
+  visits:['held','fresh'].map(s=>({key:canonicalKey(publicTarget(s)),at:observed,scoredAt:observed,fullSha:'b'.repeat(64),excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capture}})),
+  queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:CLEF_REPAIR_RUBRIC,capturedAt:capture,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+ const pending=(u:string)=>({status:'pending',productionUrl:u,deployedCommitSha:null,checkedAt:null,detail:'pending'});
+ const handoffNone={state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null};
+ const history=[{event:'ready',at:iso(now-2000),actor:'planner',detail:'secret fixture history omitted'}];
+ const base={id:'one',siteId:site,repo,status:'ready',targetUrls:[publicTarget('held')],articleIds:[],resultCommitSha:null,history,gitOperationCheckpoint:null,deploymentVerification:pending(publicTarget('held')),executionClaim:null,deliveryHandoff:handoffNone,completedAt:null,acceptanceChecks:[]};
+ const cp={phase:'started',runId:'not-exposed',transport:'prepared',branch:'seo/multi',baseSha:'a'.repeat(40),headSha:null,paths:['src/data/held.json'],detail:'secret fixture detail omitted',updatedAt:at};
+ const multi={...base,id:'multi',targetUrls:[publicTarget('held'),publicTarget('other')],articleIds:['registered-foreign-id'],gitOperationCheckpoint:cp};
+ const refused={...base,id:'refused',status:'cancelled',targetUrls:[publicTarget('refused')],history:[...history,{event:'safety_write_rejected_task_cancelled',at,actor:'worker',detail:'secret fixture refusal prose'}],deploymentVerification:pending(publicTarget('refused'))};
+ const foreign='https://wrong.book.example/books/held/';
+ const wrong={...base,id:'wrong',status:'cancelled',targetUrls:[foreign],articleIds:[],history:[history[0],{event:'worker_claimed',at:iso(now-1500),actor:'worker',detail:'claim'},{event:'cancelled_wrong_target',at,actor:'worker',detail:'wrong target'}],deploymentVerification:pending(foreign)};
+ const get=(x:any)=>x.taskOwnershipSnapshot??null;
+ const good=await loader([multi,refused,wrong],currentRaw);assert.equal(good.status,'site_tasks_verified');const gs=get(good);assert.ok(gs);assert.equal(gs.taskCount,3);assert.equal(gs.rows.length,3);
+ assert.deepEqual(gs.rows[0].targetUrls,multi.targetUrls);assert.deepEqual(gs.rows[0].articleIds,['registered-foreign-id']);assert.equal(gs.rows[0].requiresIdentityProof,true);assert.deepEqual(gs.rows[0].checkpoint.paths,['src/data/held.json']);
+ assert.equal(gs.rows[1].recordedRefusal,true);assert.equal(gs.rows[1].protectedScope,true);assert.equal(gs.rows[1].requiresPathProof,true);
+ assert.equal(gs.rows[2].targetScope,'explicit_cancelled_wrong_target');assert.deepEqual(gs.rows[2].targetUrls,[foreign]);assert.equal(gs.rows[2].protectedScope,true);assert.equal(gs.rows[2].requiresIdentityProof,true);
+ const ser=JSON.stringify(gs);for(const secret of ['not-exposed','secret fixture','planner','worker','acceptanceChecks','deploymentVerification','gitOperationCheckpoint','baseSha','runId','actor'])assert.equal(ser.includes(secret),false,secret);
+ assert.equal(parentCalls,1);assert.equal(aliasCalls,0);assert.equal(readCalls,1);
+ // Missing, malformed, duplicated, ID-only/alias/foreign and path ambiguity
+ // never yield a complete-looking ownership snapshot.
+ const no=(x:any,opts:any={})=>loader([x],currentRaw,opts).then(r=>assert.equal(get(r),null));
+ const omit=(t:Record<string,unknown>,key:string)=>Object.fromEntries(Object.entries(t).filter(([k])=>k!==key));
+ await no(omit(base,'articleIds'));await no({...base,articleIds:null});await no({...base,articleIds:['weird/id']});await no({...base,articleIds:['a','a']});
+ await no({...base,targetUrls:[],articleIds:['external-id']});await no(omit(base,'targetUrls'));
+ await no({...multi,targetUrls:[publicTarget('held'),publicTarget('held')]});
+ await no({...base,repo:'foreign/other'});await no({...base,siteId:'different'});
+ await no({...wrong,articleIds:['old-registry-id']});await no({...wrong,history:[...wrong.history,{event:'safety_write_rejected_task_cancelled',actor:'x',detail:'no',at}]});
+ await no({...wrong,targetUrls:['https://arbitrary.pages.dev/books/held/'],deploymentVerification:pending('https://arbitrary.pages.dev/books/held/')});
+ await no({...base,targetUrls:[origin+'/library/a%2fb/']});await no({...base,targetUrls:[origin+'/library/a//b/']});await no({...base,targetUrls:[origin+'/library/%E3/']});
+ for(const paths of [['/etc/passwd'],['../a'],['a/../b'],['a/.git/x'],['C:/secret'],['a\\b'],['a//b'],['a','a/b'],['a','a'],[],['a\u0000b']])await no({...multi,gitOperationCheckpoint:{...cp,paths}});
+ await no({...base,gitOperationCheckpoint:{phase:'started'}});await no({...base,gitOperationCheckpoint:'path'});
+ await no(base,{noProof:true});await no(base,{noAlias:true});
+ await no(base,{transform:(rows:any[])=>[...rows,{done:false,readTime:at}]});await no(base,{transform:rows=>[...rows,rows[0]]});
+ await no(base,{badReadTime:iso(now-1000)});
+ assert.equal(get(await loader(Array.from({length:200},(_,i)=>({...base,id:'cap'+i})),currentRaw)),null);
+ assert.equal(get(await loader([{...wrong,id:'wrong-1'},{...wrong,id:'wrong-2'}],currentRaw)),null);
+ // A legacy absent CP is not interpreted as empty; every unknown scope
+ // is a protected/targeted lookup candidate, even on a terminal record.
+ const legacy=await loader([omit({...refused,id:'legacy-refused'},'gitOperationCheckpoint')],currentRaw);
+ assert.equal(get(legacy)?.rows[0].checkpoint.state,'unknown');
+ assert.equal(get(legacy)?.rows[0].recordedRefusal,true);assert.equal(get(legacy)?.rows[0].requiresPathProof,true);
+ const badHandoff=await loader([{...base,deliveryHandoff:{state:'none',branch:'seo/stale'}}],currentRaw);
+ assert.equal(get(badHandoff)?.rows[0].handoffState,'unknown');assert.equal(get(badHandoff)?.rows[0].protectedScope,true);
+ // Terminal legacy history that may hide a write is never an unprotected row.
+ for(const event of ['git_operation_started','git_checkpoint_started','delivery_push_pending','unknown_history_without_fields']){
+   for(const status of ['cancelled','superseded']){
+     const hx=event==='unknown_history_without_fields'?{event}:{event,at,actor:'worker',detail:'prior operation'};
+     const task={...base,id:'terminal',status,history:[...history,{event:'worker_claimed',at:iso(now-1500),actor:'worker',detail:'claim'},hx]};
+     const sr=get(await loader([task],currentRaw));
+     assert.equal(sr?.rows[0].priorOperationUnresolved,true,event);
+     assert.equal(sr?.rows[0].protectedScope,true,event);
+     assert.equal(sr?.rows[0].requiresPathProof,true,event);
+   }
+ }
+ // A phase/paths only checkpoint or mismatched branch must not masquerade
+ // as a known scope; an encoded alias/same-path alternate spelling is unknown.
+ await no({...base,status:'cancelled',gitOperationCheckpoint:{phase:'handed_off',paths:['src/data/held.json']}});
+ await no({...base,status:'cancelled',gitOperationCheckpoint:{...cp,branch:'seo/another'}});
+ await no({...base,targetUrls:[publicTarget('held'),publicTarget('held').replace(/\/$/,'')]});
+ await no({...base,targetUrls:[publicTarget('held'),publicTarget('held').replace('/held/','/%68eld/')]});
+ // A valid past completion cannot absorb a later write/start event.
+ const doneAt=iso(now-1000),cpAt=iso(now-1200);
+ const doneCP={...cp,phase:'handed_off',branch:'seo/done',headSha:'b'.repeat(40),updatedAt:cpAt};
+ const merged={state:'merged',validationSummary:'complete',updatedAt:doneAt,lastError:'',handedOffAt:cpAt,baseSha:doneCP.baseSha,headSha:doneCP.headSha,branch:doneCP.branch,prUrl:'https://github.com/'+repo+'/pull/1',prNumber:1};
+ const done={...base,id:'done',status:'completed',completedAt:doneAt,resultCommitSha:'c'.repeat(40),gitOperationCheckpoint:doneCP,deliveryHandoff:merged,
+   deploymentVerification:{status:'verified',productionUrl:publicTarget('held'),deployedCommitSha:'c'.repeat(40),checkedAt:at,detail:'done'},
+   history:[...history,{event:'worker_claimed',at:iso(now-1500),actor:'worker',detail:'claim'},{event:'delivery_merged',at:doneAt,actor:'worker',detail:'done'}]};
+ assert.equal(get(await loader([done],currentRaw))?.rows[0].priorOperationUnresolved,false);
+ const later={...done,history:[...done.history,{event:'git_operation_started',at,actor:'worker',detail:'new write'}]};
+ assert.equal(get(await loader([later],currentRaw))?.rows[0].priorOperationUnresolved,true);
+ assert.equal(get(await loader([later],currentRaw))?.rows[0].requiresPathProof,true);
+ // Same-time post-completion events and duplicate completion receipts
+ // are unresolved according to actual append order, not just timestamps.
+ for(const event of ['git_operation_started','worker_reclaimed','delivery_merged','direct_repository_batch_merged']){
+   const same={...done,history:[...done.history,{event,at:doneAt,actor:'worker',detail:'later array event'}]};
+   assert.equal(get(await loader([same],currentRaw))?.rows[0].priorOperationUnresolved,true,event);
+   assert.equal(get(await loader([same],currentRaw))?.rows[0].requiresPathProof,true,event);
+ }
+ const newStartBeforeMerge={...done,history:[...done.history.slice(0,-1),{event:'git_operation_started',at:iso(now-1100),actor:'worker',detail:'new uncheckpointed start'},done.history.at(-1)]};
+ assert.equal(get(await loader([newStartBeforeMerge],currentRaw))?.rows[0].priorOperationUnresolved,true);
+ const multipleStart={...done,history:[...done.history.slice(0,-1),{event:'git_operation_started',at:iso(now-1400),actor:'worker',detail:'start1'},{event:'git_checkpoint_started',at:iso(now-1300),actor:'worker',detail:'start2'},done.history.at(-1)]};
+ assert.equal(get(await loader([multipleStart],currentRaw))?.rows[0].priorOperationUnresolved,true);
+ // A second earlier merge event is also ambiguous even at a distinct time.
+ for(const event of ['delivery_merged','direct_repository_batch_merged']){
+   const oldMerge={...done,history:[...done.history.slice(0,-1),{event,at:iso(now-1100),actor:'worker',detail:'earlier unbound merge'},done.history.at(-1)]};
+   assert.equal(get(await loader([oldMerge],currentRaw))?.rows[0].priorOperationUnresolved,true,event);
+   assert.equal(get(await loader([oldMerge],currentRaw))?.rows[0].requiresPathProof,true,event);
+ }
+ const digestOnly={...currentRaw,queueRouting:{...currentRaw.queueRouting,heldLookupComplete:true,releaseLookupComplete:true}};
+ const beforeReads=readCalls;const digest=await loader([base],digestOnly);assert.equal(digest.status,'digest');assert.equal(readCalls,beforeReads);assert.equal(get(digest),null);
+ // Bound output size: no truncation masquerading as completeness.
+ const big=Array.from({length:120},(_,i)=>({...base,id:'big'+i,targetUrls:Array.from({length:12},(_,j)=>origin+'/library/'+String(i).padStart(4,'0')+'-'+j+'-'+'a'.repeat(100)+'/')}));
+ assert.equal(get(await loader(big,currentRaw)),null);
+
+ console.log('Editorial task ownership projection: strict 13-field admission and fail-closed scope fixture');
 }
