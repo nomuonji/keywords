@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
-import {canonicalKey,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
-import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder} from '../packages/commands/src/editorial-site-worklist.js';
+import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
+import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder} from '../packages/commands/src/editorial-site-worklist.js';
 const at='2026-12-28T12:00:00Z', now=Date.parse(at),parent='projects/fixture-sites/databases/(default)/documents/seoTasks';
 const scope=(id:string)=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'});
 const first=['p-a','p-b','p-c','p-d','p-e'].map(scope),second=['s-a','s-b','s-c'].map(scope);
@@ -181,4 +181,61 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const un=await readDailyEditorialCohorts(um,unknown,[unknown[0]],1,true);
  assert.equal(unknownCalls,1);assert.equal(un.secondary.read,null);
  console.log('daily cohort orchestration: actual old 22 positions, 127+73, disjoint same-parity, primary evidence preserved on fail, global partial/foreign/cap/overlap/unknown stop PASS');
+}
+
+// Existing run 52174147301/job161336008906 (UTC 2026-12-27) ordered
+// per-site actual results, reduced to [site, requestAttempts, scores].
+// This was V1, 48/64 requests, no stop. It measures the opportunity, not
+// a claimed improvement in the historical run or any real V3 cost.
+{
+ const observed:[string,number,number][]=[
+  ['kaerimichi',4,4],['kokeniwa-english',0,0],['kokeniwa-japanese',0,0],['learning-os',0,0],['manner',0,0],
+  ['miai-no-atode',1,3],['moteru-lab',0,0],['neet',1,4],['otonano-reset',11,26],['wiki-book-discovery',15,59],
+  ['wiki-bungu',1,1],['wiki-job-world',0,0],['wiki-kampo-wiki',1,3],['wiki-omiyage',8,32],['wiki-shikaku-wiki',1,3],
+  ['wiki-whisky-media-en',3,6],['wiki-whisky-media-jp',0,0],['yohaku',1,1],['bloom-life',1,1],['chonmage-en',0,0],
+  ['chonmage-ja',0,0],['chonmage-zh-cn',0,0],['chonmage-zh-hk',0,0],['chonmage-zh-tw',0,0],
+  ['edutoy',0,0],['free-consult',0,0],['hobbipedia',0,0],['kachigumi',0,0]
+ ];
+ const rotated=observed.map(([id,requests,scores])=>({id,requests,scores}));
+ const actualComplete=new Set(['kokeniwa-japanese','neet','hobbipedia']);
+ const priority=prioritizeDailyEditorialSites(rotated,actualComplete,new Set(),true);
+ assert.deepEqual(priority.slice(0,4).map(s=>s.id),['kaerimichi','kokeniwa-japanese','neet','hobbipedia']);
+ assert.deepEqual(priority.filter(s=>!actualComplete.has(s.id)),rotated.filter(s=>!actualComplete.has(s.id)));
+ assert.equal(priority.length,rotated.length);assert.equal(new Set(priority.map(s=>s.id)).size,rotated.length);
+ const sum=(list:typeof rotated,k:'requests'|'scores')=>list.reduce((n,s)=>n+s[k],0);
+ assert.deepEqual([sum(rotated,'requests'),sum(priority,'requests'),sum(rotated,'scores'),sum(priority,'scores')],[48,48,143,143]);
+ const before=(list:typeof rotated,id:string)=>sum(list.slice(0,list.findIndex(s=>s.id===id)),'requests');
+ assert.equal(before(rotated,'neet'),5);assert.equal(before(priority,'neet'),4);
+ // Explicit synthetic future V3 demand at the last complete site: the
+ // original 48 actual preceding request attempts would leave 16 of 64;
+ // the new ordering has 5 preceding attempts and leaves 59. This is a
+ // request-cap opportunity only, not a measured native score or quota.
+ const synthetic=rotated.map(s=>s.id==='hobbipedia'?{...s,requests:64}:s);
+ const syntheticPriority=prioritizeDailyEditorialSites(synthetic,actualComplete,new Set(),true);
+ assert.equal(64-before(synthetic,'hobbipedia'),16);
+ assert.equal(64-before(syntheticPriority,'hobbipedia'),59);
+ // If the old first site alone consumes the entire cap, prioritization
+ // cannot help that day and must not displace its original chance.
+ const heavy=synthetic.map((s,i)=>i===0?{...s,requests:64}:s);
+ const heavyPriority=prioritizeDailyEditorialSites(heavy,actualComplete,new Set(),true);
+ assert.equal(heavyPriority[0],heavy[0]);assert.ok(before(heavyPriority,'hobbipedia')>=64);
+ // All 28 ordinary first chances survive one existing roster cycle, even
+ // if a complete site uses the entire budget every day after that anchor.
+ const firsts=new Set<string>();
+ for(let day=0;day<rotated.length;day++){
+  const original=rotateSites(rotated,day);
+  const selected=prioritizeDailyEditorialSites(original,actualComplete,new Set(),true);
+  assert.equal(selected[0],original[0]);firsts.add(selected[0].id);
+  assert.deepEqual([...selected].sort((a,b)=>a.id.localeCompare(b.id)),[...original].sort((a,b)=>a.id.localeCompare(b.id)));
+ }
+ assert.equal(firsts.size,28);
+ assert.deepEqual(prioritizeDailyEditorialSites(rotated,actualComplete,new Set(),false),rotated);
+ const alias=new Set(['neet']);
+ const unresolved=prioritizeDailyEditorialSites(rotated,actualComplete,alias,true);
+ assert.deepEqual(unresolved.slice(0,3).map(s=>s.id),['kaerimichi','kokeniwa-japanese','hobbipedia']);
+ assert.deepEqual(unresolved.filter(s=>!actualComplete.has(s.id)||alias.has(s.id)),rotated.filter(s=>!actualComplete.has(s.id)||alias.has(s.id)));
+ assert.deepEqual(prioritizeDailyEditorialSites(rotated,new Set(['never-selected']),new Set(),true),rotated);
+ assert.deepEqual(prioritizeDailyEditorialSites(rotated.slice(0,1),actualComplete,new Set(),true),rotated.slice(0,1));
+ assert.deepEqual(prioritizeDailyEditorialSites([],actualComplete,new Set(),true),[]);
+ console.log('daily complete-scope priority: measured 143/48 historical replay unchanged, synthetic late V3 16→59 request opportunity, original 28 first chances and incomplete/alias protection PASS');
 }
