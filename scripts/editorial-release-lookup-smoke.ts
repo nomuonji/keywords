@@ -242,7 +242,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 }
 
 import { editorialCohortSites, editorialCohortOrder, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence, EDITORIAL_COHORT_LIMIT } from '../packages/commands/src/editorial-site-worklist.js';
-import { createEditorialTriage, editorialRequiresLocalReview, editorialNativeCohortSites, rotateSites } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, editorialRequiresLocalReview, editorialNativeCohortSites, refineEditorialNativeCohort, rotateSites } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/commands/src/editorial-repair-queue.js';
 
 {
@@ -621,4 +621,71 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  const result=await mock(origin,[origin+'/articles/one/'],undefined,{complete:true,queueRouting:partial});
  assert.equal(result.scored,1);assert.equal(posts,1);
  console.log('daily native cohort: same local-only policy, full roster retained, 20-site rotation, 200 read cap and native refusal tested');
+}
+
+
+// Actual 2026-12-27 run logged IDs and unsupported status only; domains in
+// this simulation are synthetic. Preserve the old 22-position rotation.
+{
+ const oldIds=['kaerimichi','kokeniwa-english','kokeniwa-japanese','learning-os','manner','miai-no-atode','moteru-lab','neet','otonano-reset','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku','bloom-life','chonmage-en','chonmage-ja','chonmage-zh-cn','chonmage-zh-hk','chonmage-zh-tw','edutoy','free-consult','hobbipedia','kachigumi'];
+ const unsupportedIds=new Set(['kokeniwa-english','kokeniwa-japanese']);
+ const roster=oldIds.map(id=>({id,productionUrl:id==='learning-os'?'https://learning-os.youfree731.workers.dev/':id.startsWith('chonmage-')?'https://'+id+'.chon-mage.com/':unsupportedIds.has(id)?'https://'+id+'.outside.example/':'https://'+id+'.antonbase.com/'}));
+ const rosterSnapshot=JSON.stringify(roster),rotation=editorialNativeCohortSites(roster);
+ assert.equal(rotation.length,22);
+ const oldGroup=editorialCohortSites(rotation,20814);
+ assert.deepEqual(oldGroup.map(s=>s.id),['hobbipedia','kokeniwa-japanese','neet','wiki-job-world','wiki-whisky-media-en']);
+ const group=refineEditorialNativeCohort(rotation,oldGroup);
+ assert.deepEqual(group.sites.map(s=>s.id),['hobbipedia','neet','wiki-job-world','wiki-whisky-media-en']);
+ assert.equal(group.excludedUnsupported,1);assert.equal(group.replacedEmpty,false);
+ const next=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,20815));
+ assert.deepEqual(next.sites.map(s=>s.id),['edutoy']);assert.equal(next.replacedEmpty,false);
+ let emptyBonus=0,multiShrink=0;
+ const normalSolo=new Set<string>();
+ for(let i=0;i<44;i++){
+   const day=20814+i,old=editorialCohortSites(rotation,day),got=refineEditorialNativeCohort(rotation,old);
+   const keep=old.filter(s=>!unsupportedIds.has(s.id));
+   if(keep.length){
+     assert.deepEqual(got.sites,keep);assert.equal(got.replacedEmpty,false);
+     if(old.length>1&&got.excludedUnsupported)multiShrink++;
+     if(day%2===1)normalSolo.add(keep[0].id);
+   }else{
+     assert.equal(old.length,1);assert.equal(got.sites.length,1);assert.equal(got.replacedEmpty,true);
+     assert.ok(!unsupportedIds.has(got.sites[0].id));emptyBonus++;
+   }
+   assert.equal(got.excludedUnsupported,old.length-keep.length);
+   const query=editorialCohortQuery(got.sites.map(s=>s.id),got.sites.length>1?editorialCohortOrder(rotation.length,day):undefined);
+   assert.equal(query.structuredQuery.limit,200);
+ }
+ assert.equal(emptyBonus,2);assert.ok(multiShrink>0);assert.equal(normalSolo.size,20);
+ assert.equal(JSON.stringify(roster),rosterSnapshot);
+ assert.deepEqual(rotateSites(roster,20815).map(s=>s.id).sort(),oldIds.slice().sort());
+
+ const cases=[
+  ['supported','https://qa.antonbase.com/'],
+  ['supported-no-slash','https://qa2.antonbase.com'],
+  ['unsupported','https://outside.example.org/'],
+  ['unsupported-http','http://qa3.antonbase.com/'],
+  ['unsupported-port','https://qa4.antonbase.com:8443/'],
+  ['unknown-bad','not-a-url'],
+  ['unknown-opaque','file:///tmp/no-site'],
+  ['unknown-auth','https://u:p@outside.example.org/'],
+  ['unknown-query','https://outside.example.org/?m=1'],
+  ['unknown-hash','https://outside.example.org/#x'],
+  ['unknown-case','https://OUTSIDE.example.org/'],
+  ['unknown-not-absolute','https:outside.example.org'],
+  ['unknown-percent','https://outside.example.org/%E0'],
+  ['unknown-control','https://outside.example.org/%00'],
+  ['unknown-normalized','https://outside.example.org/a/../'],
+  ['unknown-space',' https://outside.example.org/'],
+ ].map(([id,productionUrl])=>({id,productionUrl}));
+ const filtered=refineEditorialNativeCohort(cases,cases);
+ assert.deepEqual(filtered.sites,cases.filter(s=>!s.id.startsWith('unsupported')));
+ assert.equal(filtered.excludedUnsupported,3);assert.equal(filtered.replacedEmpty,false);
+ const one=refineEditorialNativeCohort(cases,[cases[2]]);
+ assert.equal(one.replacedEmpty,true);assert.equal(one.sites.length,1);assert.ok(one.sites[0].id.startsWith('supported'));
+ const noKnown=refineEditorialNativeCohort([cases[2],cases[5]],[cases[2]]);
+ assert.deepEqual(noKnown,{sites:[],excludedUnsupported:1,replacedEmpty:false});
+ const uncertain=refineEditorialNativeCohort(cases,[cases[5]]);
+ assert.deepEqual(uncertain,{sites:[cases[5]],excludedUnsupported:0,replacedEmpty:false});
+ console.log('native origin cohort refinement: original 22 positions, 2 otherwise wasted singleton turns, 200 cap, unknown retention and roster parity PASS');
 }

@@ -80,6 +80,42 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
     return u.toString();
   } catch{return null;}
 }
+// Keep the ORIGINAL local-only-filtered rotation positions, group sizes,
+// order cycle and ordinary measurement roster. This classification is only
+// a task-evidence cohort optimization: an uncertain registry URL is never
+// interpreted as proof that a site is unsupported or that its tasks are absent.
+function nativeCohortOrigin(site:{productionUrl:string}):'supported'|'unsupported'|'unknown' {
+  try{
+    const raw=site.productionUrl;
+    if(typeof raw!=='string'||raw.trim()!==raw||/[\\\x00-\x20]/.test(raw))return 'unknown';
+    const u=new URL(raw);
+    if(!['https:','http:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||
+      raw!==u.href&&raw!==u.origin||!u.hostname.split('.').every(label=>/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label)))return 'unknown';
+    // Reject malformed percent paths; do not normalize a suspect registry URL.
+    const decoded=decodeURIComponent(u.pathname);
+    if(/[\\\x00-\x20]/.test(decoded))return 'unknown';
+    if(editorialRequiresLocalReview(u.origin))return 'unsupported';
+    return publicArticleUrl(u.origin+'/editorial-check',u.origin)?'supported':'unsupported';
+  }catch{return 'unknown';}
+}
+export function refineEditorialNativeCohort<T extends {id:string;productionUrl:string}>(rotation:T[],selected:T[]):{sites:T[];excludedUnsupported:number;replacedEmpty:boolean}{
+  const retained=selected.filter(s=>nativeCohortOrigin(s)!=='unsupported');
+  const excludedUnsupported=selected.length-retained.length;
+  // Multi-site groups only shrink: never add a heavy, unmeasured site to
+  // the original 200-document query and risk losing complete task evidence.
+  if(retained.length||!excludedUnsupported)return {sites:retained,excludedUnsupported,replacedEmpty:false};
+  // Only an entirely unusable group (normally the single-site turn) may
+  // become one definitely native-capable site. The original rotation is
+  // preserved; this bonus turn cannot displace another eligible slot.
+  const ordered=[...rotation].sort((a,b)=>a.id.localeCompare(b.id));
+  const start=ordered.findIndex(s=>s.id===selected[0].id);
+  if(start<0)return {sites:[],excludedUnsupported,replacedEmpty:false};
+  for(let i=1;i<ordered.length;i++){
+    const s=ordered[(start+i)%ordered.length];
+    if(nativeCohortOrigin(s)==='supported')return {sites:[s],excludedUnsupported,replacedEmpty:true};
+  }
+  return {sites:[],excludedUnsupported,replacedEmpty:false};
+}
 // Qualification Wiki's CategoryLanding templates are navigation/index hubs, not
 // individual qualifications. Exact canonical route identities only; keep all
 // detail pages (including /docs/intro/) and other origins on existing lanes.
