@@ -4,7 +4,7 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
@@ -106,7 +106,8 @@ try{
 // the global active lookup remains unchanged. Out-of-cohort sites are partial.
 const nativeCohortSites=editorialNativeCohortSites(sites);
 const cohortDay=Math.floor(Date.now()/86400000);
-const cohort=editorialCohortSites(nativeCohortSites,cohortDay);
+const cohortSelection=refineEditorialNativeCohort(nativeCohortSites,editorialCohortSites(nativeCohortSites,cohortDay));
+const cohort=cohortSelection.sites;
 let cohortStatus:'sampled'|'capped'|'unavailable'='unavailable',cohortCount:number|null=null;
 let cohortOrder:'ASCENDING'|'DESCENDING'|undefined;
 try{
@@ -131,6 +132,7 @@ try{
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohort.map(s=>s.id),
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
+  cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
   recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
