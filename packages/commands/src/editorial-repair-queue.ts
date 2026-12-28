@@ -40,6 +40,18 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
       'https://kampo.antonbase.com/prescriptions/keishikaryukotsuboreito/',
       'https://kampo.antonbase.com/prescriptions/kamikihito/',
       'https://kampo.antonbase.com/prescriptions/juzentaihoto/',
+      'https://kampo.antonbase.com/herbs/bushi/',
+      'https://kampo.antonbase.com/prescriptions/goshajinkigan/',
+      'https://kampo.antonbase.com/prescriptions/jumihaidokuto/',
+      'https://kampo.antonbase.com/prescriptions/hochuekkito/',
+      'https://kampo.antonbase.com/symptoms/lower-back-pain/',
+      'https://kampo.antonbase.com/prescriptions/bofutsushosan/',
+      'https://kampo.antonbase.com/prescriptions/keishikajutsubuto/',
+      'https://kampo.antonbase.com/prescriptions/jijinmeimokuto/',
+      'https://kampo.antonbase.com/prescriptions/makyoyokukanto/',
+      'https://kampo.antonbase.com/prescriptions/makyokansekitou/',
+      'https://kampo.antonbase.com/prescriptions/boibukuryoto/',
+      'https://kampo.antonbase.com/prescriptions/orengedokuto/',
     ].includes(url))return 'kampo-doc-header-body-v1';
     // Two actual Whisky EN article pages prove the historic all-header
     // extractor omitted the visible Journal/H1/date. Refresh via the existing
