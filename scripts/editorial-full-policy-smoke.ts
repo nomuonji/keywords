@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {createEditorialTriage,finalDraftSample,samplePlainBody,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
 import {CLEF_SAMPLE_POLICY_V3,readerValueV3ExpandedBytes,v3FullFromNormalizedBody,editorialNativeRequest,packReaderValueV3} from '../packages/commands/src/editorial-sample-policy.js';
 import {readEditorialRepairRouting} from '../packages/commands/src/editorial-repair-queue.js';
-import {createPublicScoreObservation} from '../packages/commands/src/editorial-portfolio-receipt.js';
+import {createPublicScoreObservation,buildEditorialPortfolioReceipt,readEditorialPortfolioReceipt} from '../packages/commands/src/editorial-portfolio-receipt.js';
 import {runDraftWorklist} from './editorial-draft-worklist-cli.js';
 const sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const origin='https://example.antonbase.com',url=origin+'/articles/reader/';
@@ -44,12 +44,93 @@ assert.equal(noRetry.requests.length,0);assert.equal(revisited.scored,0);
 for(const oldRisk of [.2,.14]){
  const legacy=fixture(past,()=>markup,false,oldRisk),old=await legacy.run(origin,[url],undefined,options);
  const next=fixture(new Date(now),()=>markup),reuse=await next.run(origin,[url],old,options);
- assert.equal(next.requests.length,0);assert.equal(reuse.reused,1);assert.equal(reuse.queue[0].samplePolicyVersion,undefined);assert.equal(reuse.queue[0].valueRisk,oldRisk);
+ if(oldRisk>.15){
+  assert.equal(next.requests.length,1);assert.equal(reuse.scored,1);assert.equal(reuse.queue[0].samplePolicyVersion,CLEF_SAMPLE_POLICY_V3);assert.equal(reuse.visits?.[0].legacyV1?.valueRisk,oldRisk);
+ }else{
+  assert.equal(next.requests.length,0);assert.equal(reuse.reused,1);assert.equal(reuse.queue[0].samplePolicyVersion,undefined);assert.equal(reuse.queue[0].valueRisk,oldRisk);
+ }
  const changed=fixture(new Date(now),()=>html(url,body+' A newly published source-dependent concrete decision.'));
  const fresh=await changed.run(origin,[url],old,options);
  assert.equal(changed.requests.length,1);assert.equal(fresh.queue[0].samplePolicyVersion,CLEF_SAMPLE_POLICY_V3);
  assert.equal(fresh.visits?.[0].legacyV1?.valueRisk,oldRisk);assert.equal(fresh.visits?.[0].legacyV1?.fullSha,old.visits?.[0].fullSha);
 }
+
+ // Owner-approved cutover: recent previously reused V1 failure is eligible
+ // once within the same ordinary allocation, with actual prior and saved proof.
+ const preCutover=new Date('2026-12-28T08:20:00.000Z'),afterCutover=new Date('2026-12-28T09:00:00.000Z');
+ const earlier=new Date(preCutover.getTime()-31*86400000);
+ const lf=fixture(earlier,()=>markup,false,.2),l0=await lf.run(origin,[url],undefined,options);
+ const lr=fixture(preCutover,()=>markup,false,.2),reusedOld=await lr.run(origin,[url],l0,options);
+ assert.equal(lr.requests.length,0);assert.equal(reusedOld.reused,1);assert.notEqual(reusedOld.visits![0].at,reusedOld.visits![0].scoredAt);
+ assert.equal(readEditorialRepairRouting(reusedOld,canonicalKey,afterCutover.getTime()).counts?.actionable,1);
+ const rr=fixture(afterCutover,()=>markup,true,.12),ro=createPublicScoreObservation(canonicalKey,origin,reusedOld);
+ const upgrade=await rr.run(origin,[url],reusedOld,{...options,onFreshPublicScore:ro.observe});
+ assert.equal(rr.requests.length,1);assert.equal(rr.readUrls.length,1);assert.equal(upgrade.scored,1);
+ assert.deepEqual(rr.requests[0],editorialNativeRequest([whole.excerpt],CLEF_SAMPLE_POLICY_V3));
+ assert.equal(upgrade.visits![0].legacyV1?.fullSha,reusedOld.visits![0].fullSha);
+ assert.equal(upgrade.visits![0].legacyV1?.scoredAt,reusedOld.visits![0].scoredAt);
+ assert.equal(readEditorialRepairRouting(upgrade,canonicalKey,afterCutover.getTime()).counts?.actionable,0);
+ assert.equal(readEditorialRepairRouting(upgrade,canonicalKey,afterCutover.getTime()).counts?.clefPassCurrent,1);
+ assert.deepEqual(ro.confirmed(upgrade,structuredClone(upgrade)),{returned:1,aboveThreshold:0,atOrBelowThreshold:1,unverified:0});
+ const detailed=ro.confirmedDetailed(upgrade,structuredClone(upgrade))!;
+ assert.deepEqual(detailed,{thisRunPublicScores:{returned:1,aboveThreshold:0,atOrBelowThreshold:1,unverified:0},sameVersionFullRechecks:{aboveThreshold:0,atOrBelowThreshold:1,priorActionablePassed:1}});
+ const siteRouting=readEditorialRepairRouting(upgrade,canonicalKey,afterCutover.getTime());
+ const built=buildEditorialPortfolioReceipt({runId:'offline-v3-regrade',startedAt:new Date(afterCutover.getTime()-1000).toISOString(),completedAt:new Date(afterCutover.getTime()+1000).toISOString(),roster:[{id:'site-example',status:'active'}],observations:[{siteId:'site-example',status:'sampled',capturedAt:upgrade.capturedAt,coverage:siteRouting.coverage,counts:siteRouting.counts,...detailed}]});
+ assert.deepEqual(Object.keys(built.sites[0].thisRunPublicScores!).sort(),['aboveThreshold','atOrBelowThreshold','returned','unverified']);
+ assert.equal(built.sites[0].sameVersionFullRechecks?.priorActionablePassed,1);
+ const readNew=await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:built}}),afterCutover.getTime()+2000);
+ assert.equal(readNew.status,'complete');
+ const oldShape=structuredClone(built);delete oldShape.sites[0].sameVersionFullRechecks;
+ assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:oldShape}}),afterCutover.getTime()+2000)).status,'complete');
+ const impossible=structuredClone(built);impossible.sites[0].sameVersionFullRechecks!.priorActionablePassed=2;
+ assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:impossible}}),afterCutover.getTime()+2000)).status,'unavailable');
+ const altered=structuredClone(upgrade);altered.visits![0].legacyV1!.valueRisk=.9;
+ assert.deepEqual(ro.confirmed(upgrade,altered),{returned:1,aboveThreshold:0,atOrBelowThreshold:1,unverified:0});
+ const heldSaved=structuredClone(upgrade);heldSaved.queueRouting!.heldScoreKeys=[canonicalKey(url)];heldSaved.queueRouting!.heldInScope=1;
+ assert.equal(ro.confirmedDetailed(upgrade,heldSaved)?.sameVersionFullRechecks?.priorActionablePassed,0);
+ const manualSaved=structuredClone(upgrade);manualSaved.queueRouting!.manualHoldKeys=[canonicalKey(url)];
+ assert.equal(ro.confirmedDetailed(upgrade,manualSaved)?.sameVersionFullRechecks?.priorActionablePassed,0);
+ const malformedManualSaved=structuredClone(upgrade);(malformedManualSaved.queueRouting as any).manualHoldKeys='bad';
+ assert.equal(ro.confirmedDetailed(upgrade,malformedManualSaved)?.sameVersionFullRechecks?.priorActionablePassed,0);
+ const changedObservation=structuredClone(upgrade);changedObservation.visits![0].routingObservation!.lastKnownReleaseAt=Date.parse('2026-12-27T00:00:00.000Z');
+ assert.equal(ro.confirmedDetailed(upgrade,changedObservation)?.sameVersionFullRechecks?.priorActionablePassed,0);
+ assert.equal(ro.confirmedDetailed(upgrade,changedObservation)?.sameVersionFullRechecks?.atOrBelowThreshold,1);
+ const badNative=structuredClone(upgrade);badNative.visits![0].nativeSampleReceipt!.cardinality=2;
+ assert.equal(ro.confirmedDetailed(upgrade,badNative)?.sameVersionFullRechecks,undefined);
+ const later=new Date(afterCutover.getTime()+31*86400000),nr=fixture(later,()=>markup);
+ const sameNew=await nr.run(origin,[url],upgrade,options);assert.equal(nr.requests.length,0);assert.equal(sameNew.reused,1);assert.equal(sameNew.visits![0].legacyV1?.valueRisk,.2);
+ const failUpgrade=fixture(afterCutover,()=>markup,true,.25),fo=createPublicScoreObservation(canonicalKey,origin,reusedOld);
+ const stillFail=await failUpgrade.run(origin,[url],reusedOld,{...options,onFreshPublicScore:fo.observe});
+ assert.deepEqual(fo.confirmedDetailed(stillFail,structuredClone(stillFail))?.sameVersionFullRechecks,{aboveThreshold:1,atOrBelowThreshold:0,priorActionablePassed:0});
+ const missed=fixture(afterCutover,()=>markup,true,.15,false),uncertain=await missed.run(origin,[url],reusedOld,options);
+ assert.equal(missed.requests.length,1);assert.equal(uncertain.scored,0);assert.equal(uncertain.visits![0].lastNativeAttempt?.samplePolicyVersion,CLEF_SAMPLE_POLICY_V3);
+ assert.equal(uncertain.queue[0].valueRisk,.2);
+ const again=fixture(later,()=>markup),uncertainAgain=await again.run(origin,[url],uncertain,options);
+ assert.equal(again.requests.length,0);assert.equal(uncertainAgain.scored,0);
+ const changedEarly=fixture(afterCutover,()=>html(url,body+' A genuine changed public version.'));
+ const changedResult=await changedEarly.run(origin,[url],reusedOld,options);
+ assert.equal(changedEarly.readUrls.length,1);assert.equal(changedEarly.requests.length,0);assert.equal(changedResult.visits![0].pendingScoreReason,'content_changed');assert.equal(changedResult.queue[0].valueRisk,.2);
+ const recentPass=fixture(preCutover,()=>markup,false,.14),passedOld=await recentPass.run(origin,[url],undefined,options);
+ const noPassRecheck=fixture(afterCutover,()=>markup);await noPassRecheck.run(origin,[url],passedOld,options);
+ assert.equal(noPassRecheck.readUrls.length,0);assert.equal(noPassRecheck.requests.length,0);
+ for(const bodyCase of [body.repeat(4),'Concrete short article details, verified conditions and practical decision steps. '.repeat(7)]){
+   const htmlCase=html(url,bodyCase.trim());
+   const op=fixture(preCutover,()=>htmlCase,false,.2),oldCase=await op.run(origin,[url],undefined,options);
+   const np=fixture(afterCutover,()=>htmlCase),observed=await np.run(origin,[url],oldCase,options);
+   assert.equal(np.readUrls.length,1);assert.equal(np.requests.length,0);assert.equal(observed.reused,1);assert.equal(observed.visits![0].at,afterCutover.toISOString());
+   const nextDay=fixture(new Date(afterCutover.getTime()+86400000),()=>htmlCase);
+   await nextDay.run(origin,[url],observed,options);assert.equal(nextDay.readUrls.length,0);assert.equal(nextDay.requests.length,0);
+ }
+ const heldEarly=fixture(afterCutover,()=>markup);
+ await heldEarly.run(origin,[url],reusedOld,{...options,queueRouting:{...options.queueRouting,manuallyHeldKeys:new Set([canonicalKey(url)])}});
+ assert.equal(heldEarly.readUrls.length,0);assert.equal(heldEarly.requests.length,0);
+ const partialEarly=fixture(afterCutover,()=>markup);
+ await partialEarly.run(origin,[url],reusedOld,{...options,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}});
+ assert.equal(partialEarly.readUrls.length,0);assert.equal(partialEarly.requests.length,0);
+ const missingPair=structuredClone(reusedOld);missingPair.queue=[];
+ const missingEarly=fixture(afterCutover,()=>markup);await missingEarly.run(origin,[url],missingPair,options);
+ assert.equal(missingEarly.readUrls.length,0);assert.equal(missingEarly.requests.length,0);
+
 const over=fixture(new Date(now),()=>html(url,'overlong '.repeat(2000)));
 const fallback=await over.run(origin,[url],undefined,options);
 assert.equal(fallback.scored,1);assert.equal(over.requests[0].samplePolicyVersion,undefined);

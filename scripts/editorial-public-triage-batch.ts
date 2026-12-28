@@ -213,7 +213,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
           reserveFullPolicyStorage=(prospective)=>reserveV2DigestCapacity(fullDoc,field,prospective,bound);
         }
       }
-      const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin);
+      const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin,previous);
       result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
       if(['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
         // No mutation or source fallback on an ambiguous migrated snapshot.
@@ -252,14 +252,14 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       const saved=await firestore(path+'?'+mask+precondition,{method:'PATCH',body:JSON.stringify({fields:Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))})});
       const repair=readEditorialRepairRouting(result,canonicalKey);
       // The same CAS PATCH must return our exact document/version; no extra read if its response is inconclusive.
-      let thisRunPublicScores:ReturnType<typeof publicScoreObservation.confirmed>;
+      let confirmedPublicScores:ReturnType<typeof publicScoreObservation.confirmedDetailed>;
       if(result.scored>0)try{
         const expectedName=firestoreDocumentNameFor(routeFirestoreRequest(path,{method:'PATCH'}),path.slice(1));
         if(saved?.name===expectedName&&(!doc||doc.name===expectedName)&&Number.isFinite(Date.parse(saved.updateTime))&&
           saved.updateTime!==doc?.updateTime&&saved.fields?.editorialTriage)
-          thisRunPublicScores=publicScoreObservation.confirmed(result,value(saved.fields.editorialTriage));
+          confirmedPublicScores=publicScoreObservation.confirmedDetailed(result,value(saved.fields.editorialTriage));
       }catch{/* Optional observation only: missing readback never discards the ordinary routing receipt. */}
-      receiptObservations.push({siteId:site.id,...(thisRunPublicScores?{thisRunPublicScores}:{}),status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
+      receiptObservations.push({siteId:site.id,...(confirmedPublicScores??{}),status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,scoreRequestAttemptsByCardinality:result.scoreRequestAttemptsByCardinality??[0,0,0,0],releasePrioritySingletonAttempts:result.releasePrioritySingletonAttempts??0,releasePrioritySingletonScored:result.releasePrioritySingletonScored??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,renderDiagnostics:result.renderDiagnostics??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
 }
