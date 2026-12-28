@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
 import {publicArticleUrl,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
+import {editorialNativeRequest,knownSamplePolicy} from '../packages/commands/src/editorial-sample-policy.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
 import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
 
@@ -64,16 +65,17 @@ function sampleAcceptance(input:any,verifiedDispatch=false) {
 
 export function runDraftWorklist(mode:string,input:any,context?:TrustedDraftPolicyContext){
  if(mode==='sample'||mode==='record'){
-  const sample=currentEditingSample(input,context,context?verifyGeneratedPage:undefined);
+  const normal=Object.hasOwn(input??{},'normalReviewSource');
+  const sample=currentEditingSample(input,context,context||normal?verifyGeneratedPage:undefined);
   if(!sample)return {state:'needs_rewrite_or_review',reason:'verified_final_body_unavailable'};
   if(mode==='sample'){
    const acceptance=sampleAcceptance(input);
-   if(acceptance?.status==='local_generated_assertions_failed'||(context&&acceptance?.status==='task_scope_unverified'))
+   if(acceptance?.status==='local_generated_assertions_failed'||((context||normal)&&acceptance?.status==='task_scope_unverified'))
     return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
    return {basis:sample.basis??'rendered_html',fullSha:sample.fullSha,excerptSha:sample.excerptSha,
-    request:{nonSensitive:true,excerpts:[sample.excerpt]},...(sample.candidateSamplePolicyVersion?{candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion}:{}),...(acceptance?{acceptance}:{})};
+    request:editorialNativeRequest([sample.excerpt],knownSamplePolicy(sample.candidateSamplePolicyVersion)!),...(sample.candidateSamplePolicyVersion?{candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion}:{}),...(acceptance?{acceptance}:{})};
   }
-  if(context){
+  if(context||normal){
    const acceptance=sampleAcceptance(input);
    if(acceptance?.status==='local_generated_assertions_failed'||acceptance?.status==='task_scope_unverified')
     return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
@@ -89,8 +91,9 @@ export function runDraftWorklist(mode:string,input:any,context?:TrustedDraftPoli
    if(typeof rec?.version?.canonicalUrl!=='string')continue;
    const v=rec.version;
    if(sets.has(v.canonicalUrl)){duplicates.add(v.canonicalUrl);continue;}
-   const samples=currentDispatchSamples(rec,context,context?verifyGeneratedPage:undefined);
-   if(context&&samples.currentSample){
+   const normal=Object.hasOwn(rec??{},'normalReviewSource');
+   const samples=currentDispatchSamples(rec,context,context||normal?verifyGeneratedPage:undefined);
+   if((context||normal)&&samples.currentSample){
     const acceptance=sampleAcceptance(rec,true);
     if(acceptance?.status==='local_generated_assertions_failed'||acceptance?.status==='task_scope_unverified')continue;
    }

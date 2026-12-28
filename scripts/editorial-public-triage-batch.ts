@@ -4,10 +4,11 @@ import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
-import { reserveV2DigestCapacity } from '../packages/commands/src/editorial-staged-prefix.js';
+import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
 import { editorialCohortSites, editorialCohortOrder, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
@@ -27,7 +28,7 @@ const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
 if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
 const runId=randomUUID(), runStartedAt=new Date().toISOString();
 const receiptObservations: EditorialPortfolioSiteObservation[] = [];
-const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay});
+const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay,ordinaryFullPolicy:true});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
 const registrySites:SiteRecord[]=[];
@@ -148,7 +149,7 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       // the V1 writer before a target-scoped trusted producer is integrated.
       // The reviewed compile-time cohort is empty in this compatibility release.
       const configuredV2=site.repository&&site.productionUrl?editorialSampleCohort({id:site.id,repository:site.repository,productionUrl:site.productionUrl},Date.now()):null;
-      if(!configuredV2&&previous&&incompatibleV1SampleHistory(previous)){
+      if(!configuredV2&&(!ordinaryFullHoldKeysValid(previous,blocked.get(site.id),manualHolds.get(site.id))||previous&&incompatibleV1SampleHistory(previous)&&incompatibleOrdinaryFullHistory(previous))){
         if(previous){
           const repair=readEditorialRepairRouting(previous,canonicalKey);
           receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
@@ -199,9 +200,22 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
           continue;
         }
       }
+      // Ordinary full evaluation uses only the already-read whole digest with the same encoder and scope. No extra DB query or write.
+      // Source-scan additions have no bound here; leave their legacy path unchanged.
+      let fullDoc:Record<string,unknown>|undefined;
+      let reserveFullPolicyStorage:((prospective:unknown)=>boolean)|undefined;
+      const previousFull=!!previous&&(Array.isArray(previous.queue)&&previous.queue.some(q=>q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)||Array.isArray(previous.visits)&&previous.visits.some(v=>v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||v.lastNativeAttempt?.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3));
+      if(!configuredV2&&doc&&site.searchConsoleProperty&&urls.length&&(previousFull||scopedComplete&&complete&&!inventoryReason)&&!incompatibleOrdinaryFullHistory(previous)){
+        fullDoc=Object.fromEntries(Object.entries(doc.fields??{}).map(([k,v])=>[k,value(v)]));
+        const bound=editorialV2StorageReserveBound(origin,adaptiveScanLimit(urls.length,previous?.queue.length??0),field);
+        const snapshot=previous??{status:'skipped',capturedAt:new Date().toISOString(),cursor:null,inventoryCount:0,attempted:0,scored:0,queue:[],visits:[]};
+        if(bound!==null&&reserveV2DigestCapacity(fullDoc,field,{success:snapshot,failure:snapshot},bound)){
+          reserveFullPolicyStorage=(prospective)=>reserveV2DigestCapacity(fullDoc,field,prospective,bound);
+        }
+      }
       const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin);
-      result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
-      if(pilot&&['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
+      result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
+      if(['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
         // No mutation or source fallback on an ambiguous migrated snapshot.
         if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
         else receiptObservations.push({siteId:site.id,status:'partial',capturedAt:null,coverage:'unavailable',counts:null});
@@ -227,6 +241,11 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
         console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'pilot_digest_capacity_unverified_after_attempt',attempted:result.attempted,scored:0}));
         receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});
         continue;
+      }
+      if(reserveFullPolicyStorage&&(!fullDoc||!reserveV2DigestCapacity(fullDoc,field,{success:result,failure:result},0)||
+        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>500_000)){
+        console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'full_policy_digest_capacity_unverified_after_attempt',attempted:result.attempted,scored:0}));
+        receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});continue;
       }
       const mask=Object.keys(patch).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
       const precondition=doc?.updateTime?'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime):'&currentDocument.exists=false';

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, v2ExcerptFromNormalizedBody, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { exactScopeCanonical, exactQualificationCanonical } from './editorial-public-canonical.js';
-import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy};
@@ -17,7 +17,7 @@ type SampleDeferredCursors={article:string|null;unknown:string|null};
 type SamplePolicyDeferral='known_excerpt_without_exact_receipt'|'ambiguous_prior_state'|'unknown_source_policy';
 type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
-type RenderFetchResult={ok:true;url:string;excerptSha:string}&BodySample|{ok:false;failure:RenderFailure};
+type RenderFetchResult={ok:true;url:string;excerptSha:string;completeArticle?:BodySample&{excerptSha:string}}&BodySample|{ok:false;failure:RenderFailure};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;scoreRequestAttemptsByCardinality?:[number,number,number,number];releasePrioritySingletonAttempts?:number;releasePrioritySingletonScored?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>;samplePolicyDeferredCursors?:SampleDeferredCursors;samplePolicyDeferrals?:Partial<Record<SamplePolicyDeferral,number>>;samplePolicyAdmission?:EditorialSampleAdmission};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
@@ -28,7 +28,7 @@ const MAX_REQUESTS=64, MAX_INPUT_BYTES=500_000;
 // release only on a valid metered reply; uncertainty/failure keeps the reserve.
 export const EDITORIAL_DAILY_NEURONS=1000;
 const EDITORIAL_REQUEST_RESERVE=100;
-type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>;budgetDay?:string};
+type Config={freeOnly?:string;tokenProvider?:()=>Promise<string>;budgetDay?:string;ordinaryFullPolicy?:true};
 export function editorialBudgetDay(now:Date){return now.toISOString().slice(0,10);}
 export function canSpendEditorialBudget(spent:number,day:string,now:Date){
   return Number.isFinite(spent)&&spent>=0&&spent+EDITORIAL_REQUEST_RESERVE<=EDITORIAL_DAILY_NEURONS&&day===editorialBudgetDay(now)&&now.getUTCHours()*60+now.getUTCMinutes()<1439;
@@ -1240,6 +1240,7 @@ export function samplePlainBody(plain:string,policy:ClefSamplePolicy=CLEF_SAMPLE
   // Uniform bounded excerpt, not an entire article. Middle/end reduce lead-only bias.
   const fullSha=createHash('sha256').update(text).digest('hex');
   if(policy===CLEF_SAMPLE_POLICY_V2){const excerpt=v2ExcerptFromNormalizedBody(text);return excerpt===null?null:{excerpt,fullSha,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2};}
+  if(policy===CLEF_SAMPLE_POLICY_V3){const excerpt=v3FullFromNormalizedBody(text);return excerpt===null?null:{excerpt,fullSha,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3};}
   const clip=(s:string,max:number)=>{let n=0,out='';for(const char of s){n+=Buffer.byteLength(char);if(n>max)break;out+=char;}return out;};
   const mid=Math.floor(text.length/2);
   const original=text.length<=MAX_EXCERPT&&Buffer.byteLength(text)<=3000?text:
@@ -1251,7 +1252,7 @@ export function publicExcerpt(html:string,origin?:string,policy:ClefSamplePolicy
 // Local editing only: reuse the public selector exactly. This function performs
 // no reads, scoring or writes. The caller screens the final build for privacy.
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
-  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility')return null;
+  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!exactScopeCanonical(html,canonicalUrl))return null;
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
   return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
 }
@@ -1287,6 +1288,30 @@ export function ambiguousV2SampleHistory(previous:EditorialTriage|undefined):boo
   }
   return false;
 }
+// Ordinary full policy never consumes a reviewed V2 admission or an unknown/ambiguous writer identity.
+// Existing legacy records may omit manualHoldKeys; absence/undefined is not a supplied malformed list.
+// A supplied null, string, object, duplicate or invalid key must not be normalized away by the new writer.
+export function ordinaryFullHoldKeysValid(previous:EditorialTriage|undefined,blocked:unknown,manual:unknown):boolean {
+  const key=(k:unknown)=>typeof k==='string'&&/^[a-f0-9]{32}$/.test(k);
+  const set=(v:unknown)=>v===undefined||v instanceof Set&&[...v].every(key);
+  const prior=previous?.queueRouting?.manualHoldKeys;
+  return set(blocked)&&set(manual)&&(prior===undefined||Array.isArray(prior)&&new Set(prior).size===prior.length&&Array.from(prior).every(key));
+}
+export function incompatibleOrdinaryFullHistory(previous:EditorialTriage|undefined):boolean {
+  if(!previous)return false;
+  if(Object.hasOwn(previous,'samplePolicyAdmission')||Object.hasOwn(previous,'samplePolicyDeferredCursors')||Object.hasOwn(previous,'samplePolicyDeferrals')||ambiguousV2SampleHistory(previous))return true;
+  const allowed=(p:unknown)=>knownSamplePolicy(p)===CLEF_SAMPLE_POLICY_V1||knownSamplePolicy(p)===CLEF_SAMPLE_POLICY_V3;
+  const h=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x),risk=(n:unknown)=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1;
+  return (previous.queue??[]).some(q=>!allowed(q.samplePolicyVersion))||
+    (previous.visits??[]).some(v=>{
+      if(!allowed(v.samplePolicyVersion))return true;
+      const p=knownSamplePolicy(v.samplePolicyVersion),l=v.legacyV1,a=v.lastNativeAttempt;
+      if(p===CLEF_SAMPLE_POLICY_V3&&(v.fullSha!==v.excerptSha||!validNativeSampleReceipt(v.nativeSampleReceipt)||v.nativeSampleReceipt.cardinality!==1||v.nativeSampleReceipt.ordinal!==0||v.nativeSampleReceipt.inputTokens>24576)||p===CLEF_SAMPLE_POLICY_V1&&v.nativeSampleReceipt!==undefined)return true;
+      if(l!==undefined&&(!l||p!==CLEF_SAMPLE_POLICY_V3||!h(l.fullSha)||!h(l.excerptSha)||l.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||!risk(l.valueRisk)||!risk(l.claimRisk)||!Number.isFinite(Date.parse(l.at))||!Number.isFinite(Date.parse(l.scoredAt))||Date.parse(l.scoredAt)>Date.parse(l.at)))return true;
+      if(a!==undefined&&(!a||a.samplePolicyVersion!==CLEF_SAMPLE_POLICY_V3||!h(a.fullSha)||a.fullSha!==a.excerptSha||!Number.isFinite(Date.parse(a.at))||!['uncertain','cached_unknown'].includes(a.outcome)))return true;
+      return false;
+    });
+}
 type OfflinePilotDraft={mode:'offline-target-pilot';context:ReviewedPilotContext};
 export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,clock=()=>new Date(),draftV2?:OfflineV2Draft|OfflinePilotDraft) {
   // Private test-only integration seam. The production caller supplies no
@@ -1298,15 +1323,27 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
   const v2RunAssessed=new Set(offlineAll?.previouslyAssessedExcerptShas);
   // Only bounded codes, never an upstream body or URL.
   const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;reserveFullPolicyStorage?:(prospective:unknown)=>boolean;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const pilot=draftV2?.mode==='offline-target-pilot'?draftV2.context:options.reviewedPilot;
     if(options.reviewedPilot&&(!isReviewedPilotContext(options.reviewedPilot)||draftV2||options.reviewedPilot.entry.origin!==origin||!config.budgetDay))throw Error('inactive_sample_policy');
     if(pilot&&pilot.entry.origin!==origin)throw Error('inactive_sample_policy');
     const mixed=!!pilot,v2Mode=!!offlineAll||mixed,targetKey=pilot?canonicalKey(pilot.proof.url):null;
+    const fullWriter=!v2Mode&&config.ordinaryFullPolicy===true&&!incompatibleOrdinaryFullHistory(previous);
+    const fullHistory=new Set<string>();
+    if(fullWriter){for(const q of previous?.queue??[])if(q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)fullHistory.add(canonicalKey(q.url));
+      for(const v of previous?.visits??[])if(v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||v.lastNativeAttempt?.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)fullHistory.add(v.key);}
+    const fullStorage=typeof options.reserveFullPolicyStorage==='function';
+    const fullMode=fullWriter&&!!config.budgetDay&&options.complete===true&&
+      options.queueRouting?.heldLookupComplete===true&&options.queueRouting?.releaseLookupComplete===true&&fullStorage;
+    // The deployed V3-capable writer need not stop unrelated legacy scoring on partial site scope.
+    // No new V3 native request is allowed there; retain its exact existing rows and visit receipts.
+    let legacyStorage=false;
+    if(!fullMode&&fullWriter&&fullHistory.size&&fullStorage)try{legacyStorage=options.reserveFullPolicyStorage!({success:previous,failure:previous})===true;}catch{}
+    const protectedFullKeys=legacyStorage?fullHistory:new Set<string>();
     const pilotIdentity=()=>!pilot||pilot.snapshotIdentity(previous,options.reviewedPilotDocumentVersion,origin);
     const preserveSnapshot=():EditorialTriage=>({...(previous??{capturedAt,cursor:null,inventoryCount:0,queue:[],visits:[]}),status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_snapshot_unverified'});
-    if(!pilotIdentity())return preserveSnapshot();
+    if(!pilotIdentity()||!v2Mode&&config.ordinaryFullPolicy===true&&!ordinaryFullHoldKeysValid(previous,options.blockedKeys,options.queueRouting?.manuallyHeldKeys))return preserveSnapshot();
     const target=(u:string)=>!!targetKey&&canonicalKey(u)===targetKey;
     // Rollback / incompatible writer guard: a V1-only runtime cannot restore,
     // reuse, score or replace any site snapshot containing a V2 or unknown
@@ -1314,7 +1351,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // The ordinary unchanged V1 cohort (implicit or explicit V1) is untouched.
     // Preserve the complete previous q/visit/hold/source/cursor evidence, rather
     // than normalizing it through a reader intended for a different policy.
-    if(!v2Mode&&previous&&incompatibleV1SampleHistory(previous)){
+    if(!v2Mode&&!fullMode&&previous&&incompatibleV1SampleHistory(previous)&&!legacyStorage){
       return {...previous,status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_writer_incompatible'};
     }
     if(v2Mode&&previous&&ambiguousV2SampleHistory(previous)){
@@ -1333,11 +1370,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       return {...previous,status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_writer_incompatible'};
     }
     const inventory=[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null).map(u=>[canonicalKey(u),u])).values()];
-    const valid=new Set(inventory.map(canonicalKey)), blocked=options.blockedKeys??new Set<string>();
+    const valid=new Set(inventory.map(canonicalKey)), blocked=fullMode?new Set([...(options.blockedKeys??[]),...(options.queueRouting?.manuallyHeldKeys??[]),...(previous?.queueRouting?.manualHoldKeys??[])]):options.blockedKeys??new Set<string>();
     const visible=inventory.filter(u=>articleRoute(u)!=='utility');
     const expectedExtractorByKey=new Map(visible.map(u=>[canonicalKey(u),requiredPublicExtractorVersion(u)]));
     const needsExtractorReview=(v:Visit)=>{const version=expectedExtractorByKey.get(v.key);return !!version&&v.bodyExtractorVersion!==version;};
-    const eligible=visible.filter(u=>!blocked.has(canonicalKey(u)));
+    const eligible=visible.filter(u=>!blocked.has(canonicalKey(u))&&!protectedFullKeys.has(canonicalKey(u)));
     const pilotVisible=pilot?new Set(visible.map(canonicalKey)):null;
     const pilotPermit=()=>!!pilot&&pilot.permitFreshNative&&pilot.snapshotMatches({previous,documentVersion:options.reviewedPilotDocumentVersion,origin,now:clock().getTime(),budgetDay:config.budgetDay,
       inventoryComplete:options.complete===true,heldLookupComplete:options.queueRouting?.heldLookupComplete,releaseLookupComplete:options.queueRouting?.releaseLookupComplete,
@@ -1346,14 +1383,20 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const oldDeferred=previous?.samplePolicyDeferredCursors;
     const deferredCursors:SampleDeferredCursors={article:null,unknown:null};
     if(v2Mode&&oldDeferred)for(const lane of ['article','unknown'] as const){const current=priorCursors[lane],key=oldDeferred[lane];if(current&&typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)&&key===canonicalKey(current))deferredCursors[lane]=key;}
-    const finish=(result:EditorialTriage)=>options.queueRouting?
-      prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
+    const finish=(result:EditorialTriage)=>{
+      const routed=options.queueRouting?prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
+      if(!protectedFullKeys.size)return routed;
+      // Keep the old V3 receipt/uncertain row exactly as observed, even though new routing evidence may be incomplete.
+      // An old inventory timestamp will therefore be a recheck, never a new same-version proof.
+      const prior=new Map((previous?.visits??[]).filter(v=>protectedFullKeys.has(v.key)).map(v=>[v.key,v]));
+      return {...routed,visits:routed.visits?.map(v=>prior.get(v.key)??v)};
+    };
     const allowed=(u:string)=>Boolean(publicArticleUrl(u,origin))&&articleRoute(u)!=='utility'&&(options.queueRouting||!blocked.has(canonicalKey(u)))&&(options.complete===false||valid.has(canonicalKey(u)));
-    const queue=(previous?.queue??[]).filter(q=>(pilot&&target(q.url))||(allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))) );
-    const visits=(previous?.visits??[]).filter(v=>(pilot&&v.key===targetKey)||(Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key))));
+    const queue=(previous?.queue??[]).filter(q=>protectedFullKeys.has(canonicalKey(q.url))||(pilot&&target(q.url))||(allowed(q.url)&&Number.isFinite(Date.parse(q.observedAt))) );
+    const visits=(previous?.visits??[]).filter(v=>protectedFullKeys.has(v.key)||(pilot&&v.key===targetKey)||(Number.isFinite(Date.parse(v.at))&&(options.complete===false||valid.has(v.key))));
     // Restore previously evicted queue entries from the retained per-URL score ledger.
     const saved=new Map(queue.map(q=>[canonicalKey(q.url),q]));
-    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k)||pilot&&target(u))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{}),...((v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1||v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2)?{samplePolicyVersion:v.samplePolicyVersion}:{})});}
+    for(const u of (options.queueRouting?visible:eligible)){const k=canonicalKey(u);if(saved.has(k)||pilot&&target(u)||protectedFullKeys.has(k))continue;const v=visits.find(x=>x.key===k);if(v?.excerptSha&&v.scoredAt&&!v.unavailable&&typeof v.valueRisk==='number'&&typeof v.claimRisk==='number')saved.set(k,{url:u,observedAt:v.at,excerptSha:v.excerptSha,valueRisk:v.valueRisk,claimRisk:v.claimRisk,...(v.bodyExtractorVersion?{bodyExtractorVersion:v.bodyExtractorVersion}:{}),...((v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1||v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2||v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)?{samplePolicyVersion:v.samplePolicyVersion}:{})});}
     queue.splice(0,queue.length,...saved.values());
     const limit=Math.max(1,Math.min(64,options.limit??adaptiveScanLimit(eligible.length,queue.length)));
     const base:EditorialTriage={status:'skipped',capturedAt,cursor:previous?.cursor??null,inventoryCount:inventory.length,eligibleCount:eligible.length,excludedCount:inventory.filter(u=>articleRoute(u)==='utility').length,taskSuppressed:inventory.filter(u=>blocked.has(canonicalKey(u))).length,attempted:0,scored:0,reused:0,deferred:0,inputTokens:0,estimatedNeurons:0,batchLimit:limit,scoreRequestAttemptsByCardinality:[0,0,0,0],releasePrioritySingletonAttempts:0,releasePrioritySingletonScored:0,routeCursors:previous?.routeCursors??{article:previous?.cursor??null,unknown:previous?.cursor??null},queue,visits,...(v2Mode&&(deferredCursors.article||deferredCursors.unknown)?{samplePolicyDeferredCursors:deferredCursors}:{}),...(pilot&&previous?.samplePolicyAdmission?{samplePolicyAdmission:previous.samplePolicyAdmission}:{})};
@@ -1393,7 +1436,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     ]:selection.selected;
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
-    if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':'no_eligible_article_routes'});
+    if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':protectedFullKeys.size?'full_policy_admission_unavailable':'no_eligible_article_routes'});
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
     const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
@@ -1410,7 +1453,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // from this site's already selected URLs, never across origins or runs.
     const samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[],sinceReceipt:string[]=[];
     const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
-    const fetchWindow=async(batch:string[],policy:ClefSamplePolicy)=>{
+    const fetchWindow=async(batch:string[],policy:ClefSamplePolicy,includeFull=false)=>{
       // bounded parallel public fetches, no auth headers, no redirects
       return Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
         try{
@@ -1426,13 +1469,17 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           }
           if(pilot&&target(url)&&policy===CLEF_SAMPLE_POLICY_V2&&!exactScopeCanonical(html,url))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,policy);
-          return body?{ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:{ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
+          if(!body)return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
+          // Same already acquired canonical visible renderer/body selector; no second public fetch.
+          const full=includeFull&&exactScopeCanonical(html,url)?publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3):null;
+          const completeArticle=full&&full.fullSha===body.fullSha&&createHash('sha256').update(full.excerpt).digest('hex')===full.fullSha?{...full,excerptSha:full.fullSha}:undefined;
+          return {ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex'),...(completeArticle?{completeArticle}:{})};
         }catch(error){
           return {ok:false,failure:error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error'};
         }
       }));
     };
-    if(v2Mode){
+    if(v2Mode||fullMode){
       // Normal rotation is shared. Only the one reviewed target may enter
       // the staged V2 singleton; all other selected rows stay standard V1.
       const assessed=v2RunAssessed;
@@ -1448,15 +1495,17 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       const newRows=(s:NativeSample,a:Answer,scoreAt:string)=>{
         const key=canonicalKey(s.url),old=history.get(key),bodyExtractorVersion=requiredPublicExtractorVersion(s.url);
         const extraction=bodyExtractorVersion?{bodyExtractorVersion}:{};
-        const v:Visit={key,at:capturedAt,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:a.valueRisk,claimRisk:a.claimRisk,scoredAt:scoreAt,scoreRubricVersion:CLEF_REPAIR_RUBRIC,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2,nativeSampleReceipt:a.native,...extraction,
+        const policy=fullMode?knownSamplePolicy(s.samplePolicyVersion)!:CLEF_SAMPLE_POLICY_V2;
+        const marked=policy===CLEF_SAMPLE_POLICY_V1?{}:{samplePolicyVersion:policy};
+        const v:Visit={key,at:capturedAt,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:a.valueRisk,claimRisk:a.claimRisk,scoredAt:scoreAt,scoreRubricVersion:CLEF_REPAIR_RUBRIC,...marked,...(policy===CLEF_SAMPLE_POLICY_V1?{}:{nativeSampleReceipt:a.native}),...extraction,
           ...(s.legacyV1?{legacyV1:s.legacyV1}:{}),...(old?.routingObservation?{routingObservation:old.routingObservation}:{})};
-        const q:ReviewCandidate={url:s.url,observedAt:capturedAt,excerptSha:s.excerptSha,valueRisk:a.valueRisk,claimRisk:a.claimRisk,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2,...extraction};
+        const q:ReviewCandidate={url:s.url,observedAt:capturedAt,excerptSha:s.excerptSha,valueRisk:a.valueRisk,claimRisk:a.claimRisk,...marked,...extraction};
         return {key,v,q};
       };
       const failedVisit=(s:NativeSample,cachedUnknown:boolean):Visit=>{
         const key=canonicalKey(s.url),old=history.get(key);
         return {...old,key,at:capturedAt,unavailable:true,pendingScoreReason:old?.fullSha!==s.fullSha?'content_changed':'rubric_unconfirmed',
-          lastNativeAttempt:{at:capturedAt,fullSha:s.fullSha,excerptSha:s.excerptSha,samplePolicyVersion:CLEF_SAMPLE_POLICY_V2,outcome:cachedUnknown?'cached_unknown':'uncertain'}};
+          ...(!fullMode||s.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3?{lastNativeAttempt:{at:capturedAt,fullSha:s.fullSha,excerptSha:s.excerptSha,samplePolicyVersion:fullMode?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V2,outcome:cachedUnknown?'cached_unknown':'uncertain'}}:{})};
       };
       const witness=(s:NativeSample,v:Visit):EditorialSampleAdmission=>({version:1,siteId:pilot!.entry.siteId,repository:pilot!.entry.repository,origin:pilot!.entry.origin,revision:pilot!.entry.revision,cutoverAt:pilot!.entry.cutoverAt,policy:CLEF_SAMPLE_POLICY_V2,url:s.url,observedAt:v.at,scoredAt:v.scoredAt!,fullSha:s.fullSha,excerptSha:s.excerptSha,native:v.nativeSampleReceipt!});
       const runV2Segment=async(segment:string[]):Promise<boolean>=>{
@@ -1464,7 +1513,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         if(stopCause()){reason='run_budget_or_provider_stop';return false;}
         const releasePriority=priorityKeys.has(canonicalKey(segment[offset]));
         const batch=segment.slice(offset,offset+(releasePriority?1:MAX_PAGES));offset+=batch.length;
-        const fetched=await fetchWindow(batch,CLEF_SAMPLE_POLICY_V2);base.attempted+=batch.length;
+        const fetched=await fetchWindow(batch,fullMode?CLEF_SAMPLE_POLICY_V1:CLEF_SAMPLE_POLICY_V2,fullMode);base.attempted+=batch.length;
         const stages:NativePrefixStage<NativeSample,LocalStage>[]=[];
         const windowSeen=new Set(assessed);
         for(let i=0;i<batch.length;i++){
@@ -1478,6 +1527,25 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           const vCount=rawOldVisits.filter(v=>v.key===key).length,qCount=rawOldQueue.filter(r=>canonicalKey(r.url)===key).length;
           // Exact old q/visit authority is not synthesized from a restored q.
           const actualOldQ=qCount===1?q:undefined;
+          if(fullMode){
+            const oldPolicy=knownSamplePolicy(old?.samplePolicyVersion),expectedExtractor=requiredPublicExtractorVersion(u);
+            const sameLegacy=oldPolicy===CLEF_SAMPLE_POLICY_V1&&old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&(!expectedExtractor||old.bodyExtractorVersion===expectedExtractor)&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&old.scoreRubricVersion===CLEF_REPAIR_RUBRIC&&!old.lastNativeAttempt;
+            const exact=old&&actualOldQ?verifiedNativeReceiptPolicy(actualOldQ,old,at):null;
+            const sameFull=oldPolicy===CLEF_SAMPLE_POLICY_V3&&exact===CLEF_SAMPLE_POLICY_V3&&!!old&&!!s.completeArticle&&s.completeArticle.fullSha===old.fullSha&&old.excerptSha===s.completeArticle.excerptSha&&!old.lastNativeAttempt&&old.pendingScoreReason===undefined;
+            if(sameLegacy||sameFull){stages.push({kind:'local',outcome:{kind:'reuse',sample:s,policy:sameFull?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V1}});continue;}
+            // Selection and ordinary fresh-native indication are decided by the original V1 sampler first.
+            // Do not force a new score for an unchanged known grade. New full identity is only for an actually fresh eligible observation.
+            if(oldPolicy===CLEF_SAMPLE_POLICY_V3&&!s.completeArticle){stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state'}});continue;}
+            const full=s.completeArticle;
+            const useFull=!!full&&(oldPolicy===CLEF_SAMPLE_POLICY_V3||full.excerptSha!==s.excerptSha)&&(!old?.scoredAt||oldPolicy===CLEF_SAMPLE_POLICY_V3||!!old.legacyV1||exact===CLEF_SAMPLE_POLICY_V1)&&(!old||oldPolicy===CLEF_SAMPLE_POLICY_V3||old.valueRisk===undefined||old.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK||old.fullSha!==s.fullSha);
+            const chosen:NativeSample=useFull?{ok:true,url:u,...full}:s;
+            // Known attempted/observed text, including retained legacy witnesses, is not a new provider request.
+            if(windowSeen.has(chosen.excerptSha)||old?.lastNativeAttempt?.excerptSha===chosen.excerptSha){stages.push({kind:'local',outcome:{kind:'no_send',sample:chosen,reason:'known_excerpt_without_exact_receipt'}});continue;}
+            let legacy=old?.legacyV1;
+            if(useFull&&oldPolicy===CLEF_SAMPLE_POLICY_V1&&old&&actualOldQ&&exact===CLEF_SAMPLE_POLICY_V1&&!legacy){legacy={at:old.at,scoredAt:old.scoredAt!,fullSha:old.fullSha!,excerptSha:old.excerptSha!,valueRisk:old.valueRisk!,claimRisk:old.claimRisk!,scoreRubricVersion:old.scoreRubricVersion!,...(old.bodyExtractorVersion?{bodyExtractorVersion:old.bodyExtractorVersion}:{})};}
+            if(useFull&&oldPolicy===CLEF_SAMPLE_POLICY_V1&&old?.scoredAt&&!legacy){stages.push({kind:'local',outcome:{kind:'no_send',sample:chosen,reason:'ambiguous_prior_state'}});continue;}
+            stages.push({kind:'native',sample:{...chosen,...(legacy?{legacyV1:legacy}:{})}});windowSeen.add(chosen.excerptSha);continue;
+          }
           const decision=classifyV2Observation(s,old,actualOldQ,requiredPublicExtractorVersion(u),capturedAt,vCount<=1&&qCount<=1,windowSeen);
           if(decision.kind==='blocked'){
             if(decision.reason==='invalid_v2_sample'){stages.push({kind:'blocked',reason:decision.reason});continue;}
@@ -1506,12 +1574,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const failure={...base,queue:[...qmap.values()],visits:[...worstFailure.values()]};
             capacity=pilot?pilotPermit()&&group.length===1&&group[0].url===pilot.proof.url&&
               pilot.reserveStorage({success:finish(success),failure:finish(failure)}):
-              offlineAll!.reserveStorage(origin,{success,failure})===true;
+              fullMode?options.reserveFullPolicyStorage!({success:finish(success),failure:finish(failure)})===true:offlineAll!.reserveStorage(origin,{success,failure})===true;
           }catch{}
           if(!capacity){
             localStopCause='digest_capacity_unverified';return {kind:'unattempted' as const,reason:localStopCause};
           }
-          const body=JSON.stringify({nonSensitive:true,excerpts:group.map(s=>s.excerpt)});
+          const policy=fullMode?knownSamplePolicy(group[0].samplePolicyVersion)!:CLEF_SAMPLE_POLICY_V2;
+          const body=JSON.stringify(editorialNativeRequest(group.map(s=>s.excerpt),policy));
           // Recheck time and stop after synchronous preflight, then reserve
           // exactly once for the actual existing workflow attempt.
           if(stopCause()||!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause=stopCause()??'editorial_daily_budget';return {kind:'unattempted' as const,reason:haltCause};}
@@ -1541,9 +1610,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             try{responseBytes=await readBoundedBytes(res);json=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(responseBytes));}catch{return reject('invalid_portal_response');}
             const answers=json?.results;
             if(!Array.isArray(answers)||answers.length!==group.length||Array.from(answers).some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1)))return reject('invalid_portal_response');
-            if(!isNativeRepairRubric(json))return reject('rubric_unconfirmed');
+            if(!isNativeRepairRubric(json)||(policy===CLEF_SAMPLE_POLICY_V3?json.samplePolicyVersion!==CLEF_SAMPLE_POLICY_V3||Object.keys(json).length!==11||!['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results','samplePolicyVersion'].every(k=>Object.hasOwn(json,k))||answers.some(a=>Object.keys(a).length!==2):Object.hasOwn(json,'samplePolicyVersion')))return reject('rubric_unconfirmed');
             if(json.cached!==false)return reject('cached_or_unknown_receipt',json.cached===true);
-            if(!Number.isSafeInteger(json.inputTokens)||json.inputTokens<=0||typeof json.estimatedNeurons!=='number'||!Number.isFinite(json.estimatedNeurons)||json.estimatedNeurons<0||json.estimatedNeurons!==json.inputTokens*3455/1_000_000)return reject('native_meter_unconfirmed');
+            if(!Number.isSafeInteger(json.inputTokens)||json.inputTokens<=0||(policy===CLEF_SAMPLE_POLICY_V3&&json.inputTokens>24576)||typeof json.estimatedNeurons!=='number'||!Number.isFinite(json.estimatedNeurons)||json.estimatedNeurons<0||json.estimatedNeurons!==json.inputTokens*3455/1_000_000)return reject('native_meter_unconfirmed');
             base.inputTokens!+=json.inputTokens;base.estimatedNeurons!+=json.estimatedNeurons;
             spentNeurons+=Math.max(json.estimatedNeurons,json.inputTokens*3455/1_000_000)-EDITORIAL_REQUEST_RESERVE;
             transientFailures=0;
@@ -1567,14 +1636,15 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             // This exact source observation proved changed full text with an
             // already assessed excerpt. Preserve the old timestamp/risk and
             // grade as history; mark pending without starting a new cooldown.
-            if(old&&old.fullSha!==s.fullSha&&(pilot||old.excerptSha===s.excerptSha))history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
+            if(old&&old.fullSha!==s.fullSha&&(fullMode||pilot||old.excerptSha===s.excerptSha))history.set(key,{...old,unavailable:true,pendingScoreReason:'content_changed'});
             return;
           }
           const s=local.sample,k=canonicalKey(s.url),old=history.get(k)!,q=qmap.get(k)!;
           // Preserve V1 absence/identity and original historic grade; do not
           // turn identical standardized text into a new V2 receipt.
-          remember(s.url,{...old});
-          qmap.set(k,{...q,observedAt:capturedAt});base.reused!++;
+          if(fullMode&&local.policy===CLEF_SAMPLE_POLICY_V1){store(s.url,s,old.valueRisk!,old.claimRisk!,old.scoredAt!,old.scoreRubricVersion);}
+          else {remember(s.url,{...old});qmap.set(k,{...q,observedAt:capturedAt});}
+          base.reused!++;
         },(group,answers)=>{
           for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
             options.onFreshPublicScore?.({url:s.url,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:answers[i].valueRisk,claimRisk:answers[i].claimRisk});}
@@ -1608,7 +1678,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         visits:[...history.values()].sort((a,b)=>b.at.localeCompare(a.at)),
         // A null pair clears the previous lane marker; it is not a visit,
         // score, hold or authority. Keep this diagnostic bounded to two keys.
-        ...(offlineAll||previous&&Object.hasOwn(previous,'samplePolicyDeferredCursors')||deferredCursors.article||deferredCursors.unknown||Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferredCursors:{...deferredCursors}}:{}),...(Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferrals}:{}),
+        ...(!fullMode&&(offlineAll||previous&&Object.hasOwn(previous,'samplePolicyDeferredCursors')||deferredCursors.article||deferredCursors.unknown||Object.keys(samplePolicyDeferrals).length)?{samplePolicyDeferredCursors:{...deferredCursors}}:{}),...(!fullMode&&Object.keys(samplePolicyDeferrals).length?{samplePolicyDeferrals}:{}),
         ...(Object.keys(renderDiagnostics).length?{renderDiagnostics}:{}),...((localStopCause??stopCause())?{stopCause:localStopCause??stopCause()}:{}),...(reason?{reason}:done?{}:{reason:'no_eligible_rendered_text'})});
     }
 

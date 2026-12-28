@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { EditorialTriage } from './editorial-public-triage.js';
-import { CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
@@ -57,7 +57,7 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
             q.bodyExtractorVersion!==sq.bodyExtractorVersion||v.bodyExtractorVersion!==sv.bodyExtractorVersion)continue;
           // As in normal V2 routing, an uncertain attempt means no current
           // verified observation even if an earlier receipt is still present.
-          if(originalPolicy===CLEF_SAMPLE_POLICY_V2&&(sv.pendingScoreReason!==undefined||v.pendingScoreReason!==undefined||
+          if((originalPolicy===CLEF_SAMPLE_POLICY_V2||originalPolicy===CLEF_SAMPLE_POLICY_V3)&&(sv.pendingScoreReason!==undefined||v.pendingScoreReason!==undefined||
             Object.hasOwn(sv,'lastNativeAttempt')||Object.hasOwn(v,'lastNativeAttempt')))continue;
           // V2 carries a bounded native meter/witness; reject a replacement
           // even if the replacement independently satisfies the native schema.
@@ -139,14 +139,22 @@ function validRoutingEvidence(recheck:unknown,coverage:unknown,counts:unknown,cl
 
 const policyKeys=['v1Actionable','v1Pass','v2Actionable','v2Pass','migrationPending'] as const;
 function validSamplePolicyBreakdown(x:unknown,counts:unknown):x is SamplePolicyBreakdown {
-  if(!isRecord(x)||!isRecord(counts)||Object.keys(x).length!==policyKeys.length||!policyKeys.every(k=>validCount(x[k])))return false;
-  const a=Number(x.v1Actionable)+Number(x.v2Actionable),p=Number(x.v1Pass)+Number(x.v2Pass),
+  if(!isRecord(x)||!isRecord(counts)||!policyKeys.every(k=>validCount(x[k])))return false;
+  const v3=Object.hasOwn(x,'v3Actionable')||Object.hasOwn(x,'v3Pass');
+  if(Object.keys(x).length!==policyKeys.length+(v3?2:0)||v3&&(!validCount(x.v3Actionable)||!validCount(x.v3Pass)))return false;
+  const a=Number(x.v1Actionable)+Number(x.v2Actionable)+(v3?Number(x.v3Actionable):0),p=Number(x.v1Pass)+Number(x.v2Pass)+(v3?Number(x.v3Pass):0),
     migration=Number(x.v1Actionable)+Number(x.v1Pass);
   return validCount(a)&&validCount(p)&&validCount(migration)&&a===counts.actionable&&p===counts.clefPassCurrent&&migration===x.migrationPending;
 }
 function summedSamplePolicies(rows:readonly SamplePolicyBreakdown[]):SamplePolicyBreakdown|null {
   const sum:SamplePolicyBreakdown={v1Actionable:0,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:0};
-  for(const row of rows)for(const k of policyKeys){sum[k]+=row[k];if(!validCount(sum[k]))return null;}
+  for(const row of rows){
+    for(const k of policyKeys){sum[k]+=row[k];if(!validCount(sum[k]))return null;}
+    if(row.v3Actionable!==undefined||row.v3Pass!==undefined){
+      sum.v3Actionable=(sum.v3Actionable??0)+(row.v3Actionable??0);sum.v3Pass=(sum.v3Pass??0)+(row.v3Pass??0);
+      if(!validCount(sum.v3Actionable)||!validCount(sum.v3Pass))return null;
+    }
+  }
   return sum;
 }
 
@@ -288,7 +296,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
   if(completePartition){
     const sum=summedSamplePolicies(partitions),supplied=raw.samplePolicyTotals;
     if(!sum||!validSamplePolicyBreakdown(supplied,raw.totals)||
-      !policyKeys.every(k=>supplied[k]===sum[k]))return false;
+      !policyKeys.every(k=>supplied[k]===sum[k])||supplied.v3Actionable!==sum.v3Actionable||supplied.v3Pass!==sum.v3Pass)return false;
   }else if(Object.hasOwn(raw,'samplePolicyTotals'))return false;
   if (raw.status === 'partial' && (raw.totals !== null ||
       siteRows.filter(item=>isRecord(item)&&item.siteStatus==='active').every(item=>isRecord(item)&&item.status==='sampled'&&item.coverage==='sampled'&&item.counts!==null))) return false;

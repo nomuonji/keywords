@@ -4,7 +4,7 @@ import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRout
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { CLEF_SAMPLE_POLICY_V2 } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
 const active=new Set(['proposed','ready','issued','in_progress']);
@@ -97,7 +97,7 @@ function withObservedFullSha(active:readonly ReviewCandidate[], raw:EditorialTri
     const releasePresent=!!observation&&Object.hasOwn(observation,'lastKnownReleaseAt');
     if(!key||duplicate.has(key)||!v||
       v.scoreRubricVersion!==CLEF_REPAIR_RUBRIC||matchedEditorialSamplePolicy(q,v)===null||
-      (q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2&&(verifiedNativeReceiptPolicy(q,v,captured)!==CLEF_SAMPLE_POLICY_V2||
+      ((q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V2||q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)&&(verifiedNativeReceiptPolicy(q,v,captured)!==q.samplePolicyVersion||
        Object.hasOwn(v,'lastNativeAttempt')))||
       (v.unavailable!==undefined&&v.unavailable!==false)||v.pendingScoreReason!==undefined||
       !canonicalObservationDate(q.observedAt)||!canonicalObservationDate(v.scoredAt)||

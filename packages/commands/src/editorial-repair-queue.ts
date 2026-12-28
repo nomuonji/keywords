@@ -1,5 +1,5 @@
 import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { validNativeSampleReceipt } from './editorial-staged-prefix.js';
 
 export const CLEF_REPAIR_POLICY = 'clef-repair-v2';
@@ -109,7 +109,7 @@ export type QueueCounts = { actionable: number; recheck: number; clefPassCurrent
 // Partition the already-classified actionable/pass rows only. V1 is a valid
 // historical policy, not a V2 pass; migrationPending overlaps these V1 rows
 // and is neither a new queue member nor a reason to request a new observation.
-export type SamplePolicyBreakdown = { v1Actionable:number; v1Pass:number; v2Actionable:number; v2Pass:number; migrationPending:number };
+export type SamplePolicyBreakdown = { v1Actionable:number; v1Pass:number; v2Actionable:number; v2Pass:number; v3Actionable?:number; v3Pass?:number; migrationPending:number };
 export type RecheckEvidence = { unscoredInObservedInventory: number; historicalNativeAboveThreshold: number; historicalNativeAtOrBelowThreshold: number; unknownOrIncompatible: number };
 export type RoutingEvidenceCoverage = { inventoryComplete: boolean; heldLookupComplete: boolean; releaseLookupComplete: boolean };
 type Routing = {
@@ -193,7 +193,9 @@ export function verifiedNativeReceiptPolicy(q:ReviewCandidate,v:ReceiptVisit|und
   // No V2 production observations preceded this rollout. A marker alone is
   // not evidence of a real uncached request; require the new writer's bounded
   // meter/byte identity, without retrofitting the legacy V1 receipt contract.
-  if(policy===CLEF_SAMPLE_POLICY_V2&&!validNativeSampleReceipt((v as ReceiptVisit&{nativeSampleReceipt?:unknown}).nativeSampleReceipt))return null;
+  const native=(v as ReceiptVisit&{nativeSampleReceipt?:unknown}).nativeSampleReceipt;
+  if((policy===CLEF_SAMPLE_POLICY_V2||policy===CLEF_SAMPLE_POLICY_V3)&&!validNativeSampleReceipt(native))return null;
+  if(policy===CLEF_SAMPLE_POLICY_V3&&(!validNativeSampleReceipt(native)||native.cardinality!==1||native.ordinal!==0||native.inputTokens>24576||v.fullSha!==v.excerptSha))return null;
   const visited=Date.parse(v.at??''),scored=Date.parse(v.scoredAt??'');
   if(!canonicalNativeDate(v.at)||!canonicalNativeDate(v.scoredAt))return null;
   if(!Number.isFinite(visited)||!Number.isFinite(scored)||scored>visited||visited>captured||
@@ -252,7 +254,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       hash.test(v.fullSha??'')&&hash.test(v.excerptSha??'')&&q.observedAt===v.at&&q.excerptSha===v.excerptSha&&
       unitRisk(q.valueRisk)&&unitRisk(q.claimRisk)&&q.valueRisk===v.valueRisk&&q.claimRisk===v.claimRisk;
     const matchedNative=matchedPolicy===CLEF_SAMPLE_POLICY_V1&&!ambiguousPolicyKeys.has(key)?legacyNative:
-      receiptPolicy===CLEF_SAMPLE_POLICY_V2&&exactReleaseForCurrent&&v?.pendingScoreReason===undefined&&
+      (receiptPolicy===CLEF_SAMPLE_POLICY_V2||receiptPolicy===CLEF_SAMPLE_POLICY_V3)&&exactReleaseForCurrent&&v?.pendingScoreReason===undefined&&
       !!v&&!Object.hasOwn(v,'lastNativeAttempt');
 
     let reason: Reason | undefined;
@@ -287,6 +289,9 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
         samplePolicyBreakdown.migrationPending++;
       }else if(receiptPolicy===CLEF_SAMPLE_POLICY_V2){
         if(pass)samplePolicyBreakdown.v2Pass++;else samplePolicyBreakdown.v2Actionable++;
+      }else if(receiptPolicy===CLEF_SAMPLE_POLICY_V3){
+        samplePolicyBreakdown.v3Actionable??=0;samplePolicyBreakdown.v3Pass??=0;
+        if(pass)samplePolicyBreakdown.v3Pass++;else samplePolicyBreakdown.v3Actionable++;
       }
       if(pass)clefPassCurrent++;else activeReviewQueue.push(q);
     }
