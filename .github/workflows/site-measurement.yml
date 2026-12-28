@@ -16,6 +16,11 @@ name: site-measurement
 
 on:
   workflow_dispatch:
+    inputs:
+      editorial_recovery_day:
+        description: 'Optional UTC day YYYY-MM-DD: advance the normal daily editorial allocation (blank = measurement only)'
+        type: string
+        default: ''
   # A reviewed change to acquisition code must get a fresh observation instead
   # of leaving newly deployed fields empty until the next scheduled run.
   push:
@@ -75,6 +80,7 @@ jobs:
           npm run db:init
 
       - name: Write Google service account file
+        if: github.event_name != 'workflow_dispatch' || inputs.editorial_recovery_day == ''
         shell: bash
         env:
           GOOGLE_APPLICATION_CREDENTIALS_JSON: ${{ secrets.GOOGLE_APPLICATION_CREDENTIALS }}
@@ -87,16 +93,20 @@ jobs:
           echo "GOOGLE_APPLICATION_CREDENTIALS=$RUNNER_TEMP/google-sa.json" >> "$GITHUB_ENV"
 
       - name: Prepare public editorial review queue across active sites
-        # A code push/dispatch refreshes measurements, not shared AI consumption.
-        # Re-runs of the scheduled job also require the durable daily admission.
-        if: github.event_name == 'schedule'
+        # Push/default dispatch refresh measurement only. An explicit owner
+        # main-branch dispatch advances the same daily allocation (not another scoring pool).
+        # Runtime date validation precedes the shared once-per-day CAS.
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.editorial_recovery_day != '' && github.repository == 'nomuonji/keywords' && github.ref == 'refs/heads/main' && github.actor == 'nomuonji' && github.triggering_actor == 'nomuonji')
         env:
           # Reuse My Portal's owner-confirmed free AI configuration via scoped OIDC.
           EDITORIAL_CF_FREE_ONLY: 'confirmed-free'
+          EDITORIAL_EXPECTED_UTC_DAY: ${{ github.event_name == 'workflow_dispatch' && inputs.editorial_recovery_day || '' }}
+          EDITORIAL_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           SEO_DELIVERY_GITHUB_TOKEN: ${{ secrets.SEO_DELIVERY_GITHUB_TOKEN }} # existing read-only source fallback
         run: npx tsx scripts/editorial-public-triage-batch.ts
 
       - name: Discover and measure active GSC-connected Sites Operator sites
+        if: github.event_name != 'workflow_dispatch' || inputs.editorial_recovery_day == ''
         env:
           # Optional existing token; create-only Bing proof within Antonbase DNS.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
