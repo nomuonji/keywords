@@ -64,6 +64,7 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
     if(u.origin==='https://whisky-en.antonbase.com'&&u.href===url&&!u.search&&!u.hash&&!u.username&&!u.password&&[
       '/article/japanese-whisky-bottle-sizes/',
       '/article/japanese-whisky-markup-abroad/',
+      '/article/japanese-whisky-vs-scotch/',
     ].includes(u.pathname))return 'whisky-en-article-header-v1';
     // The Dec 19–20 Omiyage observations used the old all-header removal;
     // current actual article-hero text is part of the same complete article.

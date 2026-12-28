@@ -288,6 +288,9 @@ export const EDITORIAL_SCOPE_TASK_LIMIT=200;
 // Complete existing site-only projection, plus two optional fields used only
 // to prove a genuinely unstarted legacy alias. No extra document reads.
 export const EDITORIAL_SCOPE_TASK_PROJECTION=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff','completedAt','acceptanceChecks'] as const;
+// Only the existing explicit interactive worklist may additionally project retained article IDs.
+// Same documents, same cap, no registry or other database reads.
+export const EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION=[...EDITORIAL_SCOPE_TASK_PROJECTION,'articleIds'] as const;
 
 /** Private editorial GET/worklist only: one same signal covers OAuth, Firestore, body and backoff. */
 export async function firestoreEditorialScopeRead(path:string,init:RequestInit|undefined,signal:AbortSignal) {
@@ -301,7 +304,9 @@ export async function firestoreEditorialScopeRead(path:string,init:RequestInit|u
   const projection=q?.select===undefined||exact(q.select,['fields'])&&Array.isArray(q.select.fields)&&
     q.select.fields.length>0&&q.select.fields.every((f:any)=>exact(f,['fieldPath'])&&typeof f.fieldPath==='string')&&
     (q.select.fields.length<=10||q.select.fields.length===EDITORIAL_SCOPE_TASK_PROJECTION.length&&
-      q.select.fields.every((f:any,i:number)=>f.fieldPath===EDITORIAL_SCOPE_TASK_PROJECTION[i]));
+      q.select.fields.every((f:any,i:number)=>f.fieldPath===EDITORIAL_SCOPE_TASK_PROJECTION[i])||
+      q.select.fields.length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
+      q.select.fields.every((f:any,i:number)=>f.fieldPath===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION[i]));
   const tasks=path===':runQuery'&&init?.method==='POST'&&exact(body,['structuredQuery'])&&
     exact(q,q?.select===undefined?['from','where','limit']:['from','where','select','limit'])&&projection&&
     Array.isArray(q.from)&&q.from.length===1&&exact(q.from[0],['collectionId'])&&q.from[0].collectionId==='seoTasks'&&
