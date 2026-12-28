@@ -3,7 +3,7 @@ import { createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
-import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
+import { firestore, firestoreEditorialCohortReadOnce, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
@@ -11,7 +11,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, editorialCohortOrder, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -108,31 +108,35 @@ const nativeCohortSites=editorialNativeCohortSites(sites);
 const cohortDay=Math.floor(Date.now()/86400000);
 const cohortSelection=refineEditorialNativeCohort(nativeCohortSites,editorialCohortSites(nativeCohortSites,cohortDay));
 const cohort=cohortSelection.sites;
-let cohortStatus:'sampled'|'capped'|'unavailable'='unavailable',cohortCount:number|null=null;
+type CohortStatus='sampled'|'capped'|'unavailable';
+let cohortStatus:CohortStatus='unavailable',cohortCount:number|null=null,cohortLimit:number|null=null;
 let cohortOrder:'ASCENDING'|'DESCENDING'|undefined;
+let secondaryCohort:SiteRecord[]=[],secondaryCohortStatus:CohortStatus='unavailable',secondaryCohortCount:number|null=null,secondaryCohortLimit:number|null=null;
+let secondaryCohortOrder:'ASCENDING'|'DESCENDING'|undefined;
+const cohortSiteStatus=new Map<string,CohortStatus>(cohort.map(s=>[s.id,'unavailable']));
+const cohortReadBudget=createEditorialCohortReadBudget(firestoreEditorialCohortReadOnce);
 try{
-  if(cohort.length){
-    const started=Date.now();
-    cohortOrder=cohort.length>1?editorialCohortOrder(nativeCohortSites.length,cohortDay):undefined;
-    const query=editorialCohortQuery(cohort.map(s=>s.id),cohortOrder);
-    const init={method:'POST',body:JSON.stringify(query)};
-    // Bind newly inferred capped-prefix absence to the exact existing request
-    // route; deriving this document name is local configuration, not a read.
-    const name=cohortOrder?firestoreDocumentNameFor(routeFirestoreRequest(':runQuery',init),'seoTasks/_cohortProof'):undefined;
-    const expectedParent=name?name.slice(0,name.lastIndexOf('/')):undefined;
-    const response=await firestore(':runQuery',init);
-    const evidence=readEditorialCohort(response,cohort,Date.now(),started,query,expectedParent);
-    cohortStatus=evidence.status;cohortCount=evidence.documentCount;
+  const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete');
+  cohortOrder=daily.primary.order;cohortLimit=daily.primary.read?.limit??null;
+  cohortStatus=daily.primary.read?.evidence.status??'unavailable';cohortCount=daily.primary.read?.evidence.documentCount??null;
+  secondaryCohort=daily.secondary.sites;secondaryCohortOrder=daily.secondary.order;secondaryCohortLimit=daily.secondary.read?.limit??null;
+  secondaryCohortStatus=daily.secondary.read?.evidence.status??'unavailable';secondaryCohortCount=daily.secondary.read?.evidence.documentCount??null;
+  for(const group of [daily.primary,daily.secondary]){
+    const evidence=group.read?.evidence;
+    if(!evidence)continue;
+    for(const site of group.sites)cohortSiteStatus.set(site.id,evidence.status);
     for(const [siteId,e] of evidence.bySite){
       absorbEvidence(siteId,e);
       if(evidence.completeSiteIds.includes(siteId)&&e.valid)completeSites.add(siteId);
     }
   }
-}catch{/* no additional read/index/retry; never infer negative coverage */}
+}catch{/* no fallback or retry; never infer negative coverage */}
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohort.map(s=>s.id),
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
+  cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
+  cohortReadAttempts:cohortReadBudget.state().calls,cohortRemainingDocumentBudget:cohortReadBudget.state().remaining,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
   recentVerifiedSites:recentVerified.size}));
 for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
@@ -177,8 +181,9 @@ for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
       }
       let result:EditorialTriage;
       const scopedComplete=completeSites.has(site.id)&&!aliasIncomplete.has(site.id)&&taskLookup==='complete';
-      const releaseLookup=scopedComplete?'complete':cohortStatus==='capped'&&cohort.some(s=>s.id===site.id)?'capped':'unavailable';
-      const releaseLookupReason=scopedComplete?null:!cohort.some(s=>s.id===site.id)?'outside_daily_site_cohort':cohortStatus!=='sampled'?('site_cohort_'+cohortStatus):'site_task_evidence_incomplete';
+      const observedCohortStatus=cohortSiteStatus.get(site.id);
+      const releaseLookup=scopedComplete?'complete':observedCohortStatus==='capped'?'capped':'unavailable';
+      const releaseLookupReason=scopedComplete?null:!observedCohortStatus?'outside_daily_site_cohort':observedCohortStatus!=='sampled'?('site_cohort_'+observedCohortStatus):'site_task_evidence_incomplete';
       const scopeFlags={heldLookupComplete:scopedComplete,releaseLookupComplete:scopedComplete,manuallyHeldKeys:manualHolds.get(site.id)};
       const validArticle=(url:string,expectedOrigin:string)=>publicArticleUrl(url,expectedOrigin)===url&&articleRoute(url)!=='utility'&&!/\/{2,}/.test(new URL(url).pathname);
       let pilot:ReturnType<typeof scheduledReviewedEditorialPilot>=null,fullPilotDoc:Record<string,unknown>|undefined;

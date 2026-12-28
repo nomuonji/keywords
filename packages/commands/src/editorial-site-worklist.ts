@@ -1,5 +1,5 @@
-import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
-import { articleRoute, canonicalKey, publicArticleUrl, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
+import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
+import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion, matchedEditorialSamplePolicy, verifiedNativeReceiptPolicy } from './editorial-repair-queue.js';
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
@@ -368,7 +368,7 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
   }
   return {keys,blocked,manual,releases,valid:true};
 }
-export const EDITORIAL_COHORT_LIMIT=200;
+export const EDITORIAL_COHORT_LIMIT=EDITORIAL_DAILY_COHORT_LIMIT;
 // Stable striped rotation: adjacent heavy site IDs no longer fill a single
 // lexicographic group. Every ceil(N/6) consecutive group days still covers
 // the roster exactly once. Independent singleton turns remain unchanged;
@@ -389,12 +389,13 @@ export function editorialCohortOrder(siteCount:number,utcDay:number):CohortOrder
   if(!Number.isSafeInteger(siteCount)||siteCount<1||!Number.isSafeInteger(utcDay)||utcDay<0)throw Error('invalid cohort rotation');
   return utcDay%2===1||Math.floor(Math.floor(utcDay/2)/Math.ceil(siteCount/6))%2===0?'ASCENDING':'DESCENDING';
 }
-export function editorialCohortQuery(siteIds:string[],direction?:CohortOrder) {
-  if(!siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length||
+export function editorialCohortQuery(siteIds:string[],direction?:CohortOrder,limit=EDITORIAL_COHORT_LIMIT) {
+  if(!Number.isSafeInteger(limit)||limit<1||limit>EDITORIAL_COHORT_LIMIT||
+    !siteIds.length||siteIds.length>6||new Set(siteIds).size!==siteIds.length||
     (direction!==undefined&&(!['ASCENDING','DESCENDING'].includes(direction)||!siteIds.every(asciiSiteId))))throw Error('invalid cohort');
   return {structuredQuery:{from:[{collectionId:'seoTasks'}],
     where:{fieldFilter:{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:siteIds.map(stringValue=>({stringValue}))}}}},
-    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},...(direction?{orderBy:[{field:{fieldPath:'siteId'},direction}]}:{}),limit:EDITORIAL_COHORT_LIMIT}};
+    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},...(direction?{orderBy:[{field:{fieldPath:'siteId'},direction}]}:{}),limit}};
 }
 function absorb(target:Evidence,source:Evidence){
   for(const k of source.blocked)target.blocked.add(k);
@@ -405,19 +406,21 @@ function absorb(target:Evidence,source:Evidence){
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
-export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string){
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false){
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   try{
     const docs=extractVerifiedReleaseDocuments(response);
-    if(docs.length>EDITORIAL_COHORT_LIMIT)throw Error('cohort exceeded limit');
-    const capped=docs.length===EDITORIAL_COHORT_LIMIT;
+    const limit=query?.structuredQuery.limit??EDITORIAL_COHORT_LIMIT;
+    if(!Number.isSafeInteger(limit)||limit<1||limit>EDITORIAL_COHORT_LIMIT||docs.length>limit)throw Error('cohort exceeded limit');
+    const capped=docs.length===limit;
     const direction=query?.structuredQuery.orderBy?.[0]?.direction;
-    if(query&&JSON.stringify(query)!==JSON.stringify(editorialCohortQuery(sites.map(s=>s.id),direction)))throw Error('cohort query identity mismatch');
+    if(query&&JSON.stringify(query)!==JSON.stringify(editorialCohortQuery(sites.map(s=>s.id),direction,limit)))throw Error('cohort query identity mismatch');
     // Historical/unordered capped responses have no complete subset proof.
-    if(capped&&!direction)return {status:'capped' as const,bySite,documentCount:docs.length,completeSiteIds:[] as string[]};
+    if(capped&&!direction&&!strictBudgetEnvelope)return {status:'capped' as const,bySite,documentCount:docs.length,completeSiteIds:[] as string[]};
     // A negative completeness proof must refer to the actually routed project
     // and database, rather than just a self-consistent foreign collection.
-    if(capped&&direction&&(typeof expectedParent!=='string'||!/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)))throw Error('missing routed cohort parent');
+    if(strictBudgetEnvelope&&!query)throw Error('missing exact budget query');
+    if((strictBudgetEnvelope||capped&&direction)&&(typeof expectedParent!=='string'||!/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)))throw Error('missing routed cohort parent');
     const rows=response as any[],readTime=rows.at(-1)?.readTime;
     // Firestore string ordering is UTF-8 byte order. Limit this proof to the
     // canonical ASCII site ids in our schema, using ordinary code-unit order.
@@ -434,7 +437,7 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     for(const [i,r] of rows.entries()){
       const at=timestamp(r.readTime);
       if(at<previous||(r.done===true&&i!==rows.length-1)||
-        (capped&&r.done!==undefined&&r.done!==true)||
+        ((capped||strictBudgetEnvelope)&&r.done!==undefined&&r.done!==true)||
         // A capped prefix is a negative completeness proof, not merely
         // positive freshness evidence. Use one fixed snapshot only.
         (capped&&previous&&at!==previous))throw Error('inconsistent cohort snapshot');
@@ -452,7 +455,7 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       if(typeof d.name!=='string'||!/^projects\/[^/]+\/databases\/[^/]+\/documents\/seoTasks\/[^/]+$/.test(d.name)||ids.has(d.name))throw Error('invalid cohort document');
       ids.add(d.name);
       const parent=d.name.slice(0,d.name.lastIndexOf('/'));
-      if(collection&&collection!==parent||capped&&direction&&parent!==expectedParent)throw Error('inconsistent task collection');
+      if(collection&&collection!==parent||(strictBudgetEnvelope||capped&&direction)&&parent!==expectedParent)throw Error('inconsistent task collection');
       collection=parent;
       const id=d.fields?.siteId?.stringValue;
       const site=lookup.get(id);
@@ -467,12 +470,80 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     // The boundary site and all later ones may have arbitrarily many unseen
     // records. Do not return even a partial release from those sites.
     if(capped){
+      if(!direction)return {status:'capped' as const,bySite:new Map<string,Evidence>(),documentCount:docs.length,completeSiteIds:[] as string[]};
       if(!lastSite)throw Error('missing cohort boundary');
       for(const id of bySite.keys())if(!before(id,lastSite))bySite.delete(id);
     }
     return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,
       completeSiteIds:[...bySite].filter(([,e])=>e.valid).map(([id])=>id)};
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
+}
+
+// One primary read plus at most one additional disjoint cohort using only a
+// strictly validated complete response's unspent reservation. Error/timeout,
+// cap or uncertain envelope consumes its entire reserved limit; no refund.
+// The provider's actual invoice and other project traffic are not this ledger.
+export function createEditorialCohortReadBudget(
+  read:(query:ReturnType<typeof editorialCohortQuery>,signal:AbortSignal)=>Promise<{response:unknown;expectedParent:string}>,
+  clock:()=>number=Date.now,signal:AbortSignal=AbortSignal.timeout(60_000)
+){
+  let remaining=EDITORIAL_COHORT_LIMIT,calls=0,pending=false;
+  const requested=new Set<string>();
+  return {
+    state:()=>({remaining,calls,pending}),
+    async read(sites:Scope[],direction?:CohortOrder){
+      const ids=sites.map(s=>s.id);
+      if(pending||calls>=2||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
+      const limit=remaining,query=editorialCohortQuery(ids,direction,limit);
+      // Reserve before invoking the only transport. This also excludes parallel refunds.
+      remaining=0;calls++;pending=true;for(const id of ids)requested.add(id);
+      const started=clock();
+      try{
+        const confirmed=await read(query,signal);
+        if(signal.aborted)throw Error('cohort deadline');
+        const completed=clock();
+        // Preserve the primary's existing routing contract; the extra read is
+        // admitted only by independently strict meter evidence from the same response.
+        const strict=readEditorialCohort(confirmed.response,sites,completed,started,query,confirmed.expectedParent,true);
+        const evidence=calls===1?readEditorialCohort(confirmed.response,sites,completed,started,query,direction?confirmed.expectedParent:undefined):strict;
+        const count=strict.documentCount;
+        if(strict.status==='sampled'&&Number.isSafeInteger(count)&&count!==null&&count>=0&&count<limit)
+          remaining=limit-Math.max(1,count);
+        return {query,limit,evidence};
+      }catch{
+        return {query,limit,evidence:{status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]}};
+      }finally{pending=false;}
+    }
+  };
+}
+// Existing daily orchestration only. The primary's original #475 selection,
+// direction and evidence are authoritative; a failed secondary can never
+// replace it. The second is a disjoint, confirmed native-capable bonus from
+// the next same-parity turn in the original local-only-filtered rotation.
+export async function readDailyEditorialCohorts<T extends Scope>(
+  budget:ReturnType<typeof createEditorialCohortReadBudget>,rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean
+){
+  type Read=Awaited<ReturnType<typeof budget.read>>;
+  const primaryOrder=primary.length>1?editorialCohortOrder(rotation.length,utcDay):undefined;
+  let first:Read=null,second:Read=null,secondary:T[]=[],secondaryOrder:CohortOrder|undefined;
+  try{if(primary.length)first=await budget.read(primary,primaryOrder);}catch{/* preserve ordinary unavailable primary */}
+  const reserved=budget.state();
+  if(first?.evidence.status==='sampled'&&taskLookupComplete===true&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
+    try{
+      const primaryIds=new Set(primary.map(s=>s.id)),nextDay=utcDay+2;
+      // Unknown registry records remain on their ordinary primary turn,
+      // not a discretionary second read. Do not search another group or
+      // refill an overlap after the deterministic next turn is exhausted.
+      const next=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,nextDay)).sites
+        .filter(s=>!primaryIds.has(s.id)&&nativeCohortOrigin(s)==='supported');
+      if(next.length){
+        const order=next.length>1?editorialCohortOrder(rotation.length,nextDay):undefined;
+        const result=await budget.read(next,order);
+        if(result){secondary=next;secondaryOrder=order;second=result;}
+      }
+    }catch{/* no third query; keep first and all previously known holds */}
+  }
+  return {primary:{sites:primary,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state()};
 }
 // The existing mixed feed is incomplete. Only exact positive receipts from
 // known sites may affect freshness; never count coverage or a release for an
