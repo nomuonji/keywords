@@ -239,11 +239,11 @@ function retryDelayMs(attempt: number, retryAfter: string | null) {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** Send a request to an explicitly chosen project, bypassing collection routing (migration tooling). */
-async function firestoreRequestForTarget(target: FirestoreTarget, path: string, init?: RequestInit, editorialReadSignal?:AbortSignal) {
+async function firestoreRequestForTarget(target: FirestoreTarget, path: string, init?: RequestInit, editorialReadSignal?:AbortSignal, retryOverride?:number) {
   editorialReadSignal?.throwIfAborted();
   const project = projectIdFor(target);
   if (Date.now() < (quotaUnavailableUntil.get(project) ?? 0)) throw new FirestoreError(429, 'daily_quota', target);
-  const attempts = retryAttempts();
+  const attempts = retryOverride??retryAttempts();
   const request = retargetBody(path, init, target);
   for (let attempt = 0; ; attempt++) {
     const token=await accessToken(target,editorialReadSignal);
@@ -285,6 +285,8 @@ export async function firestore(path: string, init?: RequestInit) {
 
 /** The existing explicitly opted-in, single-site worklist read has one shared cap. */
 export const EDITORIAL_SCOPE_TASK_LIMIT=200;
+// Separate existing daily all-status cohort allocation; the interactive scope cap is unchanged.
+export const EDITORIAL_DAILY_COHORT_LIMIT=200;
 // Complete existing site-only projection, plus two optional fields used only
 // to prove a genuinely unstarted legacy alias. No extra document reads.
 export const EDITORIAL_SCOPE_TASK_PROJECTION=['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff','completedAt','acceptanceChecks'] as const;
@@ -317,6 +319,37 @@ export async function firestoreEditorialScopeRead(path:string,init:RequestInit|u
   if(!safeInit||!digest&&!tasks)throw Error('not_editorial_scope_read');
   try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal);signal.throwIfAborted();return result;}
   catch(error){if(error instanceof FirestoreError&&error.status===429)throw error;signal.throwIfAborted();throw error;}
+}
+
+
+/** Internal daily editorial Task cohort only. One exact request, no automatic
+ * retries: a failed/aborted response may already have consumed its full limit.
+ * This is not an MCP operation and cannot change the ordinary scope read. */
+export async function firestoreEditorialCohortReadOnce(query:unknown,signal:AbortSignal) {
+  const body=query as any,q=body?.structuredQuery,filter=q?.where?.fieldFilter,values=filter?.value?.arrayValue?.values;
+  const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
+    Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+  const projection=EDITORIAL_SCOPE_TASK_PROJECTION.slice(0,10);
+  const order=q?.orderBy===undefined||Array.isArray(q.orderBy)&&q.orderBy.length===1&&
+    exact(q.orderBy[0],['field','direction'])&&exact(q.orderBy[0].field,['fieldPath'])&&
+    q.orderBy[0].field.fieldPath==='siteId'&&['ASCENDING','DESCENDING'].includes(q.orderBy[0].direction);
+  if(!exact(body,['structuredQuery'])||!exact(q,q?.orderBy===undefined?['from','where','select','limit']:['from','where','select','orderBy','limit'])||
+    !Array.isArray(q.from)||q.from.length!==1||!exact(q.from[0],['collectionId'])||q.from[0].collectionId!=='seoTasks'||
+    !exact(q.where,['fieldFilter'])||!exact(filter,['field','op','value'])||!exact(filter.field,['fieldPath'])||
+    filter.field.fieldPath!=='siteId'||filter.op!=='IN'||!exact(filter.value,['arrayValue'])||!exact(filter.value.arrayValue,['values'])||
+    !Array.isArray(values)||!values.length||values.length>6||!Array.from(values).every((v:any)=>exact(v,['stringValue'])&&typeof v.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(v.stringValue))||
+    new Set(values.map((v:any)=>v.stringValue)).size!==values.length||
+    !exact(q.select,['fields'])||!Array.isArray(q.select.fields)||q.select.fields.length!==projection.length||
+    !Array.from(q.select.fields).every((f:any,i:number)=>exact(f,['fieldPath'])&&f.fieldPath===projection[i])||!order||
+    !Number.isSafeInteger(q.limit)||q.limit<1||q.limit>EDITORIAL_DAILY_COHORT_LIMIT)throw Error('not_editorial_cohort_read');
+  signal.throwIfAborted();
+  // A redirect could otherwise make fetch replay a POST (307/308). Keep this
+  // private one-attempt lane exact; ordinary Firestore/OAuth behavior is unchanged.
+  const init={method:'POST',body:JSON.stringify(body),redirect:'error' as const},target=routeFirestoreRequest(':runQuery',init);
+  const name=firestoreDocumentNameFor(target,'seoTasks/_cohortProof'),expectedParent=name.slice(0,name.lastIndexOf('/'));
+  const response=await firestoreRequestForTarget(target,':runQuery',init,signal,0);
+  signal.throwIfAborted();
+  return {response,expectedParent};
 }
 
 export function field(value: unknown): any {

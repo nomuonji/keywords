@@ -84,7 +84,7 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
 // order cycle and ordinary measurement roster. This classification is only
 // a task-evidence cohort optimization: an uncertain registry URL is never
 // interpreted as proof that a site is unsupported or that its tasks are absent.
-function nativeCohortOrigin(site:{productionUrl:string}):'supported'|'unsupported'|'unknown' {
+export function nativeCohortOrigin(site:{productionUrl:string}):'supported'|'unsupported'|'unknown' {
   try{
     const raw=site.productionUrl;
     if(typeof raw!=='string'||raw.trim()!==raw||/[\\\x00-\x20]/.test(raw))return 'unknown';
