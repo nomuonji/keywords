@@ -17,11 +17,20 @@ import { createEditorialSourceScanner, type EditorialSourceScan } from '../packa
 // One automated audit allocation per UTC day, including retries. This nested
 // state document is not a planning digest and is not included in digest lists.
 const budgetDay=editorialBudgetDay(new Date());
+// An explicit owner dispatch may advance the existing allocation, never
+// claim the next UTC day if the queued run arrived too late.
+if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&
+   (process.env.GITHUB_REPOSITORY!=='nomuonji/keywords'||process.env.GITHUB_REF!=='refs/heads/main'||
+    process.env.GITHUB_ACTOR!=='nomuonji'||process.env.EDITORIAL_TRIGGERING_ACTOR!=='nomuonji'||
+    process.env.EDITORIAL_EXPECTED_UTC_DAY!==budgetDay)){
+  console.log(JSON.stringify({event:'editorial_triage_skip',reason:'manual_allocation_identity_or_day_mismatch',budgetDay}));process.exit(0);
+}
 const budgetPath='/seoPlanningDigests/_editorialBudget/state/current';
 const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
   try{const doc=await firestore(budgetPath);if(!doc.updateTime)throw Error('missing_budget_version');return {day:doc.fields?.day?String(value(doc.fields.day)):undefined,version:doc.updateTime};}
   catch(e:any){if(Number(e?.status)===404)return null;throw e;}
 },async(day,version)=>{
+  if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&editorialBudgetDay(new Date())!==budgetDay)throw Error('manual_allocation_day_changed');
   const precondition=version?'currentDocument.updateTime='+encodeURIComponent(version):'currentDocument.exists=false';
   await firestore(budgetPath+'?updateMask.fieldPaths=day&'+precondition,{method:'PATCH',body:JSON.stringify({fields:{day:field(day)}})});
 });
