@@ -11,7 +11,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -140,6 +140,8 @@ try{
     }
   }
 }catch{/* no fallback or retry; never infer negative coverage */}
+const rotatedEditorialSites=rotateSites(sites,Math.floor(Date.now()/86400000));
+const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete');
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohort.map(s=>s.id),
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
@@ -147,8 +149,9 @@ console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.leng
   cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
   cohortReadAttempts:cohortReadBudget.state().calls,cohortRemainingDocumentBudget:cohortReadBudget.state().remaining,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
+  editorialProcessingOrder:editorialProcessingSites.map(s=>s.id),rotationFirstSite:rotatedEditorialSites[0]?.id??null,
   recentVerifiedSites:recentVerified.size}));
-for(const site of rotateSites(sites,Math.floor(Date.now()/86400000))){
+for(const site of editorialProcessingSites){
     try{
       const origin=new URL(site.productionUrl).origin;
       const path='/seoPlanningDigests/'+site.id;

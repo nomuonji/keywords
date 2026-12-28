@@ -545,6 +545,20 @@ export async function readDailyEditorialCohorts<T extends Scope>(
   }
   return {primary:{sites:primary,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state()};
 }
+
+// Keep the original rotated first site as a fairness anchor: every registered
+// site still gets its ordinary first chance once per roster cycle. Only the
+// remaining sites are prioritized by actually established complete Task scope.
+// No expected cohort, incomplete global feed, or unresolved alias can qualify.
+export function prioritizeDailyEditorialSites<T extends {id:string}>(
+  rotated:readonly T[],completeSiteIds:ReadonlySet<string>,aliasIncomplete:ReadonlySet<string>,taskLookupComplete:boolean
+):T[]{
+  if(!taskLookupComplete||rotated.length<2)return [...rotated];
+  const [first,...rest]=rotated;
+  const complete=(site:T)=>completeSiteIds.has(site.id)&&!aliasIncomplete.has(site.id);
+  return [first,...rest.filter(complete),...rest.filter(site=>!complete(site))];
+}
+
 // The existing mixed feed is incomplete. Only exact positive receipts from
 // known sites may affect freshness; never count coverage or a release for an
 // identity-only binding. The caller retains recorded holds separately.
