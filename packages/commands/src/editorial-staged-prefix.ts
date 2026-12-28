@@ -1,10 +1,10 @@
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, packReaderValueV3, readerValueV3ExpandedBytes, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, packReaderValueV3, readerValueV3ExpandedBytes, editorialNativeRequest, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 // Private integration candidate only; live activation requires complete cohort,
 // mixed-reader/worker and encoded storage proof. No token, I/O or write here.
 export type LegacyV1Receipt={at:string;scoredAt:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number;scoreRubricVersion:string;bodyExtractorVersion?:string};
 export type NativeSampleReceipt={cached:false;inputTokens:number;estimatedNeurons:number;requestSha:string;responseSha:string;cardinality:number;ordinal:number};
-export type LastNativeAttempt={at:string;fullSha:string;excerptSha:string;samplePolicyVersion:typeof CLEF_SAMPLE_POLICY_V2;outcome:'uncertain'|'cached_unknown'};
+export type LastNativeAttempt={at:string;fullSha:string;excerptSha:string;samplePolicyVersion:typeof CLEF_SAMPLE_POLICY_V2|typeof CLEF_SAMPLE_POLICY_V3;outcome:'uncertain'|'cached_unknown'};
 type Candidate={url:string;excerpt:string;fullSha:string;excerptSha:string;samplePolicyVersion?:ClefSamplePolicy};
 type Historical={at:string;scoredAt?:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;unavailable?:boolean;pendingScoreReason?:string};
 type Row={observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy};
@@ -28,7 +28,8 @@ export function strictV2OriginReceipt(v:Historical|undefined,q:Row|undefined,exp
   const observed=date(v.at),scored=date(v.scoredAt),captured=date(capturedAt);
   if(observed===null||scored===null||captured===null||scored>observed||observed>captured)return null;
   const policy=knownSamplePolicy(v.samplePolicyVersion);
-  if(policy===CLEF_SAMPLE_POLICY_V2&&(!validNativeSampleReceipt(v.nativeSampleReceipt)||Object.hasOwn(v,'lastNativeAttempt')))return null;
+  if((policy===CLEF_SAMPLE_POLICY_V2||policy===CLEF_SAMPLE_POLICY_V3)&&(!validNativeSampleReceipt(v.nativeSampleReceipt)||Object.hasOwn(v,'lastNativeAttempt')))return null;
+  if(policy===CLEF_SAMPLE_POLICY_V3&&(v.fullSha!==v.excerptSha||v.nativeSampleReceipt?.cardinality!==1||v.nativeSampleReceipt.ordinal!==0))return null;
   return policy!==null&&policy===knownSamplePolicy(q.samplePolicyVersion)?policy:null;
 }
 export function classifyV2Observation(s:Candidate,v:Historical|undefined,q:Row|undefined,expectedExtractor:string|undefined,capturedAt:string,unique:boolean,alreadyAssessed:ReadonlySet<string>):
@@ -36,7 +37,7 @@ export function classifyV2Observation(s:Candidate,v:Historical|undefined,q:Row|u
  {kind:'native';legacyV1?:LegacyV1Receipt} | {kind:'blocked';reason:'unknown_source_policy'|'known_excerpt_without_exact_receipt'|'ambiguous_prior_state'|'invalid_v2_sample'} {
   if(s.samplePolicyVersion!==CLEF_SAMPLE_POLICY_V2||!sha(s.fullSha)||!sha(s.excerptSha)||readerValueV3ExpandedBytes([s.excerpt])===null)return {kind:'blocked',reason:'invalid_v2_sample'};
   if(!unique)return {kind:'blocked',reason:'ambiguous_prior_state'};
-  if((v&&knownSamplePolicy(v.samplePolicyVersion)===null)||(q&&knownSamplePolicy(q.samplePolicyVersion)===null)||(v&&q&&knownSamplePolicy(v.samplePolicyVersion)!==knownSamplePolicy(q.samplePolicyVersion)))return {kind:'blocked',reason:'unknown_source_policy'};
+  if((v&&(knownSamplePolicy(v.samplePolicyVersion)===null||knownSamplePolicy(v.samplePolicyVersion)===CLEF_SAMPLE_POLICY_V3))||(q&&(knownSamplePolicy(q.samplePolicyVersion)===null||knownSamplePolicy(q.samplePolicyVersion)===CLEF_SAMPLE_POLICY_V3))||(v&&q&&knownSamplePolicy(v.samplePolicyVersion)!==knownSamplePolicy(q.samplePolicyVersion)))return {kind:'blocked',reason:'unknown_source_policy'};
   const policy=strictV2OriginReceipt(v,q,expectedExtractor,capturedAt,unique);
   if(policy&&v&&v.fullSha===s.fullSha&&v.excerptSha===s.excerptSha)return {kind:'reuse',policy,valueRisk:v.valueRisk!,claimRisk:v.claimRisk!,scoredAt:v.scoredAt!};
   // Never reissue known exact excerpt even if current full body, policy or
@@ -62,7 +63,7 @@ export type NativeGroupResult<A>={kind:'success';answers:readonly A[];stopAfter?
 // remain staged until all earlier scoring rows have valid receipts. A blocked
 // row is a barrier; later rows never start. On an attempted failure mark only
 // that group's native members, never a later unattempted suffix.
-export async function runStagedNativePrefix<T extends {excerpt:string},N,A>(
+export async function runStagedNativePrefix<T extends {excerpt:string;samplePolicyVersion?:ClefSamplePolicy},N,A>(
  stages:readonly NativePrefixStage<T,N>[], attempt:(group:readonly T[],expandedBytes:number,workflowBytes:number)=>Promise<NativeGroupResult<A>>,
  commitLocal:(s:N)=>void, commitGroup:(g:readonly T[],a:readonly A[])=>void,
  markFailed:(g:readonly T[],r:{reason:string;cachedUnknown?:boolean})=>void,
@@ -71,8 +72,8 @@ export async function runStagedNativePrefix<T extends {excerpt:string},N,A>(
   if(!Array.isArray(stages))return {prefix:0,reason:'invalid_stage'};
   const firstBlocked=stages.findIndex(s=>!s||s.kind==='blocked');
   const end=firstBlocked<0?stages.length:firstBlocked;
-  const natives:{index:number;excerpt:string;sample:T}[]=[];
-  for(let i=0;i<end;i++){const s=stages[i];if(s.kind==='native')natives.push({index:i,excerpt:s.sample.excerpt,sample:s.sample});}
+  const natives:{index:number;excerpt:string;sample:T;samplePolicyVersion?:ClefSamplePolicy}[]=[];
+  for(let i=0;i<end;i++){const s=stages[i];if(s.kind==='native')natives.push({index:i,excerpt:s.sample.excerpt,sample:s.sample,...(s.sample.samplePolicyVersion?{samplePolicyVersion:s.sample.samplePolicyVersion}:{})});}
   const groups=packReaderValueV3(natives);
   if(!groups)return {prefix:0,reason:'invalid_stage'};
   let prefix=0;
@@ -82,8 +83,10 @@ export async function runStagedNativePrefix<T extends {excerpt:string},N,A>(
   for(const refs of groups){
     localThrough(refs[0].index);
     const group=refs.map(r=>r.sample);
-    const expanded=readerValueV3ExpandedBytes(group.map(s=>s.excerpt));
-    const workflow=Buffer.byteLength(JSON.stringify({nonSensitive:true,excerpts:group.map(s=>s.excerpt)}));
+    const policy=knownSamplePolicy(group[0].samplePolicyVersion);
+    if(policy===null||group.some(s=>(knownSamplePolicy(s.samplePolicyVersion)===CLEF_SAMPLE_POLICY_V3)!==(policy===CLEF_SAMPLE_POLICY_V3)))return {prefix,reason:'invalid_stage'};
+    const expanded=readerValueV3ExpandedBytes(group.map(s=>s.excerpt),policy);
+    const workflow=Buffer.byteLength(JSON.stringify(editorialNativeRequest(group.map(s=>s.excerpt),policy)));
     if(expanded===null||expanded>CLEF_EXPANDED_MAX_BYTES||workflow>16000)return {prefix,reason:'request_body_size'};
     const result=await attempt(group,expanded,workflow);
     if(result.kind==='unattempted')return {prefix,reason:result.reason};

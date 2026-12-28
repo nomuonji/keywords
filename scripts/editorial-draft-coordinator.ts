@@ -8,7 +8,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {articleRoute,canonicalKey,publicArticleUrl,finalDraftSample,samplePlainBody} from '../packages/commands/src/editorial-public-triage.js';
 import {verifiedNativeReceiptPolicy,requiredPublicExtractorVersion,isNativeRepairRubric,CLEF_REPAIR_MAX_VALUE_RISK} from '../packages/commands/src/editorial-repair-queue.js';
 import {editorialSampleCohort,admittedEditorialSamplePolicyContext} from '../packages/commands/src/editorial-sample-policy-cohort.js';
-import {CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V2,knownSamplePolicy,type ClefSamplePolicy} from '../packages/commands/src/editorial-sample-policy.js';
+import {CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V2,CLEF_SAMPLE_POLICY_V3,knownSamplePolicy,type ClefSamplePolicy} from '../packages/commands/src/editorial-sample-policy.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
 import type {TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
@@ -102,7 +102,7 @@ function verifiedSource(digest:any,scope:any,target:string,origin:string,now:num
   const visits=raw.visits.filter((v:any)=>v?.key===key);
   if(rows.length!==1||rawRows.length!==1||visits.length!==1)return null;
   const row=rows[0],q=rawRows[0],v=visits[0],policy=knownSamplePolicy(row.samplePolicyVersion),at=Date.parse(raw.capturedAt);
-  if(policy===null||row.url!==target||publicArticleUrl(target,origin)!==target||articleRoute(target)==='utility'||
+  if(policy===null||policy===CLEF_SAMPLE_POLICY_V3||row.url!==target||publicArticleUrl(target,origin)!==target||articleRoute(target)==='utility'||
      !hex(row.fullSha)||!hex(row.excerptSha)||!date(row.observedAt)||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||
      !versionMarker(row.bodyExtractorVersion)||row.bodyExtractorVersion!==requiredPublicExtractorVersion(target)||
      !sameSource(q,row)||v.fullSha!==row.fullSha||v.excerptSha!==row.excerptSha||v.at!==row.observedAt||
@@ -117,7 +117,7 @@ function priorRecord(r:PriorRecord,identity:{siteId:string;repository:string;ori
   if(!r||!nonempty(r.id)||r.siteId!==identity.siteId||r.repository!==identity.repository||r.url!==identity.target||
      !nonempty(r.taskId)||!nonempty(r.workerRun)||!nonempty(r.actor)||!date(r.checkedAt)||Date.parse(r.checkedAt)>now||
      !hex(r.fullSha)||!hex(r.excerptSha)||typeof r.body!=='string'||Buffer.byteLength(r.body)>2_000_000)return false;
-  const policy=knownSamplePolicy(r.samplePolicyVersion);if(policy===null)return false;
+  const policy=knownSamplePolicy(r.samplePolicyVersion);if(policy===null||policy===CLEF_SAMPLE_POLICY_V3)return false;
   const sample=r.basis==='rendered_html'?finalDraftSample(r.url,identity.origin,r.body,policy):r.basis==='source_text'?samplePlainBody(r.body,policy):null;
   if(!sample||sample.fullSha!==r.fullSha||sha(sample.excerpt)!==r.excerptSha)return false;
   const request=r.call?.args;

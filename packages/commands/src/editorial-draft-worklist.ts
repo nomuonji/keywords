@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { articleRoute, canonicalKey, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 type Version = { siteId:string; taskId:string; canonicalUrl:string; origin:string; revision:string; workerRun:string };
 type Source = { observedAt:string; excerptSha:string; bodyExtractorVersion?:string; sourceSamplePolicyVersion?:ClefSamplePolicy; sourceFullSha?:string; sourceRevision?:string };
@@ -56,10 +56,17 @@ const nativeV2=(response:any)=>isNativeRepairRubric(response)&&response.cached==
  Object.keys(response).length===10&&['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k))&&
  Array.isArray(response.results)&&response.results.length===1&&response.results[0]&&Object.keys(response.results[0]).length===2&&Object.hasOwn(response.results[0],'valueRisk')&&Object.hasOwn(response.results[0],'claimRisk');
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+const normalNative=(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any)=>
+  isDeepStrictEqual(request,editorialNativeRequest([excerpt],policy))&&isNativeRepairRubric(response)&&response.cached===false&&
+  Number.isSafeInteger(response.inputTokens)&&response.inputTokens>0&&response.inputTokens<=24576&&
+  response.estimatedNeurons===response.inputTokens*3455/1_000_000&&Array.isArray(response.results)&&response.results.length===1&&
+  response.results[0]&&Object.keys(response.results[0]).length===2&&risk(response.results[0].valueRisk)&&risk(response.results[0].claimRisk)&&
+  (policy===CLEF_SAMPLE_POLICY_V3?response.samplePolicyVersion===policy&&Object.keys(response).length===11:!Object.hasOwn(response,'samplePolicyVersion')&&Object.keys(response).length===10)&&
+  ['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k));
 function trustedEvidence(v:Version, context:TrustedDraftPolicyContext|undefined):TrustedDraftEvidence|null{
  if(!context||context.candidatePolicy!==CLEF_SAMPLE_POLICY_V2||context.siteId!==v.siteId||!Number.isFinite(Date.parse(context.cutoverAt))||Date.parse(context.cutoverAt)>Date.now()||!(context.byUrl instanceof Map))return null;
  const e=context.byUrl.get(v.canonicalUrl),row=e?.sourceRow;
- if(!e||!e.binding||!isDeepStrictEqual(v,e.binding.version)||e.priorAssessmentComplete!==true||!row||row.url!==v.canonicalUrl||rowPolicy(row)===null||!hex(row.excerptSha)||!Number.isFinite(Date.parse(row.observedAt))||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||typeof row.fullSha!=='string'||!hex(row.fullSha)||!Array.isArray(e.assessedExcerptShas)||!Array.isArray(e.assessedFullShas))return null;
+ if(!e||!e.binding||!isDeepStrictEqual(v,e.binding.version)||e.priorAssessmentComplete!==true||!row||row.url!==v.canonicalUrl||(rowPolicy(row)===null||rowPolicy(row)===CLEF_SAMPLE_POLICY_V3)||!hex(row.excerptSha)||!Number.isFinite(Date.parse(row.observedAt))||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||typeof row.fullSha!=='string'||!hex(row.fullSha)||!Array.isArray(e.assessedExcerptShas)||!Array.isArray(e.assessedFullShas))return null;
  const hashes=new Set<string>();
  for(const hash of e.assessedExcerptShas){if(typeof hash!=='string'||!hex(hash)||hashes.has(hash))return null;hashes.add(hash);}
  const fulls=new Set<string>();
@@ -180,10 +187,56 @@ function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_
  return {...body,basis:'source_text',rawTextSha,assignment,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')};
 }
 
+// Ordinary approved full review: the local helper consumes the already obtained exact actionable row and current task.
+// Like the legacy worker path, this is not an authentication or publication authority. A caller cannot select a window.
+const verifiedOrdinaryEdit=new WeakMap<Sample,{version:Version;source:Source;row:SourceRow;repository:string;artifactSha:string}>();
+const verifiedOrdinaryDispatch=new WeakMap<Sample,{version:Version;row:SourceRow;review:WorkerDraftReview}>();
+function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=false):Sample|null {
+ const v=input?.version,t=input?.currentTask,source=input?.source,row=input?.normalReviewSource as SourceRow|undefined;
+ const a=v?strictAssignment(input):null,p=sourcePolicy(source);
+ if(!a||!v||!t||!row||!source||row.url!==v.canonicalUrl||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||
+    (p!==CLEF_SAMPLE_POLICY_V1&&p!==CLEF_SAMPLE_POLICY_V3)||!exactSource(source,row)||!immutableRevision(source.sourceRevision)||
+    p===CLEF_SAMPLE_POLICY_V3&&row.fullSha!==row.excerptSha||typeof t.repo!=='string'||!/^[-.\w]+\/[-.\w]+$/.test(t.repo)||
+    !dispatch&&t.gitOperationCheckpoint!==null||!boundAcceptance(input,verify)||Object.hasOwn(input,'samplePolicyVersion'))return null;
+ // A fresh ordinary worker may only continue its own live run, using the actual saved prior native receipts. An old interrupted ticket is not reopened here.
+ const ordinaryEvents=new Set(['proposed','ready','issued','worker_claimed','worker_claim_refreshed','allocation_classified','editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready']);
+ if(dispatch)for(const event of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])ordinaryEvents.add(event);
+ if(t.history.some((h:any)=>!ordinaryEvents.has(h.event)))return null;
+ const claimEvents=t.history.filter((h:any)=>h?.event==='worker_claimed');
+ if(claimEvents.length!==1||claimEvents[0].actor!==a.actor||typeof claimEvents[0].detail!=='string'||!claimEvents[0].detail.includes('run '+v.workerRun+';')||
+    t.history.some((h:any)=>typeof h.event==='string'&&/worker_reclaimed|recovery_|refused|review_required/i.test(h.event)))return null;
+ const prior=input.normalPriorAttempts;
+ if(!Array.isArray(prior)||prior.length>64)return null;
+ const priorFull=new Set<string>(),priorExcerpt=new Set<string>();
+ for(const x of prior){
+   const policy=knownSamplePolicy(x?.request?.samplePolicyVersion),excerpt=x?.request?.excerpts?.[0];
+   if(!x||!hex(x.fullSha)||!hex(x.excerptSha)||typeof excerpt!=='string'||sha(excerpt)!==x.excerptSha||
+      policy===null||policy===CLEF_SAMPLE_POLICY_V2||policy===CLEF_SAMPLE_POLICY_V3&&x.fullSha!==x.excerptSha||
+      !normalNative(policy,x.request,excerpt,x.response)||x.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||
+      priorFull.has(x.fullSha)||priorExcerpt.has(x.excerptSha))return null;
+   priorFull.add(x.fullSha);priorExcerpt.add(x.excerptSha);
+ }
+ const priorMissEvents=t.history.filter((h:any)=>h.actor===a.actor&&['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready'].includes(h.event));
+ if(priorMissEvents.length>prior.length||!dispatch&&t.history.some((h:any)=>/editorial.*pass|clef.*pass/i.test(h.event)))return null;
+ const ordinary=editingSample(input,false,CLEF_SAMPLE_POLICY_V1),full=editingSample(input,false,CLEF_SAMPLE_POLICY_V3);
+ if(!ordinary||!hex(ordinary.fullSha)||!hex(ordinary.excerptSha)||p===CLEF_SAMPLE_POLICY_V3&&!full)return null;
+ const useFull=!!full&&(p===CLEF_SAMPLE_POLICY_V3||full.excerptSha!==ordinary.excerptSha);
+ const chosen=useFull?full!:ordinary,policy=useFull?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V1;
+ if(input.candidateSamplePolicyVersion!==undefined&&input.candidateSamplePolicyVersion!==policy||
+    input.basis==='source_text'&&input.sourceProof?.candidateSamplePolicyVersion!==undefined&&input.sourceProof.candidateSamplePolicyVersion!==policy||
+    chosen.fullSha===row.fullSha||chosen.excerptSha===row.excerptSha||priorFull.has(chosen.fullSha)||priorExcerpt.has(chosen.excerptSha)||sha(chosen.excerpt)!==chosen.excerptSha||useFull&&chosen.fullSha!==chosen.excerptSha)return null;
+ const basis=chosen.basis??'rendered_html',raw=basis==='source_text'?input.finalText:input.finalHtml;
+ const sample:Sample={...chosen,candidateSamplePolicyVersion:policy,assignment:Object.freeze({...a})};
+ Object.freeze(sample);
+ verifiedOrdinaryEdit.set(sample,{version:{...v},source:{...source},row:{...row},repository:t.repo,artifactSha:sha(raw)});
+ return sample;
+}
+
 // The ordinary sample/record path never accepts an expired assignment.
 export function currentEditingSample(input:any,context?:TrustedDraftPolicyContext,verify?:AcceptanceVerifier):Sample|null {
  // A policy declaration in stdin may confirm, never select, the code-owned assignment.
  if(!context){
+   if(Object.hasOwn(input??{},'normalReviewSource'))return ordinaryEditingSample(input,verify);
    if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
       knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
       (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return null;
@@ -210,6 +263,7 @@ export function currentEditingSample(input:any,context?:TrustedDraftPolicyContex
 const verifiedLeaseRecoverySamples=new WeakMap<Sample,Version>();
 export function currentDispatchSamples(input:any,context?:TrustedDraftPolicyContext,verify?:AcceptanceVerifier) {
  if(context)return {currentSample:verifiedDispatchSample(input,context,verify),expiredLeaseSample:null};
+ if(Object.hasOwn(input??{},'normalReviewSource'))return {currentSample:ordinaryVerifiedDispatch(input,verify),expiredLeaseSample:null};
  if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
     (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return {currentSample:null,expiredLeaseSample:null};
  const currentSample=currentEditingSample(input);
@@ -240,7 +294,7 @@ function witnessedV2Native(e:NonNullable<ReturnType<typeof verifiedV2Edit.get>>,
     !exactNativeRequest(w.request)||!isDeepStrictEqual(w.request,request)||!isDeepStrictEqual(w.response,response)||!nativeV2(w.response))return null;
  return w;
 }
-export function editingWorkReceipt(args:{version:Version; source:Source; sample:Sample; request:{nonSensitive:boolean;excerpts:string[]}; response:any}):WorkerDraftReview|null{
+export function editingWorkReceipt(args:{version:Version; source:Source; sample:Sample; request:{nonSensitive:boolean;excerpts:string[];samplePolicyVersion?:typeof CLEF_SAMPLE_POLICY_V3}; response:any}):WorkerDraftReview|null{
  const {version:v,source,sample}=args;
  let {request,response}=args;
  let actualBinding:Pick<TrustedAssignmentBinding,'repository'|'sourceRevision'|'candidateArtifactSha'>|undefined,actualSource:Source|undefined;
@@ -248,7 +302,10 @@ export function editingWorkReceipt(args:{version:Version; source:Source; sample:
  if(requiredExtractorVersion&&source?.bodyExtractorVersion!==requiredExtractorVersion)return null;
  if(requiresRenderedSource(requiredExtractorVersion)&&(sample?.basis??'rendered_html')!=='rendered_html')return null;
  const policy=candidatePolicy(sample),marker=sourcePolicy(source);
- if(policy===null||marker===null||(policy===CLEF_SAMPLE_POLICY_V1&&marker!==CLEF_SAMPLE_POLICY_V1))return null;
+ const ordinary=sample?verifiedOrdinaryEdit.get(sample):undefined;
+  if(policy===null||marker===null||!ordinary&&(policy===CLEF_SAMPLE_POLICY_V3||policy===CLEF_SAMPLE_POLICY_V1&&marker!==CLEF_SAMPLE_POLICY_V1))return null;
+  if(ordinary&&(!v||!same(v,ordinary.version)||!isDeepStrictEqual(source,ordinary.source)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())||!normalNative(policy,request,sample.excerpt,response)))return null;
+  if(!ordinary&&Object.hasOwn(response??{},'samplePolicyVersion'))return null;
  if(policy===CLEF_SAMPLE_POLICY_V2){
    const e=sample?verifiedV2Edit.get(sample):undefined;
    if(!e||!v||!same(e.version,v)||!exactSource(source,e.sourceRow)||!exactSourceRevision(source,e.binding)||
@@ -267,7 +324,7 @@ export function editingWorkReceipt(args:{version:Version; source:Source; sample:
  if(sample.basis==='source_text'&&(!sample.rawTextSha||!hex(sample.rawTextSha)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())))return null;
  if(!risk(r?.valueRisk)||!risk(r?.claimRisk)||r.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)return null;
  return {...v,...(sample.basis==='source_text'?{basis:'source_text' as const,rawTextSha:sample.rawTextSha,assignment:sample.assignment}:{}),
-  ...(policy===CLEF_SAMPLE_POLICY_V2?{candidateSamplePolicyVersion:CLEF_SAMPLE_POLICY_V2,assignment:sample.assignment,repository:actualBinding!.repository,candidateArtifactSha:actualBinding!.candidateArtifactSha}:{}),
+  ...(policy===CLEF_SAMPLE_POLICY_V2?{candidateSamplePolicyVersion:CLEF_SAMPLE_POLICY_V2,assignment:sample.assignment,repository:actualBinding!.repository,candidateArtifactSha:actualBinding!.candidateArtifactSha}:ordinary?{candidateSamplePolicyVersion:policy,assignment:sample.assignment,repository:ordinary.repository,candidateArtifactSha:ordinary.artifactSha}:{}),
   source:policy===CLEF_SAMPLE_POLICY_V2?actualSource!:{...source},fullSha:sample.fullSha,excerptSha:sample.excerptSha,valueRisk:r.valueRisk,claimRisk:r.claimRisk};
 }
 
@@ -283,13 +340,26 @@ function sameSavedReview(a:WorkerDraftReview,b:WorkerDraftReview):boolean{
   (a.assignment===undefined&&b.assignment===undefined||!!a.assignment&&!!b.assignment&&
    a.assignment.actor===b.assignment.actor&&a.assignment.claimedAt===b.assignment.claimedAt&&a.assignment.expiresAt===b.assignment.expiresAt&&a.assignment.taskRevision===b.assignment.taskRevision);
 }
+function ordinaryVerifiedDispatch(input:any,verify?:AcceptanceVerifier):Sample|null {
+ const sample=ordinaryEditingSample(input,verify,true),p=input?.review;
+ if(!sample||!p||input.state!=='awaiting_release'||!same(p,input.version)||!sample.assignment||!p.assignment||
+    p.assignment.actor!==sample.assignment.actor||p.assignment.claimedAt!==sample.assignment.claimedAt||
+    !Number.isSafeInteger(p.assignment.taskRevision)||p.assignment.taskRevision<1||p.assignment.taskRevision>sample.assignment.taskRevision||
+    !(Date.parse(p.assignment.claimedAt)<=Date.parse(p.assignment.expiresAt)&&Date.parse(p.assignment.expiresAt)<=Date.parse(sample.assignment.expiresAt))||
+    input.candidateSamplePolicyVersion!==p.candidateSamplePolicyVersion)return null;
+ const recomputed=editingWorkReceipt({version:input.version,source:input.source,sample,request:input.request,response:input.response});
+ if(!recomputed||!sameSavedReview({...recomputed,assignment:p.assignment},p))return null;
+ const binding=verifiedOrdinaryEdit.get(sample)!;
+ verifiedOrdinaryDispatch.set(sample,{version:{...input.version},row:{...binding.row},review:structuredClone(p)});
+ return sample;
+}
 function verifiedDispatchSample(input:any,context:TrustedDraftPolicyContext,verify?:AcceptanceVerifier):Sample|null{
  const v=input?.version,e=v?trustedEvidence(v,context):null,verified=e?boundInput(input,e):null,a=verified?strictAssignment(verified):null;
  const saved=e?.saved,p=saved?.review,t=verified?.currentTask;
  if(!e||!verified||!a||!boundAcceptance(verified,verify)||!saved||!p||input.state!=='awaiting_release'||!sameSavedReview(input.review,p)||!same(p,v)||!hex(saved.sourceFullSha)||saved.sourceFullSha!==e.sourceRow.fullSha||saved.repository!==e.binding.repository||saved.candidateArtifactSha!==e.binding.candidateArtifactSha||saved.sourceRevision!==e.binding.sourceRevision||
     (p.source.sourceRevision!==undefined&&p.source.sourceRevision!==saved.sourceRevision)||!exactSource(p.source,e.sourceRow,saved.sourceFullSha))return null;
  const policy=knownSamplePolicy(p.candidateSamplePolicyVersion),checked=Date.parse(saved.checkedAt),cutover=Date.parse(context.cutoverAt),old=saved.assignment;
- if(policy===null||!old||old.actor!==a.actor||old.claimedAt!==a.claimedAt||!Number.isSafeInteger(old.taskRevision)||old.taskRevision<1||old.taskRevision>a.taskRevision||
+ if(policy===null||policy===CLEF_SAMPLE_POLICY_V3||!old||old.actor!==a.actor||old.claimedAt!==a.claimedAt||!Number.isSafeInteger(old.taskRevision)||old.taskRevision<1||old.taskRevision>a.taskRevision||
     !(Date.parse(old.claimedAt)<=checked&&checked<=Date.parse(old.expiresAt)&&Date.parse(old.expiresAt)<=Date.parse(a.expiresAt)&&checked<=Date.now())||
     !(e.assessedExcerptShas.includes(p.excerptSha))||!(e.assessedFullShas.includes(p.fullSha))||
     knownSamplePolicy(input.candidateSamplePolicyVersion)!==policy||Object.hasOwn(input,'samplePolicyVersion')||knownSamplePolicy(input.sourceProof?.candidateSamplePolicyVersion)!==((input.basis==='source_text')?policy:CLEF_SAMPLE_POLICY_V1))return null;
@@ -373,9 +443,9 @@ export function splitEditorialWorklist(
  for(const row of active){
   const r=byUrl.get(row.url),p=r?.review,s=r?.currentSample;
   const requiredExtractorVersion=requiredPublicExtractorVersion(row.url);
-  const witness=s?verifiedMixedDispatch.get(s):undefined,policy=s?candidatePolicy(s):null;
+  const witness=s?verifiedMixedDispatch.get(s):undefined,ordinary=s?verifiedOrdinaryDispatch.get(s):undefined,policy=s?candidatePolicy(s):null;
   const policyGood=!!p&&!!s&&policy!==null&&knownSamplePolicy(p.candidateSamplePolicyVersion)===policy&&
-    (context?urlCounts.get(row.url)===1&&!!witness&&same(witness.version,r!.current)&&sameSavedReview(witness.review,p)&&exactSource(p.source,row,witness.sourceFullSha)&&witness.sourceRow.valueRisk===row.valueRisk&&witness.sourceRow.claimRisk===row.claimRisk:policy===CLEF_SAMPLE_POLICY_V1&&rowPolicy(row)===CLEF_SAMPLE_POLICY_V1);
+    (context?urlCounts.get(row.url)===1&&!!witness&&same(witness.version,r!.current)&&sameSavedReview(witness.review,p)&&exactSource(p.source,row,witness.sourceFullSha)&&witness.sourceRow.valueRisk===row.valueRisk&&witness.sourceRow.claimRisk===row.claimRisk:ordinary?urlCounts.get(row.url)===1&&same(ordinary.version,r!.current)&&sameSavedReview(ordinary.review,p)&&exactSource(p.source,row)&&ordinary.row.valueRisk===row.valueRisk&&ordinary.row.claimRisk===row.claimRisk:policy===CLEF_SAMPLE_POLICY_V1&&rowPolicy(row)===CLEF_SAMPLE_POLICY_V1);
   if(policyGood&&(!requiredExtractorVersion||row.bodyExtractorVersion===requiredExtractorVersion)&&r?.state==='awaiting_release'&&r.current.siteId===siteId&&r.current.canonicalUrl===row.url&&p&&s&&same(p,r.current)&&
     (p.basis??'rendered_html')===(s.basis??'rendered_html')&&
     (!requiresRenderedSource(requiredExtractorVersion)||(s.basis??'rendered_html')==='rendered_html')&&

@@ -3,7 +3,8 @@
 // passing independently established normalized visible text into V2.
 export const CLEF_SAMPLE_POLICY_V1='bounded-excerpt-v1' as const;
 export const CLEF_SAMPLE_POLICY_V2='full-if-fits-balanced-v2' as const;
-export type ClefSamplePolicy=typeof CLEF_SAMPLE_POLICY_V1|typeof CLEF_SAMPLE_POLICY_V2;
+export const CLEF_SAMPLE_POLICY_V3='full-article-if-fits-v3' as const;
+export type ClefSamplePolicy=typeof CLEF_SAMPLE_POLICY_V1|typeof CLEF_SAMPLE_POLICY_V2|typeof CLEF_SAMPLE_POLICY_V3;
 export const CLEF_NATIVE_MAX_CODEPOINTS=1800;
 export const CLEF_NATIVE_MAX_ITEMS=4;
 export const CLEF_EXPANDED_MAX_BYTES=16000;
@@ -16,17 +17,26 @@ const jsonTextBytes=(s:string)=>Buffer.byteLength(JSON.stringify(s),'utf8')-2;
 const malformedUnicode=(s:string)=>/[\uD800-\uDFFF]/u.test(s);
 export function knownSamplePolicy(value:unknown):ClefSamplePolicy|null {
   if(value===undefined||value===CLEF_SAMPLE_POLICY_V1)return CLEF_SAMPLE_POLICY_V1;
-  return value===CLEF_SAMPLE_POLICY_V2?CLEF_SAMPLE_POLICY_V2:null;
+  return value===CLEF_SAMPLE_POLICY_V2||value===CLEF_SAMPLE_POLICY_V3?value:null;
 }
-export function readerValueV3ExpandedBytes(excerpts:readonly string[]):number|null{
-  if(!Array.isArray(excerpts)||!excerpts.length||excerpts.length>CLEF_NATIVE_MAX_ITEMS)return null;
+export function readerValueV3ExpandedBytes(excerpts:readonly string[],policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1):number|null{
+  if(!Array.isArray(excerpts)||!excerpts.length||excerpts.length>CLEF_NATIVE_MAX_ITEMS||knownSamplePolicy(policy)===null||policy===CLEF_SAMPLE_POLICY_V3&&excerpts.length!==1)return null;
   let bytes:number=READER_VALUE_V3_OVERHEAD[excerpts.length];
   // for-of visits holes; sparse or malformed arrays must not produce a size proof.
   for(const t of excerpts){
-    if(typeof t!=='string'||!t.trim()||malformedUnicode(t)||Array.from(t).length>CLEF_NATIVE_MAX_CODEPOINTS)return null;
+    if(typeof t!=='string'||!t.trim()||malformedUnicode(t)|| (policy===CLEF_SAMPLE_POLICY_V3?
+      (t.replace(/\s+/g,' ').trim()!==t||jsonTextBytes(t)>CLEF_EXPANDED_MAX_BYTES-READER_VALUE_V3_OVERHEAD[1]):Array.from(t).length>CLEF_NATIVE_MAX_CODEPOINTS))return null;
     bytes+=jsonTextBytes(t);
   }
   return bytes;
+}
+// The new policy contains an entire normalized article or nothing; it never picks a favourable window.
+export function v3FullFromNormalizedBody(text:string):string|null {
+  const bytes=readerValueV3ExpandedBytes([text],CLEF_SAMPLE_POLICY_V3);
+  return bytes!==null&&bytes<=CLEF_EXPANDED_MAX_BYTES?text:null;
+}
+export function editorialNativeRequest(excerpts:string[],policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
+  return {nonSensitive:true as const,excerpts,...(policy===CLEF_SAMPLE_POLICY_V3?{samplePolicyVersion:CLEF_SAMPLE_POLICY_V3}:{})};
 }
 export function v2ExcerptFromNormalizedBody(text:string):string|null {
   // Deliberately no HTML decoding, privacy bypass, hash or article authority.
@@ -43,13 +53,19 @@ export function v2ExcerptFromNormalizedBody(text:string):string|null {
   const bytes=readerValueV3ExpandedBytes([excerpt]);
   return bytes!==null&&bytes<=CLEF_EXPANDED_MAX_BYTES?excerpt:null;
 }
-export function packReaderValueV3<T extends {excerpt:string}>(samples:readonly T[]):T[][]|null {
+export function packReaderValueV3<T extends {excerpt:string;samplePolicyVersion?:ClefSamplePolicy}>(samples:readonly T[]):T[][]|null {
   if(!Array.isArray(samples))return null;
   const groups:T[][]=[];
   let current:T[]=[];
   for(const row of samples){
-    const singleton=readerValueV3ExpandedBytes([row?.excerpt]);
+    const policy=knownSamplePolicy(row?.samplePolicyVersion);
+    if(policy===null)return null;
+    const singleton=readerValueV3ExpandedBytes([row?.excerpt],policy);
     if(singleton===null||singleton>CLEF_EXPANDED_MAX_BYTES)return null;
+    if(policy===CLEF_SAMPLE_POLICY_V3){
+      if(current.length){groups.push(current);current=[];}
+      groups.push([row]);continue;
+    }
     const next=[...current,row],bytes=readerValueV3ExpandedBytes(next.map(x=>x.excerpt));
     if(bytes===null||bytes>CLEF_EXPANDED_MAX_BYTES){
       // A new group cannot change the sample text or order.
