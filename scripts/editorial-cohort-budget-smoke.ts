@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
 import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
-import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder,editorialCohortSplitGroup} from '../packages/commands/src/editorial-site-worklist.js';
+import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder,editorialCohortSplitGroup,editorialNeutralTaskWitness,editorialMixedNeutralTaskWitness,retainUnprovedEditorialNeutralAliases} from '../packages/commands/src/editorial-site-worklist.js';
 const at='2026-12-28T12:00:00Z', now=Date.parse(at),parent='projects/fixture-sites/databases/(default)/documents/seoTasks';
 const scope=(id:string)=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'});
 const first=['p-a','p-b','p-c','p-d','p-e'].map(scope),second=['s-a','s-b','s-c'].map(scope);
@@ -325,4 +325,85 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const small=readEditorialCohort(many.slice(0,100),[heavy],now,now,editorialCohortQuery([heavy.id],'DESCENDING',100),parent,true);
  assert.deepEqual(full.completeSiteIds,[heavy.id]);assert.deepEqual(small.completeSiteIds,[]);
  console.log('limited split-group cycle: current real six site identities, synthetic cap0→3 complete, strict100+100/refund, failure-stop, whole/singleton both directions and 101–199 regression PASS');
+}
+
+{
+ // Existing #434 cancellation: neutral to site scope, never an alias or release.
+ // The former batch's normalized human-feed alias failure masked a strict
+ // complete cohort, despite the very same cancellation being neutral there.
+ const a=scope('neutral-a'),z=scope('neutral-z'),wrong='https://wrong.example.invalid/old/';
+ const h={state:'none',validationSummary:'',updatedAt:null,lastError:'',handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null};
+ const task={id:a.id+'-0',siteId:a.id,repo:a.repository,status:'cancelled',targetUrls:[wrong],resultCommitSha:null,
+   history:['ready','worker_claimed','cancelled_wrong_target'].map(event=>({event,actor:'test',detail:'exact',at})),
+   gitOperationCheckpoint:null,executionClaim:null,deliveryHandoff:h,
+   deploymentVerification:{status:'pending',productionUrl:wrong,deployedCommitSha:null,checkedAt:null,detail:'pending'}};
+ const {id,...fields}=task,neutralRow=row(a,0,fields),mixed={...neutralRow.document,fields:{...neutralRow.document.fields,id:field(id)}};
+ const witness=editorialMixedNeutralTaskWitness(mixed,task,a,parent,now)!;
+ assert.ok(witness);assert.equal(witness,editorialNeutralTaskWitness(id,task,a,now));
+ const resolve=(pending:ReadonlyArray<readonly [string,string]>,confirmed:ReadonlySet<string>,other:string[]=[])=>{
+   const aliases=new Set(other);retainUnprovedEditorialNeutralAliases(aliases,pending,confirmed);
+   return [...aliases].sort();
+ };
+ const pending=[[a.id,witness]] as const;
+ const strict=(rows:unknown,sites=[a],limit=200,expectedParent=parent,dir?:'ASCENDING'|'DESCENDING')=>
+   readEditorialCohort(rows,sites,now,now,editorialCohortQuery(sites.map(s=>s.id),dir,limit),expectedParent,true);
+ const confirmed=strict([neutralRow]);
+ assert.deepEqual(confirmed.completeSiteIds,[a.id]);
+ assert.deepEqual(confirmed.neutralTaskWitnesses,[witness]);
+ assert.equal(confirmed.bySite.get(a.id)?.manual.size,0);
+ assert.equal(confirmed.bySite.get(a.id)?.blocked.size,0);
+ assert.equal(confirmed.bySite.get(a.id)?.releases.size,0);
+ assert.deepEqual(resolve(pending,new Set(confirmed.neutralTaskWitnesses)),[]);
+ assert.deepEqual(resolve(pending,new Set(confirmed.neutralTaskWitnesses),[a.id]),[a.id]); // independent active/unknown alias remains
+ assert.deepEqual(resolve([...pending,[a.id,'0'.repeat(64)]],new Set(confirmed.neutralTaskWitnesses)),[a.id]); // different doc remains
+ assert.deepEqual(resolve(pending,new Set()),[a.id]);
+ // A normalized default or overwritten id is not the actual raw mixed doc.
+ const omit=(obj:Record<string,unknown>,k:string)=>Object.fromEntries(Object.entries(obj).filter(([n])=>n!==k));
+ for(const bad of [
+   {...mixed,name:parent+'/different'}, {...mixed,name:mixed.name.replace('fixture-sites','foreign')},
+   {...mixed,fields:{...mixed.fields,id:field('spoof')}},
+   {...mixed,fields:{...mixed.fields,id:{mapValue:{unexpected:[]}}}},
+   {...mixed,fields:omit(mixed.fields,'executionClaim')},
+   {...mixed,fields:omit(mixed.fields,'gitOperationCheckpoint')},
+   {...mixed,fields:omit(mixed.fields,'deliveryHandoff')},
+   {...mixed,fields:{...mixed.fields,gitOperationCheckpoint:{mapValue:{unexpected:[]}}}}
+ ])assert.equal(editorialMixedNeutralTaskWitness(bad,task,a,parent,now),null);
+ assert.equal(editorialMixedNeutralTaskWitness(mixed,{...task,id:'spoof'},a,parent,now),null);
+ assert.equal(editorialMixedNeutralTaskWitness(mixed,{...task,history:[...task.history.slice(0,2),{...task.history[2],detail:'changed'}]},a,parent,now),null);
+ assert.equal(editorialMixedNeutralTaskWitness(mixed,{...task,status:'in_progress'},a,parent,now),null);
+ assert.equal(editorialMixedNeutralTaskWitness(mixed,task,a,'projects/foreign/databases/(default)/documents/seoTasks',now),null);
+ // Exact strict current document identity must occur in a complete site;
+ // normalized evidence, an old/other body, a different doc, cap boundary,
+ // invalid raw fields, refusal or uncertain transport never closes an alias.
+ const changed=row(a,0,{...fields,history:[...task.history.slice(0,2),{...task.history[2],detail:'changed'}]});
+ const sameOtherId=row(a,1,fields);
+ for(const result of [
+   strict([changed]), strict([sameOtherId]), strict([neutralRow],[a],1),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:field(id)}}}]),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:field('spoof')}}}]),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:{mapValue:{unexpected:[]}}}}}]),
+   strict([{readTime:at}]), strict([neutralRow,row(a,1,{repo:'wrong/repo'})]),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:omit(neutralRow.document.fields,'executionClaim')}}]),
+   strict([row(a,0,{...fields,status:'in_progress'})]),
+   strict([row(a,0,{...fields,history:[...task.history,{event:'worker_operation_refused',actor:'test',detail:'refused',at}]})]),
+   strict([neutralRow,neutralRow]),strict([neutralRow],[a],200,'projects/foreign/databases/(default)/documents/seoTasks'),
+   strict([{...neutralRow,done:false}]),strict([{...neutralRow,readTime:'2026-12-27T12:00:00Z'}])
+ ])assert.deepEqual(resolve(pending,new Set(result.neutralTaskWitnesses??[])),[a.id]);
+ // Capped strict ordered prefix retains only demonstrably complete earlier
+ // sites; the same neutral row at the cap boundary earns no proof.
+ const capped=strict([neutralRow,row(z,0)],[a,z],2,parent,'ASCENDING');
+ assert.deepEqual(capped.completeSiteIds,[a.id]);assert.deepEqual(capped.neutralTaskWitnesses,[witness]);
+ const boundary=strict([row(z,0),neutralRow],[a,z],2,parent,'DESCENDING');
+ assert.deepEqual(boundary.completeSiteIds,[z.id]);assert.equal(boundary.neutralTaskWitnesses,undefined);
+ // The old non-strict primary evidence is unchanged. Even when it samples
+ // a foreign-parent response, the strict separately metered proof is absent.
+ const budget=createEditorialCohortReadBudget(async()=>proof([neutralRow]),()=>now,signal());
+ const result=await budget.read([a]);
+ assert.equal(result?.evidence.status,'sampled');assert.equal(result?.evidence.neutralTaskWitnesses,undefined);
+ assert.deepEqual(result?.strictNeutralTaskWitnesses,[witness]);assert.equal(budget.state().calls,1);
+ const foreignBudget=createEditorialCohortReadBudget(async()=>proof([{...neutralRow,document:{...neutralRow.document,name:mixed.name.replace('fixture-sites','foreign')}}]),()=>now,signal());
+ const foreignResult=await foreignBudget.read([a]);
+ assert.equal(foreignResult?.evidence.status,'sampled');
+ assert.equal(foreignResult?.strictNeutralTaskWitnesses,undefined);assert.equal(foreignBudget.state().remaining,0);
+ console.log('strict neutral wrong-target mixed-feed witness: raw source id/fields, same strict cohort complete identity, cap/invalid/refusal/other alias/zero extra read PASS');
 }

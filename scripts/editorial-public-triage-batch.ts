@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
-import { siteRegistryList, siteArticleList, seoTaskList, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
+import { siteRegistryList, siteArticleList, seoTaskEditorialMixedRead, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, firestoreEditorialCohortReadOnce, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
@@ -11,7 +11,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence, editorialMixedNeutralTaskWitness, retainUnprovedEditorialNeutralAliases } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -98,10 +98,16 @@ function absorbEvidence(id:string,e:NonNullable<ReturnType<typeof editorialMixed
 // Existing 100-row mixed feed: positive verified receipts and actual holds
 // are useful, but absence from this human feed is never completeness.
 let holdFeedCount=0;
+const pendingNeutralAliases:Array<readonly [string,string]>=[],strictNeutralWitnesses=new Set<string>();
 try{
-  const holdFeed=await seoTaskList({limit:100});
+  const holdFeed=await seoTaskEditorialMixedRead();
   holdFeedCount=holdFeed.items.length;
   addRecordedSeoTaskHolds(manualHolds,holdFeed.items.map(t=>{
+    // A recognized terminal wrong-target cancellation is not an alias, but
+    // the normalized human feed alone cannot prove the negative. Defer only
+    // this exact row until the existing strict raw cohort confirms identity.
+    const site=sitesById.get(t.siteId),neutral=site&&editorialMixedNeutralTaskWitness(holdFeed.sourceDocuments.get(t),t,site,holdFeed.expectedParent);
+    if(neutral){pendingNeutralAliases.push([t.siteId,neutral]);return t;}
     const proof=taskAliasProof(t);
     return proof?{...t,targetUrls:t.targetUrls.map(u=>proof.targets.get(u)??u)}:t;
   }),canonicalKey);
@@ -133,6 +139,7 @@ try{
   for(const group of [daily.primary,daily.secondary]){
     const evidence=group.read?.evidence;
     if(!evidence)continue;
+    for(const witness of group.read?.strictNeutralTaskWitnesses??[])strictNeutralWitnesses.add(witness);
     for(const site of group.sites)cohortSiteStatus.set(site.id,evidence.status);
     for(const [siteId,e] of evidence.bySite){
       absorbEvidence(siteId,e);
@@ -140,6 +147,7 @@ try{
     }
   }
 }catch{/* no fallback or retry; never infer negative coverage */}
+retainUnprovedEditorialNeutralAliases(aliasIncomplete,pendingNeutralAliases,strictNeutralWitnesses);
 const rotatedEditorialSites=rotateSites(sites,Math.floor(Date.now()/86400000));
 const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete');
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,

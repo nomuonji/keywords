@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRouting, requiredPublicExtractorVersion, matchedEditorialSamplePolicy, verifiedNativeReceiptPolicy } from './editorial-repair-queue.js';
@@ -223,6 +224,40 @@ function cancelledWrongTarget(t:any,site:Scope,origin:string,now:number):boolean
   }catch{return false;}
 }
 
+// Internal transient identity of an already-recognized #434 terminal neutral row.
+// A normalized mixed record alone never establishes scope: the exact identity
+// must also occur in a completely proved site of the strict raw cohort read.
+export function editorialNeutralTaskWitness(taskId:unknown,t:any,site:Scope,now=Date.now()):string|null {
+  try{
+    if(typeof taskId!=='string'||!/^[A-Za-z0-9_-]{1,200}$/.test(taskId)||
+      !cancelledWrongTarget(t,site,new URL(site.productionUrl).origin,now))return null;
+    const h=t.deliveryHandoff,v=t.deploymentVerification;
+    const identity=[taskId,site.productionUrl,t.siteId,t.repo,t.status,t.targetUrls,t.resultCommitSha,
+      t.history.map((e:any)=>[e.event,e.at,e.actor,e.detail]),t.gitOperationCheckpoint,t.executionClaim,
+      [h.state,h.validationSummary,h.updatedAt,h.lastError,h.handedOffAt,h.baseSha,h.headSha,h.branch,h.prUrl,h.prNumber],
+      [v.status,v.productionUrl,v.deployedCommitSha,v.checkedAt,v.detail]];
+    return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  }catch{return null;}
+}
+// Sidecar comes only from the already-read original human-feed document.
+// The public decoder may otherwise replace its real key with a stored id or
+// normalize missing proof fields. Both raw identity and normalized row must
+// agree with the same strict witness; neither is a negative proof by itself.
+export function editorialMixedNeutralTaskWitness(document:any,task:any,site:Scope,expectedParent:string,now=Date.now()):string|null {
+  try{
+    if(typeof task?.id!=='string'||typeof expectedParent!=='string'||!/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)||
+      document?.name!==expectedParent+'/'+task.id)return null;
+    const stored=document.fields?.id;
+    if(Object.hasOwn(document.fields??{},'id')&&(!validField(stored)||stored.stringValue!==task.id))return null;
+    const raw=editorialNeutralTaskWitness(task.id,decodeTask(document),site,now);
+    return raw&&raw===editorialNeutralTaskWitness(task.id,task,site,now)?raw:null;
+  }catch{return null;}
+}
+export function retainUnprovedEditorialNeutralAliases(incomplete:Set<string>,pending:ReadonlyArray<readonly [string,string]>,confirmed:ReadonlySet<string>):void {
+  // Never clear any independently unproved alias, even on this same site.
+  for(const [id,witness] of pending)if(!confirmed.has(witness))incomplete.add(id);
+}
+
 // A structured, never-started wrong-domain cancellation with a subsequently
 // completed canonical replacement can no longer poison an entire site's query.
 // This is not alias or release proof. The old record contributes only holds
@@ -406,8 +441,11 @@ function absorb(target:Evidence,source:Evidence){
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
-export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false){
+type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[]};
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
+  const neutralWitnesses=new Map<string,string[]>();
   try{
     const docs=extractVerifiedReleaseDocuments(response);
     const limit=query?.structuredQuery.limit??EDITORIAL_COHORT_LIMIT;
@@ -462,8 +500,17 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       if(!site||!validField(d.fields.siteId)||(direction&&(!asciiSiteId(id)||(lastSite!==undefined&&before(id,lastSite)))))throw Error('unknown or unsorted cohort site');
       lastSite=id;
       const result=bySite.get(id)!;
-      try{absorb(result,taskEvidence(decodeTask(d),site,Math.min(Date.parse(readTime),now),true));}
-      catch{result.valid=false;}
+      try{
+        const t=decodeTask(d),evidenceTime=Math.min(Date.parse(readTime),now);
+        const e=taskEvidence(t,site,evidenceTime,true);
+        absorb(result,e);
+        // The exact cohort projection never requests the stored id field. Its
+        // unexpected presence cannot attest a real document identity.
+        if(strictBudgetEnvelope&&e.valid&&e.keys.length===0&&!Object.hasOwn(d.fields,'id')){
+          const witness=editorialNeutralTaskWitness(d.name.slice(d.name.lastIndexOf('/')+1),t,site,evidenceTime);
+          if(witness){const known=neutralWitnesses.get(id)??[];known.push(witness);neutralWitnesses.set(id,known);}
+        }
+      }catch{result.valid=false;}
     }
     // At the limit, only sites strictly before the last returned site in
     // the exact server order are complete, even when they had zero matches.
@@ -474,8 +521,10 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       if(!lastSite)throw Error('missing cohort boundary');
       for(const id of bySite.keys())if(!before(id,lastSite))bySite.delete(id);
     }
-    return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,
-      completeSiteIds:[...bySite].filter(([,e])=>e.valid).map(([id])=>id)};
+    const completeSiteIds=[...bySite].filter(([,e])=>e.valid).map(([id])=>id);
+    const completeNeutralWitnesses=completeSiteIds.flatMap(id=>neutralWitnesses.get(id)??[]);
+    return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,completeSiteIds,
+      ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{})};
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
@@ -491,7 +540,7 @@ export function createEditorialCohortReadBudget(
   const requested=new Set<string>();
   return {
     state:()=>({remaining,calls,pending}),
-    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number){
+    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number):Promise<{query:ReturnType<typeof editorialCohortQuery>;limit:number;evidence:EditorialCohortEvidence;strictNeutralTaskWitnesses?:string[]}|null>{
       const ids=sites.map(s=>s.id);
       if(pending||calls>=2||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
       const limit=reservationLimit??remaining;
@@ -512,7 +561,7 @@ export function createEditorialCohortReadBudget(
         if(strict.status==='sampled'&&Number.isSafeInteger(count)&&count!==null&&count>=0&&count<limit)
           remaining+=limit-Math.max(1,count);
         if(reservationLimit!==undefined&&strict.status==='unavailable')remaining=0; // abandon the independent reservation on unknown
-        return {query,limit,evidence};
+        return {query,limit,evidence,...(strict.neutralTaskWitnesses?.length?{strictNeutralTaskWitnesses:strict.neutralTaskWitnesses}:{})};
       }catch{
         if(reservationLimit!==undefined)remaining=0; // no second attempt after transport/authorization uncertainty
         return {query,limit,evidence:{status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]}};

@@ -1230,9 +1230,18 @@ export async function seoTaskEditorialHoldsRead(status:'proposed'|'ready'|'issue
   return (await readSeoTaskList({status,limit:100})).items;
 }
 
-async function readSeoTaskList(input: unknown) {
+// Internal daily-only sidecar of the existing unfiltered human feed. Retain
+// original document keys/fields before normalization; no new read or public
+// Task-list output. Do not use this as authorization or negative coverage.
+export async function seoTaskEditorialMixedRead() {
+  const result=await readSeoTaskList({limit:100},true);
+  return {items:result.items.slice(0,result.limit),sourceDocuments:result.sourceDocuments,
+    expectedParent:firestoreDocumentName('seoTasks')};
+}
+async function readSeoTaskList(input: unknown,retainSourceDocuments=false) {
   const args = z.object(seoTaskListShape).strict().parse(input);
   let items: SeoTaskRecord[];
+  const sourceDocuments=new Map<SeoTaskRecord,unknown>();
   const matches: Array<[string, unknown]> = [];
   if (args.siteId) { await ensureSite(args.siteId); matches.push(['siteId', args.siteId]); }
   if (args.status) matches.push(['status', args.status]);
@@ -1250,7 +1259,11 @@ async function readSeoTaskList(input: unknown) {
     // Only article membership still needs the legacy bounded local filtering.
     const limit = args.articleId ? Math.min(args.limit * 5, 500) : args.limit;
     const listed = await listDocuments('seoTasks', { limit, orderBy: 'updatedAt desc' });
-    items = (listed.documents ?? []).map((doc: any) => normalizeSeoTask(decoded(doc) as SeoTaskRecord));
+    items = (listed.documents ?? []).map((doc: any) => {
+      const task=normalizeSeoTask(decoded(doc) as SeoTaskRecord);
+      if(retainSourceDocuments)sourceDocuments.set(task,doc);
+      return task;
+    });
   }
   items = items.filter(task =>
     (!args.articleId || task.articleIds.includes(args.articleId)) &&
@@ -1258,7 +1271,7 @@ async function readSeoTaskList(input: unknown) {
     (!args.status || task.status === args.status) &&
     (!args.deploymentVerificationStatus || task.deploymentVerification.status === args.deploymentVerificationStatus)
   ).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
-  return { items, limit:args.limit };
+  return { items, limit:args.limit, sourceDocuments };
 }
 
 export async function seoTaskClaim(input: unknown) {
