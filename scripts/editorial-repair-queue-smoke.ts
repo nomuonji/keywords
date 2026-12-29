@@ -1291,8 +1291,8 @@ for(const bad of [
  // Within the new byte range, a malformed row still prevents the WHOLE
  // snapshot rather than silently dropping that row or reporting its size.
  const {tasks:mediumTasks}=await exactSize(81788);
- mediumTasks[76]=omit(mediumTasks[76],'articleIds');before=readCalls;
- const malformedMedium=await loader(mediumTasks,currentRaw);assert.equal(readCalls,before+1);
+ const malformedMediumTasks=mediumTasks.map((task,i)=>i===76?omit(task,'articleIds'):task);before=readCalls;
+ const malformedMedium=await loader(malformedMediumTasks,currentRaw);assert.equal(readCalls,before+1);
  assert.equal(malformedMedium.status,'site_tasks_verified');assert.equal(get(malformedMedium),null);
  assert.deepEqual(diag(malformedMedium),{reason:'row_invalid',validatedDocCount:153});
  assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
