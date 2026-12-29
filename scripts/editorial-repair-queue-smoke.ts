@@ -1128,7 +1128,7 @@ for(const bad of [
   if(!opts.noAlias)assert.deepEqual(key,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
   const list=tasks.map(t=>({document:{name:parent+t.id,fields:projectFields(t,key)},readTime:opts.badReadTime??at}));
   return opts.transform?opts.transform(list):list;
- },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return opts.aliasTarget??null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
+ },opts.now??now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return opts.aliasTarget??null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
  const publicTarget=(slug:string)=>origin+'/library/'+slug+'/';
  const currentRaw:EditorialTriage={status:'sampled',capturedAt:capture,cursor:null,inventoryCount:2,attempted:0,scored:0,
   queue:['held','fresh'].map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1})),
@@ -1298,6 +1298,118 @@ for(const bad of [
  assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
  console.log('Ownership snapshot size bound: 153-row exact 81,788 / 98,304 / 98,305 UTF-8 byte fixtures; dual JSON parity, malformed whole-scope rejection');
  console.log('Ownership snapshot omission diagnostics: exact scope/row/size/exception, same single query and no partial ownership evidence');
+ // Lease presence is not expiry. Classify the same complete protected/null-CP
+ // rows by exact server lease shape, never emit rights/claim identifiers.
+ const leaseDiag=(x:any)=>x.claimLeaseDiagnostic;
+ const createLeaseTask=(id:string,claimedMs:number,leaseMinutes=60)=>{
+   const url=publicTarget(id),claimedAt=iso(claimedMs),expiresAt=iso(claimedMs+leaseMinutes*60_000);
+   const runId='private-test-claim-'+id,actor='private-test-worker';
+   return {...base,id,status:'in_progress',targetUrls:[url],
+     history:[{event:'ready',at:iso(claimedMs-1000),actor:'private-planner',
+       detail:'Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.'},
+       {event:'worker_claimed',at:claimedAt,actor,
+       detail:'Claimed execution with ephemeral run '+runId+'; lease expires '+expiresAt+'.'}],
+     executionClaim:{actor,runId,claimedAt,heartbeatAt:claimedAt,expiresAt},
+     deploymentVerification:pending(url),acceptanceChecks:[{url,containsText:'exact acceptance',internalLinks:[]}]};
+ };
+ const oldLease=createLeaseTask('lease-expired',now-61*60_000);
+ const activeLease=createLeaseTask('lease-active',now-30*60_000);
+ const boundaryLease=createLeaseTask('lease-boundary',now-60*60_000);
+ const priorNative={...createLeaseTask('lease-old-native',now-61*60_000)};
+ priorNative.history.push({event:'editorial_review_unmet',at:iso(now-60*60_000),actor:priorNative.executionClaim.actor,detail:'past native attempt'});
+ const malformedLease={...createLeaseTask('lease-malformed',now-61*60_000)};
+ malformedLease.executionClaim={...malformedLease.executionClaim,expiresAt:iso(now+200*60_000)};
+ const absentLease=omit(createLeaseTask('lease-absent',now-61*60_000),'executionClaim');
+ const nullLease={...base,id:'lease-null',targetUrls:[publicTarget('lease-null')],deploymentVerification:pending(publicTarget('lease-null'))};
+ let leaseReads=readCalls,leaseParents=parentCalls;
+ const mixedLease=await loader([oldLease,activeLease,boundaryLease,priorNative,malformedLease,absentLease,nullLease],currentRaw);
+ assert.equal(readCalls,leaseReads+1);assert.equal(parentCalls,leaseParents+1);
+ assert.ok(get(mixedLease));assert.ok(get(mixedLease).rows.every((r:any)=>Object.keys(r).length===15&&r.protectedScope));
+ assert.deepEqual(leaseDiag(mixedLease),{purpose:'lease_state_only_no_authorization',asOf:at,scope:'protected_checkpoint_none',
+   total:7,activeAtRead:1,expiredAtRead:3,noLease:1,unknown:2,
+   unstartedExpiredLookup:{count:2,taskIds:['lease-boundary','lease-expired'],omittedCount:0,next:'verify_current_task_and_source'}});
+ assert.doesNotMatch(JSON.stringify(leaseDiag(mixedLease)),/private-test|private-planner|expiresAt|heartbeatAt|runId|acceptance/);
+ const oldScoped=await loader([oldLease,activeLease,boundaryLease,priorNative,malformedLease,absentLease,nullLease],currentRaw,{noAlias:true});
+ assert.deepEqual(mixedLease.activeReviewQueue,oldScoped.activeReviewQueue);assert.deepEqual(mixedLease.scopedRepairQueue,oldScoped.scopedRepairQueue);
+ // Sub-millisecond uniform readTime retains its original string. An exact
+ // millisecond expiration at that instant must not be called active.
+ const nanosReadAt=at.replace(/Z$/,'123Z');
+ const nanos=await loader([boundaryLease],currentRaw,{badReadTime:nanosReadAt});
+ assert.equal(leaseDiag(nanos)?.asOf,nanosReadAt);assert.equal(leaseDiag(nanos)?.expiredAtRead,1);
+ // The legacy scope gate accepts Date.parse's broad timestamp spellings.
+ // Optional diagnostics require a real UTC Firestore timestamp, not a
+ // normalized impossible date or excess fractional precision.
+ for(const invalidReadTime of [at.replace(/Z$/,'1234567Z'),at.replace(/Z$/,'+00:00'),at.replace(/Z$/,'z')]){
+   const invalid=await loader([oldLease],currentRaw,{badReadTime:invalidReadTime});
+   const legacyInvalid=await loader([oldLease],currentRaw,{badReadTime:invalidReadTime,noAlias:true});
+   assert.equal(invalid.status,legacyInvalid.status);assert.deepEqual(invalid.activeReviewQueue,legacyInvalid.activeReviewQueue);
+   assert.equal(leaseDiag(invalid),undefined);
+ }
+ const march=Date.parse('2026-03-02T00:00:00.000Z'),marchCapture=iso(march-500),marchObserved=iso(march-86400000);
+ const marchRaw:EditorialTriage={...currentRaw,capturedAt:marchCapture,queue:currentRaw.queue.map(q=>({...q,observedAt:marchObserved})),
+   visits:currentRaw.visits!.map(v=>({...v,at:marchObserved,scoredAt:marchObserved,routingObservation:{...v.routingObservation!,inventorySeenAt:marchCapture}})),
+   queueRouting:{...currentRaw.queueRouting!,capturedAt:marchCapture}};
+ const marchLease=createLeaseTask('lease-march',march-61*60_000);
+ const rollover=await loader([marchLease],marchRaw,{now:march,badReadTime:'2026-02-30T00:00:00.000Z'});
+ assert.equal(rollover.status,'site_tasks_verified');assert.ok(get(rollover));assert.equal(leaseDiag(rollover),undefined);
+ for(const valid of ['2026-03-02T00:00:00Z','2026-03-02T00:00:00.0Z','2026-03-02T00:00:00.000000000Z']){
+   const normal=await loader([marchLease],marchRaw,{now:march,badReadTime:valid});
+   assert.equal(leaseDiag(normal)?.asOf,valid);assert.equal(leaseDiag(normal)?.expiredAtRead,1);
+ }
+
+ // A future-skewed allowed readTime is not a positive lease diagnostic.
+ const future=await loader([activeLease],currentRaw,{badReadTime:iso(Date.now()+900)});
+ assert.equal(leaseDiag(future),undefined);
+ // Shape and chronology failures remain unknown; expired pointers never
+ // follow prior writes, refusal, alternate identities, or incomplete checks.
+ const baseClaim=oldLease.executionClaim;
+ for(const claim of [
+   {...baseClaim,actor:''},{...baseClaim,runId:'tiny'},{...baseClaim,actor:' bad '},
+   {...baseClaim,claimedAt:iso(now+1000)},{...baseClaim,heartbeatAt:iso(now+1000),expiresAt:iso(now+61*60_000)},
+   {...baseClaim,expiresAt:iso(now-1000).replace(/\.\d{3}Z$/,'Z')},{...baseClaim,extra:true},
+   {...baseClaim,expiresAt:'2026-02-30T00:00:00.000Z'},{...baseClaim,actor:'x'.repeat(121)}]){
+   const r=await loader([{...oldLease,executionClaim:claim}],currentRaw);
+   assert.equal(leaseDiag(r)?.unknown,1);assert.equal(leaseDiag(r)?.unstartedExpiredLookup.count,0);
+ }
+ const expiredNonPointers=[
+   {...oldLease,history:[...oldLease.history,{event:'worker_operation_refused',at:iso(now-1000),actor:'worker',detail:'refused'}]},
+   {...oldLease,history:[oldLease.history[0],{...oldLease.history[1],detail:'not an exact normal claim'}]},
+   {...oldLease,history:[oldLease.history[0],{...oldLease.history[1],at:iso(now-62*60_000)}]},
+   {...oldLease,history:[...oldLease.history,{event:'git_operation_started',at:iso(now-1000),actor:'worker',detail:'uncertain write'}]},
+   {...oldLease,articleIds:['registered-other']},
+   {...oldLease,acceptanceChecks:[]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'',internalLinks:['not-a-url']}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'x'}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'x'.repeat(301)}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:' padded exact criterion '}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],internalLinks:['not-a-url']}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],internalLinks:Array(11).fill('https://example.org/')}]},
+   {...oldLease,acceptanceChecks:Array(21).fill(oldLease.acceptanceChecks[0])},
+   {...oldLease,deliveryHandoff:{...handoffNone,branch:'seo/unknown'}},
+   {...oldLease,deploymentVerification:{...oldLease.deploymentVerification,checkedAt:at}},
+   {...oldLease,executionClaim:{...baseClaim,claimedAt:iso(now-62*60_000)}}
+ ];
+ for(const task of expiredNonPointers){const r=await loader([task],currentRaw);assert.equal(leaseDiag(r)?.expiredAtRead,1);assert.equal(leaseDiag(r)?.unstartedExpiredLookup.count,0);}
+ const terminalClaim=await loader([{...oldLease,status:'completed'}],currentRaw);
+ assert.equal(leaseDiag(terminalClaim)?.unknown,1);assert.equal(leaseDiag(terminalClaim)?.unstartedExpiredLookup.count,0);
+ const manualLease=await loader([oldLease],{...currentRaw,queueRouting:{...currentRaw.queueRouting!,manualHoldKeys:[canonicalKey(oldLease.targetUrls[0])]}});
+ assert.equal(leaseDiag(manualLease)?.expiredAtRead,1);assert.equal(leaseDiag(manualLease)?.unstartedExpiredLookup.count,0);
+ const competing=await loader([oldLease,{...nullLease,id:'lease-competing',targetUrls:oldLease.targetUrls,deploymentVerification:pending(oldLease.targetUrls[0])}],currentRaw);
+ assert.equal(leaseDiag(competing)?.expiredAtRead,1);assert.equal(leaseDiag(competing)?.unstartedExpiredLookup.count,0);
+ const many=Array.from({length:12},(_,i)=>createLeaseTask('lease-many-'+String(i).padStart(2,'0'),now-61*60_000));
+ const limited=await loader(many,currentRaw);assert.deepEqual(leaseDiag(limited)?.unstartedExpiredLookup,{count:12,
+   taskIds:many.slice(0,10).map(t=>t.id),omittedCount:2,next:'verify_current_task_and_source'});
+ const noCandidate=await loader([nullLease],currentRaw);assert.equal(leaseDiag(noCandidate)?.unstartedExpiredLookup.count,0);
+ assert.equal(leaseDiag(digest),undefined);assert.equal(leaseDiag(rowInvalid),undefined);assert.equal(leaseDiag(capped),undefined);
+ // The 96 KiB owner projection is never reduced by the sibling diagnostic.
+ const almostLimit=await exactSize(98304);const atCap=await loader(almostLimit.tasks,currentRaw);
+ assert.deepEqual(get(atCap),almostLimit.expected);assert.equal(leaseDiag(atCap),undefined);
+ const realSized=await exactSize(81788);const room=await loader(realSized.tasks,currentRaw);
+ assert.deepEqual(get(room),realSized.expected);assert.equal(leaseDiag(room)?.total,153);
+ assert.ok(Buffer.byteLength(JSON.stringify({taskOwnershipSnapshot:get(room),claimLeaseDiagnostic:leaseDiag(room)}),'utf8')<=96*1024);
+ assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
+ console.log('Ownership claim lease diagnostic: exact readTime, unknown and expiry boundary, strict lookup only, 10-pointer/96KiB bound and same single query');
+
  // An existing eligible single proposed legacy alias has already proved its
  // live provider+canonical identity and was held by the ordinary worklist.
  // The new optional snapshot retains that row without granting a release,
@@ -1315,7 +1427,7 @@ for(const bad of [
  const aliasSuccess=await loader([...extraTasks,oldAlias],largeAliasRaw,aliasOpts);assert.equal(aliasSuccess.status,'site_tasks_verified');
  const aliasSnapshot=get(aliasSuccess);assert.ok(aliasSnapshot);assert.equal(aliasSnapshot.taskCount,49);assert.equal(aliasSnapshot.rows.length,49);
  assert.equal(aliasSuccess.activeReviewQueue.length,28);assert.deepEqual(aliasSuccess.activeReviewQueue.map(q=>q.url).sort(),independent.map(publicTarget).sort());
- assert.equal(aliasSuccess.scopedRepairQueue?.counts.held,1);assert.equal(diag(aliasSuccess),undefined);assert.equal((aliasSuccess as any).sameTaskReclaimHints,undefined);
+ assert.equal(aliasSuccess.scopedRepairQueue?.counts.held,1);assert.equal(diag(aliasSuccess),undefined);assert.equal((aliasSuccess as any).sameTaskReclaimHints,undefined);assert.equal(leaseDiag(aliasSuccess),undefined);
  assert.equal(readCalls,beforeAliasReads+1);assert.equal(aliasCalls,beforeAliasCalls+1);
  assert.deepEqual(aliasSnapshot.rows[48],{taskId:'old-alias',status:'proposed',targetUrls:[aliasSource,aliasTarget],articleIds:[],targetScope:'verified_live_legacy_alias_hold',
    recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,checkpoint:{state:'none'},claimState:'none',handoffState:'none',
