@@ -111,7 +111,7 @@ function neighbor(n:E){
 function retained(n:E,role:'cover'|'text'){
  const allowed=new Set(['div','section','h1','h2','h3','h4','p','ul','ol','li','dl','dt','dd','span','a','strong','em','b','i','br','blockquote','code','pre','table','thead','tbody','tr','th','td']);
  return descendants(n,el).every(e=>{
-   if(!allowed.has(e.tagName)||e.namespaceURI!=='http://www.w3.org/1999/xhtml'||attr(e,'hidden')!==undefined||attr(e,'inert')!==undefined||
+   if((!allowed.has(e.tagName)&&!(e===n&&e.tagName==='aside'&&guide(e)))||e.namespaceURI!=='http://www.w3.org/1999/xhtml'||attr(e,'hidden')!==undefined||attr(e,'inert')!==undefined||
     /(?:^|\s)(?:hidden|sr-only|invisible)(?:\s|$)/.test(attr(e,'class')??''))return false;
    const aria=attr(e,'aria-hidden'),style=attr(e,'style');
    if(aria!==undefined&&aria!=='false'&&!(role==='cover'&&e.tagName==='span'&&attr(e,'class')==='text-5xl'&&aria==='true'))return false;
