@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
+import { editorialCoverageDemand, createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskEditorialMixedRead, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
@@ -26,8 +26,10 @@ if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&
   console.log(JSON.stringify({event:'editorial_triage_skip',reason:'manual_allocation_identity_or_day_mismatch',budgetDay}));process.exit(0);
 }
 const budgetPath='/seoPlanningDigests/_editorialBudget/state/current';
+let priorReceipt:unknown;
 const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
-  try{const doc=await firestore(budgetPath);if(!doc.updateTime)throw Error('missing_budget_version');return {day:doc.fields?.day?String(value(doc.fields.day)):undefined,version:doc.updateTime};}
+  try{const doc=await firestore(budgetPath);if(!doc.updateTime)throw Error('missing_budget_version');try{priorReceipt=doc.fields?.portfolioReceipt?value(doc.fields.portfolioReceipt):undefined;}catch{priorReceipt=undefined;}
+    return {day:doc.fields?.day?String(value(doc.fields.day)):undefined,version:doc.updateTime};}
   catch(e:any){if(Number(e?.status)===404)return null;throw e;}
 },async(day,version)=>{
   if(process.env.GITHUB_EVENT_NAME==='workflow_dispatch'&&editorialBudgetDay(new Date())!==budgetDay)throw Error('manual_allocation_day_changed');
@@ -97,7 +99,7 @@ function absorbEvidence(id:string,e:NonNullable<ReturnType<typeof editorialMixed
 }
 // Existing 100-row mixed feed: positive verified receipts and actual holds
 // are useful, but absence from this human feed is never completeness.
-let holdFeedCount=0;
+let holdFeedCount=0,mixedLookupSucceeded=false;
 const pendingNeutralAliases:Array<readonly [string,string]>=[],strictNeutralWitnesses=new Set<string>();
 try{
   const holdFeed=await seoTaskEditorialMixedRead();
@@ -115,6 +117,7 @@ try{
     const site=sitesById.get(t.siteId);if(!site)continue;
     const e=editorialMixedTaskEvidence(t,site);if(e)absorbEvidence(site.id,e);
   }
+  mixedLookupSucceeded=true;
 }catch{holdFeedCount=100;}
 // Replace the capped all-history release query with bounded all-status
 // siteId IN queries inside the same reservation. Rows prove holds and releases;
@@ -125,13 +128,19 @@ const cohortSelection=refineEditorialNativeCohort(nativeCohortSites,editorialCoh
 const cohort=cohortSelection.sites;
 type CohortStatus='sampled'|'capped'|'unavailable';
 let cohortStatus:CohortStatus='unavailable',cohortCount:number|null=null,cohortLimit:number|null=null;
-let cohortOrder:'ASCENDING'|'DESCENDING'|undefined,cohortPrimary=cohort,cohortSplitGroup=false;
+let cohortOrder:'ASCENDING'|'DESCENDING'|undefined,cohortPrimary=cohort,cohortSplitGroup=false,priorityProbeCount=0;
 let secondaryCohort:SiteRecord[]=[],secondaryCohortStatus:CohortStatus='unavailable',secondaryCohortCount:number|null=null,secondaryCohortLimit:number|null=null;
 let secondaryCohortOrder:'ASCENDING'|'DESCENDING'|undefined;
 const cohortSiteStatus=new Map<string,CohortStatus>(cohort.map(s=>[s.id,'unavailable']));
 const cohortReadBudget=createEditorialCohortReadBudget(firestoreEditorialCohortReadOnce);
 try{
-  const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete');
+  let demand=new Set<string>();
+  if(mixedLookupSucceeded&&taskLookup==='complete')try{
+    demand=editorialCoverageDemand(priorReceipt,sites,Date.now());
+    for(const id of [...aliasIncomplete,...pendingNeutralAliases.map(row=>row[0]),...blocked.keys(),...manualHolds.keys()])demand.delete(id);
+  }catch{/* a bad optional ranking hint never aborts the normal cohort */demand.clear();}
+  const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete',demand);
+  priorityProbeCount=daily.priorityProbeCount;
   cohortOrder=daily.primary.order;cohortPrimary=daily.primary.sites;cohortSplitGroup=daily.splitGroup;cohortLimit=daily.primary.read?.limit??null;
   cohortStatus=daily.primary.read?.evidence.status??'unavailable';cohortCount=daily.primary.read?.evidence.documentCount??null;
   secondaryCohort=daily.secondary.sites;secondaryCohortOrder=daily.secondary.order;secondaryCohortLimit=daily.secondary.read?.limit??null;
@@ -152,7 +161,7 @@ const rotatedEditorialSites=rotateSites(sites,Math.floor(Date.now()/86400000));
 const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete');
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohortPrimary.map(s=>s.id),
-  originalCohortSites:cohort.map(s=>s.id),cohortSplitGroup,
+  originalCohortSites:cohort.map(s=>s.id),cohortSplitGroup,priorityProbeCount,
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
   cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
