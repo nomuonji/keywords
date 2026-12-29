@@ -72,6 +72,17 @@ function serviceAccount(target: FirestoreTarget): ServiceAccount {
 function base64url(value: string | Buffer) { return Buffer.from(value).toString('base64url'); }
 
 const tokenCache = new Map<string, { token: string; expiresAt: number }>();
+// Only interactive scope's hard completion fallback marks its own aborted
+// signal. A late 429 must not publish a warning/circuit after that response.
+const hardCompletedEditorialScopeSignals=new WeakSet<AbortSignal>();
+export function markEditorialScopeHardTimeout(signal:AbortSignal):void{
+  if(signal.aborted)hardCompletedEditorialScopeSignals.add(signal);
+}
+function rejectLateResponse(response:Response,signal?:AbortSignal):void{
+  if(!signal?.aborted)return;
+  try{void response.body?.cancel().catch(()=>{});}catch{/* discard best effort */}
+  signal.throwIfAborted();
+}
 async function accessToken(target: FirestoreTarget, editorialReadSignal?: AbortSignal) {
   editorialReadSignal?.throwIfAborted();
   const account = serviceAccount(target);
@@ -86,6 +97,7 @@ async function accessToken(target: FirestoreTarget, editorialReadSignal?: AbortS
   const assertion = `${header}.${payload}.${signer.sign(account.private_key).toString('base64url')}`;
   editorialReadSignal?.throwIfAborted();
   const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }), ...(editorialReadSignal?{signal:editorialReadSignal}:{}) });
+  rejectLateResponse(response,editorialReadSignal);
   if (!response.ok) throw new Error(`Firebase authentication failed (${response.status})`);
   const body = await response.json() as { access_token?: string; expires_in?: number };
   editorialReadSignal?.throwIfAborted();
@@ -249,12 +261,14 @@ async function firestoreRequestForTarget(target: FirestoreTarget, path: string, 
     const token=await accessToken(target,editorialReadSignal);
     editorialReadSignal?.throwIfAborted();
     const response = await fetch(`${baseUrl(target)}${path}`, { ...request, ...(editorialReadSignal?{signal:editorialReadSignal}:{}), headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(request?.headers ?? {}) } });
+    rejectLateResponse(response,editorialReadSignal);
     if (response.ok) return response.json() as Promise<any>;
     let daily = false;
     if (response.status === 429) {
       // A daily/free-tier quota exhaustion cannot recover after another
       // one-second retry. Keep the generic retry path for burst throttling.
       const payload = await response.clone().json().catch(() => {editorialReadSignal?.throwIfAborted();return null;}) as any;
+      if(editorialReadSignal&&hardCompletedEditorialScopeSignals.has(editorialReadSignal))editorialReadSignal.throwIfAborted();
       const message = String(payload?.error?.message ?? payload?.message ?? '');
       daily = /quota exceeded|free.tier|daily (?:quota|limit)|document reads limit/i.test(message);
       console.warn(`Firestore 429 kind=${daily ? 'daily_quota' : 'transient_or_unknown'} target=${target} operation=${request?.method ?? 'GET'} collection=${path.split('?')[0].slice(0, 80)} attempt=${attempt + 1}`);
