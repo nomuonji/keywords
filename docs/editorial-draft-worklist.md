@@ -154,8 +154,7 @@ or reconstructed responses, and use the existing normal service permissions.
   record may lack its own timestamp only if the exact sample/record and
   native request/result are reproducible at the actual captured native time
   with the pinned helper and bounded by the following actual CAS. A supplied
-  local timestamp is checked. An archived replay only establishes a miss,
-  never a new request or pass. At most 64 distinct prior full/excerpt hashes
+  local timestamp is checked. An archived replay only establishes a miss and returns an explicitly named archive proof summary, not a Sample/WorkerDraftReview object or authorization to submit a request. It never creates a new request or pass. At most 64 distinct prior full/excerpt hashes
   are supported. The final CAS must have returned the original Task to
   `ready`, no claim, checkpoint, handoff or prior recorded refusal.
 - Keep the original immutable source bytes/blob, default-branch SHA and

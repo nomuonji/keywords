@@ -8,7 +8,7 @@ import { canonicalKey,publicArticleUrl,finalDraftSample } from './editorial-publ
 import { exactScopeCanonical } from './editorial-public-canonical.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK,requiredPublicExtractorVersion } from './editorial-repair-queue.js';
-import { editorialNativeRequest,knownSamplePolicy,CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
+import { knownSamplePolicy,CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 
 type Envelope={request:any;rawResponse:{content:readonly {type:string;text:string}[];structuredContent:any;isError:boolean};receivedAt:string};
 type Attempt={sampleInput:any;sampleOutput:any;native:Envelope;recordInput:any;recordOutput:any;recordReceivedAt?:string;cas:Envelope};
@@ -123,7 +123,7 @@ function checkCas(before:any,e:Envelope,lower:number,now:number,allowReady:boole
          iso(t.executionClaim.expiresAt)-iso(t.executionClaim.heartbeatAt)!==iso(c.expiresAt)-iso(c.heartbeatAt))return null;
  return t;
 }
-type Replay=(input:any,at:number,priorClaimCount:0|1)=>{sample:any;record:any}|null;
+type Replay=(input:any,at:number,priorClaimCount:0|1)=>{proof:any;record:any}|null;
 function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:number,now:number,prior:any[],replay:Replay,priorClaimCount:0|1,allowReady:boolean) {
  if(!Array.isArray(attempts)||attempts.length+prior.length>64)return null;
  let t=before,lower=previousAt;const attemptsOut=[...prior];
@@ -138,22 +138,22 @@ function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:numb
       !equal(request,a.native.request)||!equal(response,native)||!equal(a.sampleOutput.request,request)||
       !native.results?.[0]||!(native.results[0].valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)||
       (a.recordReceivedAt!==undefined&&!(at<=iso(a.recordReceivedAt)&&iso(a.recordReceivedAt)<iso(a.cas?.receivedAt))))return null;
-   const result=replay(a.recordInput,at,priorClaimCount),q=result?.sample;
-   if(!q||!equal(result?.record,a.recordOutput)||a.sampleOutput.fullSha!==q.fullSha||a.sampleOutput.excerptSha!==q.excerptSha||
-      a.sampleOutput.basis!==(q.basis??'rendered_html')||a.sampleOutput.candidateSamplePolicyVersion!==q.candidateSamplePolicyVersion||
-      !policy||!equal(request,editorialNativeRequest([q.excerpt],policy))||
-      attemptsOut.some(x=>x.fullSha===q.fullSha||x.excerptSha===q.excerptSha))return null;
+   const result=replay(a.recordInput,at,priorClaimCount),q=result?.proof;
+   if(!q||!equal(result?.record,a.recordOutput)||a.sampleOutput.fullSha!==q.archivedFullSha||a.sampleOutput.excerptSha!==q.archivedExcerptSha||
+      a.sampleOutput.basis!==q.archivedBasis||a.sampleOutput.candidateSamplePolicyVersion!==q.archivedCandidatePolicy||
+      !policy||!equal(request,q.expectedNativeRequest)||
+      attemptsOut.some(x=>x.fullSha===q.archivedFullSha||x.excerptSha===q.archivedExcerptSha))return null;
    // The sample's advisory acceptance structure is deterministic too.
    const targetChecks=t.acceptanceChecks.filter((c:any)=>c.url===a.sampleInput.version.canonicalUrl);
    const expectedAcceptance=t.acceptanceChecks.length===0?undefined:!targetChecks.length?{status:'no_assertions_for_target'}:
-      q.basis==='source_text'?{status:targetChecks.some((c:any)=>!a.sampleInput.finalText.includes(c.containsText))?'source_literal_absent_render_unverified':'source_literal_present_render_unverified',
+      q.archivedBasis==='source_text'?{status:targetChecks.some((c:any)=>!a.sampleInput.finalText.includes(c.containsText))?'source_literal_absent_render_unverified':'source_literal_present_render_unverified',
       assertions:targetChecks.length,missingSourceLiterals:targetChecks.filter((c:any)=>!a.sampleInput.finalText.includes(c.containsText)).length}:
       {status:'local_generated_assertions_satisfied',assertions:targetChecks.length};
-   if(!equal(a.sampleOutput,{basis:q.basis??'rendered_html',fullSha:q.fullSha,excerptSha:q.excerptSha,request,
-      candidateSamplePolicyVersion:q.candidateSamplePolicyVersion,...(expectedAcceptance?{acceptance:expectedAcceptance}:{})}))return null;
+   if(!equal(a.sampleOutput,{basis:q.archivedBasis,fullSha:q.archivedFullSha,excerptSha:q.archivedExcerptSha,request,
+      candidateSamplePolicyVersion:q.archivedCandidatePolicy,...(expectedAcceptance?{acceptance:expectedAcceptance}:{})}))return null;
    t=checkCas(t,a.cas,a.recordReceivedAt===undefined?at:iso(a.recordReceivedAt),now,allowReady&&index===attempts.length-1);
    if(!t)return null;
-   attemptsOut.push({fullSha:q.fullSha,excerptSha:q.excerptSha,request,response});
+   attemptsOut.push({fullSha:q.archivedFullSha,excerptSha:q.archivedExcerptSha,request,response});
    lower=iso(a.cas.receivedAt);
  }
  return {task:t,prior:attemptsOut,last:lower};

@@ -244,7 +244,9 @@ export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:
  if(!sample||!Number.isFinite(at)||!normalNative(candidatePolicy(sample)!,input.request,sample.excerpt,input.response)||
     input.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)return null;
  // Do not expose the verified Sample object (or its WeakMap registration) from historical replay.
- return {sample:{basis:sample.basis,fullSha:sample.fullSha,excerptSha:sample.excerptSha,excerpt:sample.excerpt,candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion},record:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'}};
+ return {proof:{archivedBasis:sample.basis??'rendered_html',archivedFullSha:sample.fullSha,archivedExcerptSha:sample.excerptSha,
+  expectedNativeRequest:editorialNativeRequest([sample.excerpt],candidatePolicy(sample)!),archivedCandidatePolicy:sample.candidateSamplePolicyVersion},
+  record:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'}};
 }
 
 // In-process, independently acquired connector evidence only; ordinary JSON

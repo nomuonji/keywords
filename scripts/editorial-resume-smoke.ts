@@ -65,6 +65,15 @@ const renderedInput:any={...first.input,basis:'rendered_html',finalHtml:'<!docty
 delete renderedInput.finalText;delete renderedInput.sourceProof;
 const renderedSample:any=runDraftWorklist('sample',renderedInput);assert.ok(renderedSample.request);
 assert.equal(verifyHistoricalResumeEvidence({...archive,attempts:[missed(renderedInput,renderedSample,-880000,true)]},replay),true);
+// Archive V1 output is a checked request summary, never a Sample/receipt.
+const v1Input:any={...renderedInput,finalHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+body(1).repeat(10)+'</p></article></body></html>'};
+const v1Sample:any=runDraftWorklist('sample',v1Input);assert.equal(v1Sample.candidateSamplePolicyVersion,'bounded-excerpt-v1');
+const v1Miss=missed(v1Input,v1Sample,-880000,true),v1Replay:any=replayArchivedOrdinaryUnmet(v1Miss.recordInput,Date.parse(v1Miss.native.receivedAt),0,verifyGeneratedPage);
+assert.ok(v1Replay?.proof);assert.equal(v1Replay.sample,undefined);assert.equal(v1Replay.proof.excerpt,undefined);assert.equal(v1Replay.proof.fullSha,undefined);assert.equal(v1Replay.proof.candidateSamplePolicyVersion,undefined);
+const unauthorizedPositive=nativeResponse(v1Sample.request,.1);
+assert.equal(editingWorkReceipt({version:v1Input.version,source:v1Input.source,sample:v1Replay.proof,request:v1Sample.request,response:unauthorizedPositive}),null);
+const legacyDispatch:any=runDraftWorklist('dispatch',{siteId,active:[row],current:[{...v1Input,state:'awaiting_release',review:v1Replay.proof,request:v1Sample.request,response:unauthorizedPositive}]});
+assert.equal(legacyDispatch.counts.passedAwaitingRelease,0);
 const coherent=structuredClone(archive);
 const future=ts(1000);
 const changeFirstHistory=(t:any)=>{t.history[0].at=future;};
