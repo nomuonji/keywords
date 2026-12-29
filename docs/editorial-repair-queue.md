@@ -126,6 +126,8 @@ The observed old full/excerpt matches for `/prescriptions/saikokaryukotsuboreito
 
 Two further exact observed Kampo prescription URLs (`/prescriptions/keigairengyoto/` and `/prescriptions/jidabokuippo/`) are added to the existing `kampo-doc-header-body-v1` roster. The 2026-12-29 current HTTP 200 canonical raw documents each include exactly one visible article `<header><h1>…</h1></header>`. A diagnostic reconstruction of the former all-header policy removing only that exact header reproduced both recorded historical full and excerpt hashes from December 17 (4/4); this is diagnostic only, not formal current evidence. The current generic full/excerpt hashes remain unchanged under strictly validated current layout. The same existing marker-refresh, owner/hold, privacy, canonical, bounded native budget and historical no-transfer rules apply. Neither old native score is relabeled or reissued.
 
+The next six independently witnessed, exact Kampo URLs are `/prescriptions/nyoshinsan/`, `/prescriptions/tokakujokito/`, `/prescriptions/hainosankyuto/`, `/symptoms/autonomic-imbalance/`, `/prescriptions/keishikashakuyakudaioto/`, `/prescriptions/mashiningan/`. In each real 2026-12-29 HTTP 200 canonical page, only the single visible article H1 header was removed in a diagnostic reconstruction. All twelve old full/excerpt hashes matched the stored December 17–19 observations; the current strict marker must preserve the actual current generic body (not the diagnostic body). These six routes extend the existing exact roster to thirty-four. They become recheck until ordinary fresh, compatible native observation; no old score transfer, forced scan, extra budget or owner/hold/refusal relaxation.
+
 
 
 ### Optional task-scope snapshot (same existing interactive query)
