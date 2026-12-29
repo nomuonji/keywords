@@ -1,6 +1,8 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
+import { createHash } from 'node:crypto';
+import { settleEditorialScope } from './editorial-scope-deadline.js';
 import { z } from 'zod';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../../db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field, value, routeFirestoreRequest, firestoreDocumentNameFor, markEditorialScopeHardTimeout } from '../../db/src/firestore.js';
 import { canonicalKey, publicArticleUrl, articleRoute } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { editorialSampleCohort, admittedEditorialSamplePolicyContext } from './editorial-sample-policy-cohort.js';
@@ -22,16 +24,58 @@ export const seoPlanningDigestListShape = {
   limit: z.number().int().min(1).max(100).default(50)
 };
 
+type ScopePhase='digest_read'|'digest_decode'|'scope_verify'|'task_query'|'alias_check'|'digest_finish';
+const noScopeTrace=(_phase:ScopePhase)=>{};
+const noHistoricalDigest=(_digest:Record<string,unknown>)=>{};
 export async function seoPlanningDigestGet(input: unknown) {
   const { siteId, editorialWorklist } = z.object(seoPlanningDigestGetShape).strict().parse(input);
-  // Only the explicit interactive worklist read gets one shared elapsed budget.
-  // No new read or retry: both existing read-only operations share this signal.
-  const scopeSignal=editorialWorklist===true?AbortSignal.timeout(60_000):undefined;
+  if(editorialWorklist!==true)return readPlanningDigest(siteId,false,undefined,noScopeTrace,noHistoricalDigest);
+  // Same one shared elapsed budget and signal: a hard completion fallback
+  // never grants a retry or allows late I/O to continue into another read.
+  const scopeSignal=AbortSignal.timeout(60_000);
+  const started=performance.now(),durations:Partial<Record<ScopePhase,number>>={};
+  let phase:ScopePhase='digest_read',last=started,done=false,hardFallback=false;
+  let historicalDigest:Record<string,unknown>|undefined;
+  // Preserve the existing historical-only digest shape if the later scope
+  // hangs. Detach its top-level object before any scoped result is assigned;
+  // a late completion cannot mutate this fallback into fresh ownership proof.
+  const retainHistorical=(digest:Record<string,unknown>)=>{if(!done)historicalDigest={...digest};};
+  const trace=(next:ScopePhase)=>{
+    if(done)return;
+    const at=performance.now();durations[phase]=(durations[phase]??0)+Math.round(at-last);
+    phase=next;last=at;
+  };
+  const unavailable=()=>{
+    hardFallback=true;markEditorialScopeHardTimeout(scopeSignal);
+    const reason=phase==='digest_read'||phase==='digest_decode'?'digest_timeout':phase==='alias_check'?'scope_or_alias':'query_timeout';
+    const editorialWorklist={status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
+      ...(reason==='scope_or_alias'?{scopeDiagnostic:'deadline' as const}:{})};
+    return historicalDigest?{...historicalDigest,editorialWorklist}:{siteId,status:'unavailable' as const,editorialWorklist};
+  };
+  let outcome:'error'|'available'|'unavailable'|'no_worklist'='error';
+  try{
+    let result=await settleEditorialScope(scopeSignal,()=>readPlanningDigest(siteId,true,scopeSignal,trace,retainHistorical),unavailable);
+    // Never accept a late positive scope, even if an underlying implementation
+    // managed to resolve after cancellation but before the completion grace.
+    if(scopeSignal.aborted&&(result?.editorialWorklist?.status==='site_tasks_verified'||result?.editorialWorklist?.status==='digest'))result=unavailable();
+    outcome=result?.editorialWorklist?.status==='site_tasks_verified'||result?.editorialWorklist?.status==='digest'?'available':
+      result?.editorialWorklist?.status==='unavailable'?'unavailable':'no_worklist';
+    return result;
+  }finally{
+    const at=performance.now();durations[phase]=(durations[phase]??0)+Math.round(at-last);done=true;
+    // Bounded diagnostic only: no raw document, URL, request, credentials,
+    // task identity or upstream error. Does not affect the returned result.
+    try{console.info(JSON.stringify({event:'editorial_scope_timing',siteKey:createHash('sha256').update(siteId).digest('hex').slice(0,12),
+      phase,elapsedMs:Math.round(at-started),phaseMs:durations,hardFallback,signalAborted:scopeSignal.aborted,outcome}));}catch{}
+  }
+}
+
+async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeSignal:AbortSignal|undefined,trace:(phase:ScopePhase)=>void,retainHistorical:(digest:Record<string,unknown>)=>void){
   let readingDigest=true;
   try {
     const path=`/seoPlanningDigests/${siteId}`;
     const doc = scopeSignal?await firestoreEditorialScopeRead(path,undefined,scopeSignal):await firestore(path);
-    readingDigest=false;
+    readingDigest=false;trace('digest_decode');
     const digest = decode(doc);
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
@@ -45,22 +89,25 @@ export async function seoPlanningDigestGet(input: unknown) {
           return names.length>0&&names.every(name=>name.startsWith(expectedParent)&&
             /^[^/]+$/.test(name.slice(expectedParent.length)));
         };
+        retainHistorical(digest);trace('scope_verify');
         digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
-          body=>{
+          async body=>{
             const init={method:'POST',body:JSON.stringify(body)};
-            taskQueryInit=init;
-            return firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);
+            taskQueryInit=init;trace('task_query');
+            const rows=await firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);trace('scope_verify');return rows;
           },Date.now(),digest.repository,async(source,scope,names,report)=>{
             // No extra DB call: bind the complete task snapshot to the actual
             // routed project/database before a single read-only alias probe.
             if(!proveTaskParent(names))return null;
+            trace('alias_check');
             try{
               scopeSignal!.throwIfAborted();
               report('alias_source_unproven');
               const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
               return await verifyLivePagesAliasScope(source,scope,scopeSignal!,report);
-            }finally{if(scopeSignal!.aborted)report('deadline');}
+            }finally{if(scopeSignal!.aborted)report('deadline');trace('scope_verify');}
           },proveTaskParent);
+        trace('digest_finish');
         // The context is optional, derived only in this existing authenticated
         // scoped response. Empty cohort produces no new output or read. Use
         // every actual persisted field for the capacity proof (decode() omits
