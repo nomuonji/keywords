@@ -1,0 +1,194 @@
+// Synthetic-only, no connectors, no private article/Task/evidence, no I/O writes.
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {runDraftWorklist,runResumedDraftWorklist,preflightResumedDraftWorklist} from './editorial-draft-worklist-cli.js';
+import {replayArchivedOrdinaryUnmet,currentResumedEditingSample,editingWorkReceipt} from '../packages/commands/src/editorial-draft-worklist.js';
+import {verifyHistoricalResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
+import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
+import {prepareDirectReceipt,prepareResumedDirectReceipt,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
+const now=Date.now(),ts=(offset:number)=>new Date(now+offset).toISOString(),sha=(s:string)=>createHash('sha256').update(s).digest('hex');
+const blob=(s:string)=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
+const origin='https://fixture.antonbase.com',url=origin+'/articles/resume-unit/',repo='fixture-owner/fixture-repo',siteId='fixture-site',id='synthetic-resume-task',articleId='synthetic-article';
+const actor='synthetic-fixture-worker',path='content/synthetic.md',baseSha='a'.repeat(40),original='Original synthetic publication text only. '.repeat(110).trim();
+const source={siteId,repository:repo,canonicalUrl:url,origin,path,baseSha,blobSha:blob(original),sourceBytes:original,publicFullSha:sha(original),publicExcerptSha:sha(original),publicSamplePolicyVersion:'full-article-if-fits-v3' as const,bodyExtractorVersion:null,publicSourceConfirmed:true as const};
+const row={url,valueRisk:.3,claimRisk:.14,observedAt:ts(-1000000),fullSha:source.publicFullSha,excerptSha:source.publicExcerptSha};
+const observation={observedAt:row.observedAt,excerptSha:row.excerptSha,sourceFullSha:row.fullSha,sourceRevision:baseSha};
+const env=(request:any,response:any,receivedAt:string)=>({request,rawResponse:{content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response,isError:false},receivedAt});
+const sync=(e:any)=>e.rawResponse.content[0].text=JSON.stringify(e.rawResponse.structuredContent);
+const initial:any={id,siteId,repo,taskType:'revise',targetUrls:[url],articleIds:[articleId],acceptanceChecks:[],dedupeKey:'synthetic-only',status:'ready',revision:1,
+  executionClaim:null,gitOperationCheckpoint:null,gitOperationCheckpointRequired:true,deliveryHandoff:{state:'none',branch:null,headSha:null,baseSha:null,prNumber:null,prUrl:null,handedOffAt:null,updatedAt:null,lastError:'',validationSummary:''},
+  deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null,productionUrl:url,detail:'fixture only'},
+  resultCommitSha:null,completedAt:null,createdAt:ts(-900000),updatedAt:ts(-900000),history:[{event:'ready',actor,detail:'Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.',at:ts(-900000)}],
+  title:'Synthetic',rationale:'Synthetic test only',evidence:['Synthetic fixture only'],priority:'high',createdBy:actor};
+const create=env(Object.fromEntries(['id','siteId','repo','taskType','targetUrls','articleIds','acceptanceChecks','dedupeKey','title','rationale','evidence','priority','createdBy'].map(k=>[k,initial[k]])),initial,ts(-899000));
+const claim=(before:any,runId:string,offset:number)=>{
+ const at=ts(offset),expiresAt=ts(offset+120*60000),t={...before,status:'in_progress',revision:before.revision+1,updatedAt:at,
+ executionClaim:{runId,actor,claimedAt:at,heartbeatAt:at,expiresAt},history:[...before.history,{event:'worker_claimed',actor,at,detail:'Claimed execution with ephemeral run '+runId+'; lease expires '+expiresAt+'.'}]};
+ return env({id,expectedRevision:before.revision,actor,runId,leaseMinutes:120},t,ts(offset+100));
+};
+const oldClaim=claim(initial,'fixture-only-old-run',-890000);
+const inputFor=(task:any,body:string,prior:any[])=>{
+ const candidateBytes='Synthetic immutable source for '+body,version={siteId,taskId:id,canonicalUrl:url,origin,revision:blob(candidateBytes),workerRun:task.executionClaim.runId};
+ const input:any={version,source:observation,basis:'source_text',nonSensitive:true,finalText:body,sourceProof:{version,completeInPublicationOrder:true,publicArticleConfirmed:true,rawTextSha:sha(body),fullSha:sha(body)},
+ currentTask:task,expectedTaskRevision:task.revision,workerActor:actor,normalReviewSource:row,normalPriorAttempts:prior};
+ return {input,candidate:{version,rawArtifactSha:sha(body),sourcePath:path,sourceBytes:candidateBytes,artifactConfirmedFromSource:true}};
+};
+const body=(n:number)=>('Synthetic distinct candidate number '+n+' for local tests only. ').repeat(100).trim();
+const nativeResponse=(request:any,valueRisk:number)=>({mode:'advisory',model:'@cf/cloudflare/clef-flash',advisoryOnly:true,cached:false,inputTokens:100,estimatedNeurons:100*3455/1000000,check:'editorial_quality_check',rubricVersion:'reader-value-v3',primaryRisk:'valueRisk',...(request.samplePolicyVersion?{samplePolicyVersion:request.samplePolicyVersion}:{}),results:[{valueRisk,claimRisk:.1}]});
+const missed=(input:any,output:any,offset:number,ready:boolean)=>{
+ const response=nativeResponse(output.request,.27),native=env(output.request,response,ts(offset)),recordInput={...input,request:output.request,response};
+ const old=input.currentTask,event={actor,event:'editorial_review_unmet',detail:'Synthetic unmet receipt only'},at=ts(offset+1000);
+ const t={...old,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
+    executionClaim:ready?null:{...old.executionClaim,heartbeatAt:at,expiresAt:ts(offset+1000+120*60000)},history:[...old.history,{...event,at}]};
+ const cas=env({id,expectedRevision:old.revision,claimRunId:old.executionClaim.runId,appendHistory:event,...(ready?{status:'ready'}:{})},t,ts(offset+1100));
+ return {sampleInput:input,sampleOutput:output,native,recordInput,recordOutput:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'},recordReceivedAt:ts(offset+100),cas};
+};
+const first=inputFor(oldClaim.rawResponse.structuredContent,body(1),[]),oldSample:any=runDraftWorklist('sample',first.input);
+assert.ok(oldSample.request);
+const oldAttempt=missed(first.input,oldSample,-880000,true);
+assert.deepEqual(runDraftWorklist('record',oldAttempt.recordInput),oldAttempt.recordOutput);
+const oldSettled=oldAttempt.cas.rawResponse.structuredContent;
+const snapshot=(rows:any[],offset:number)=>({version:'verified-site-task-snapshot-v1',siteId,repository:repo,sourceCapturedAt:ts(-950000),taskReadTime:ts(offset),taskCount:rows.length,purpose:'task_list_projection_only',rows});
+const scope=(rows:any[],offset:number)=>({snapshot:snapshot(rows,offset),knownOwnedPaths:[],ownershipScopeInspected:true,pathAndIdentityProofComplete:true,registryConfirmed:true,noConflictingRefOrPr:true,exactCurrentInventoryObserved:true});
+const own={taskId:id,status:'ready',targetUrls:[url],articleIds:[articleId],targetScope:'same_origin',recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,checkpoint:{state:'none'},claimState:'none',handoffState:'none',heldTargets:true,protectedScope:true,requiresPathProof:true,requiresIdentityProof:true};
+const archive:any={initialReady:create,claim:oldClaim,attempts:[oldAttempt],source,ownerScope:scope([],-910000)};
+const replay=(i:any,at:number,n:0|1)=>replayArchivedOrdinaryUnmet(i,at,n,verifyGeneratedPage);
+assert.equal(verifyHistoricalResumeEvidence(archive,replay),true);
+const archiveActive=missed(first.input,oldSample,-880000,false);
+archiveActive.cas.request.status='in_progress';
+const archivedTask=archiveActive.cas.rawResponse.structuredContent,releaseAt=ts(-870000),releaseEvent={actor,event:'ready',detail:'Synthetic settled separate release'};
+const separateReady={...archivedTask,status:'ready',revision:archivedTask.revision+1,updatedAt:releaseAt,executionClaim:null,history:[...archivedTask.history,{...releaseEvent,at:releaseAt}]};
+const release=env({id,expectedRevision:archivedTask.revision,claimRunId:archivedTask.executionClaim.runId,status:'ready',appendHistory:releaseEvent},separateReady,ts(-869900));
+assert.equal(verifyHistoricalResumeEvidence({...archive,attempts:[archiveActive],release},replay),true);
+// Real renderer contract is reused, not substituted by a fabricated source-text sample.
+const renderedInput:any={...first.input,basis:'rendered_html',finalHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+body(1)+'</p></article></body></html>'};
+delete renderedInput.finalText;delete renderedInput.sourceProof;
+const renderedSample:any=runDraftWorklist('sample',renderedInput);assert.ok(renderedSample.request);
+assert.equal(verifyHistoricalResumeEvidence({...archive,attempts:[missed(renderedInput,renderedSample,-880000,true)]},replay),true);
+// Archive V1 output is a checked request summary, never a Sample/receipt.
+const v1Input:any={...renderedInput,finalHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+body(1).repeat(10)+'</p></article></body></html>'};
+const v1Sample:any=runDraftWorklist('sample',v1Input);assert.equal(v1Sample.candidateSamplePolicyVersion,'bounded-excerpt-v1');
+const v1Miss=missed(v1Input,v1Sample,-880000,true),v1Replay:any=replayArchivedOrdinaryUnmet(v1Miss.recordInput,Date.parse(v1Miss.native.receivedAt),0,verifyGeneratedPage);
+assert.ok(v1Replay?.proof);assert.equal(v1Replay.sample,undefined);assert.equal(v1Replay.proof.excerpt,undefined);assert.equal(v1Replay.proof.fullSha,undefined);assert.equal(v1Replay.proof.candidateSamplePolicyVersion,undefined);
+const unauthorizedPositive=nativeResponse(v1Sample.request,.1);
+assert.equal(editingWorkReceipt({version:v1Input.version,source:v1Input.source,sample:v1Replay.proof,request:v1Sample.request,response:unauthorizedPositive}),null);
+const legacyDispatch:any=runDraftWorklist('dispatch',{siteId,active:[row],current:[{...v1Input,state:'awaiting_release',review:v1Replay.proof,request:v1Sample.request,response:unauthorizedPositive}]});
+assert.equal(legacyDispatch.counts.passedAwaitingRelease,0);
+const coherent=structuredClone(archive);
+const future=ts(1000);
+const changeFirstHistory=(t:any)=>{t.history[0].at=future;};
+changeFirstHistory(coherent.initialReady.rawResponse.structuredContent);sync(coherent.initialReady);
+changeFirstHistory(coherent.claim.rawResponse.structuredContent);sync(coherent.claim);
+changeFirstHistory(coherent.attempts[0].sampleInput.currentTask);changeFirstHistory(coherent.attempts[0].recordInput.currentTask);
+changeFirstHistory(coherent.attempts[0].cas.rawResponse.structuredContent);sync(coherent.attempts[0].cas);
+assert.equal(verifyHistoricalResumeEvidence(coherent,replay),false);
+const archivedBad=[
+ (x:any)=>delete x.claim.receivedAt,(x:any)=>delete x.attempts[0].native.receivedAt,(x:any)=>delete x.attempts[0].cas.receivedAt,
+ (x:any)=>x.attempts[0].native.receivedAt=ts(-890500),(x:any)=>x.attempts[0].native.rawResponse.content[0].text='{}',
+ (x:any)=>{x.attempts[0].native.rawResponse.structuredContent.cached=true;sync(x.attempts[0].native);},
+ (x:any)=>x.attempts[0].recordInput.response.results[0].valueRisk=.1,
+ (x:any)=>x.attempts[0].sampleOutput.fullSha='f'.repeat(64),(x:any)=>x.attempts[0].sampleOutput.extra='unknown',
+ (x:any)=>{x.initialReady.rawResponse.structuredContent.history[0].at=ts(1000);sync(x.initialReady);},(x:any)=>x.attempts[0].recordReceivedAt=ts(-910000),
+ (x:any)=>x.source.sourceBytes+='mutated',(x:any)=>x.ownerScope.pathAndIdentityProofComplete=false,
+ (x:any)=>{x.attempts[0].cas.rawResponse.structuredContent.gitOperationCheckpoint={phase:'refused'};sync(x.attempts[0].cas);},
+ (x:any)=>{x.attempts[0].cas.rawResponse.structuredContent.history.at(-1).event='authorization_denied';sync(x.attempts[0].cas);},
+ (x:any)=>x.attempts[0].cas.request.expectedRevision=1,
+ (x:any)=>x.attempts.push(structuredClone(x.attempts[0]))
+];
+for(const change of archivedBad){const x=structuredClone(archive);change(x);assert.equal(verifyHistoricalResumeEvidence(x,replay),false);}
+const newClaim=claim(oldSettled,'fixture-only-new-run',-45000);
+const lastPrior={fullSha:oldSample.fullSha,excerptSha:oldSample.excerptSha,request:oldAttempt.native.request,response:oldAttempt.native.rawResponse.structuredContent};
+const next=inputFor(newClaim.rawResponse.structuredContent,body(2),[lastPrior]);
+const baseEvidence:any={historical:archive,live:{ready:env({id},oldSettled,ts(-46000)),claim:newClaim,attempts:[],source,sourceReceivedAt:ts(-49000),ownerScope:scope([own],-48000),
+ publicArtifact:{url,status:200,inventoryCanonicalMatch:true,contentType:'text/html; charset=utf-8',xRobots:null,rawHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>',rawSha:sha('<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>'),receivedAt:ts(-48500)},
+ optimization:env({siteId,targetUrl:url},{site:{id:siteId,repository:repo,productionUrl:origin+'/',status:'active'},articleId,targetUrl:url.replace(/\/$/,''),scope:'article',articleTrackingAvailable:true,changeAllowed:true,activeOptimization:null,cooldownUntil:null},ts(-47500)),actualAuthorizedRunner:actor,noPriorDenialOrUncertainWrite:true,newValueEvidence:'Synthetic-only distinct user decision test',independentQaConfirmed:true,candidate:next.candidate}};
+assert.equal(preflightResumedDraftWorklist(archive,baseEvidence.live).state,'resume_claim_proposal_only');
+assert.equal(preflightResumedDraftWorklist(archive,{...baseEvidence.live,sourceReceivedAt:ts(-900000)}).state,'needs_rewrite_or_review');
+const resumed:any=runResumedDraftWorklist('sample',next.input,baseEvidence);assert.ok(resumed.request);
+const unchanged=inputFor(newClaim.rawResponse.structuredContent,original,[lastPrior]),unchangedEvidence=structuredClone(baseEvidence);unchangedEvidence.live.candidate=unchanged.candidate;
+assert.equal((runResumedDraftWorklist('sample',unchanged.input,unchangedEvidence) as any).request,undefined);
+assert.equal((runDraftWorklist('sample',next.input) as any).request,undefined); // old single-claim gate unchanged
+assert.throws(()=>runDraftWorklist('resume',next.input));
+assert.equal(preflightFreshDelivery({task:oldSettled,observed:{authorizedRunnerObserved:true,noPriorDenialOrUncertainWrite:true}}).status,'blocked');
+const liveBad=[
+ (x:any)=>delete x.live.claim,(x:any)=>delete x.live.ready.receivedAt,(x:any)=>delete x.live.claim.receivedAt,
+ (x:any)=>x.live.claim.request.runId=oldClaim.request.runId,(x:any)=>x.live.source.baseSha='f'.repeat(40),
+ (x:any)=>x.live.sourceReceivedAt=ts(-900000),(x:any)=>x.live.ownerScope.snapshot.taskReadTime=ts(-900000),
+ (x:any)=>x.live.ownerScope.knownOwnedPaths=[path],(x:any)=>x.live.ownerScope.knownOwnedPaths=['content'],
+ (x:any)=>x.live.ownerScope.snapshot.rows[0].recordedRefusal=true,(x:any)=>x.live.ownerScope.snapshot.rows[0].checkpoint={state:'unknown'},
+ (x:any)=>{x.live.ownerScope.snapshot.rows.push({...own,taskId:'other',targetUrls:[url.replace(/\/$/,'')]});x.live.ownerScope.snapshot.taskCount++;},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.changeAllowed=false;sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.cooldownUntil=ts(1000);sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.repository='other/repo';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.status='paused';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url+'?private=true';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url.replace('https://','https://user:pass@');sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url+'#other';sync(x.live.optimization);},
+ (x:any)=>{x.live.publicArtifact.rawHtml+='tampered';},(x:any)=>x.live.publicArtifact.xRobots='noindex',
+ (x:any)=>delete x.live.publicArtifact.xRobots,(x:any)=>x.live.publicArtifact.inventoryCanonicalMatch=false,(x:any)=>x.live.publicArtifact.status=302,(x:any)=>x.live.publicArtifact.url='https://foreign.test/x/',
+ (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace(url,'https://other.antonbase.com/x/');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('</head>','<meta name="robots" content="noindex"></head>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ ...['<meta name=robots content=noindex>','<meta name="googlebot" content="noindex">','<meta name="robots" content="none">','<meta name="GoogleBot-News" content="follow,NO&#73;NDEX">','<meta name=bingbot content=none>','<meta http-equiv="X-Robots-Tag" content="noindex">'].map(meta=>(x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('</head>',meta+'</head>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);}),
+ (x:any)=>x.live.publicArtifact.receivedAt=ts(-900000),
+ (x:any)=>x.live.ownerScope.snapshot.taskReadTime=ts(-1000),
+ (x:any)=>x.live.optimization.receivedAt=ts(-900000),(x:any)=>x.live.optimization.receivedAt=ts(-1000),
+ (x:any)=>x.live.ownerScope.snapshot.rows[0].articleIds=['mismatched'],
+ (x:any)=>delete x.live.optimization.receivedAt,(x:any)=>x.live.independentQaConfirmed=false,(x:any)=>x.live.candidate.sourceBytes+='changed',
+ (x:any)=>x.live.candidate.artifactConfirmedFromSource=false,(x:any)=>x.live.noPriorDenialOrUncertainWrite=false,
+ (x:any)=>x.live.newValueEvidence='',(x:any)=>x.live.claim.rawResponse.structuredContent.executionClaim.expiresAt=ts(-1)
+];
+for(const change of liveBad){const x=structuredClone(baseEvidence);change(x);assert.equal((runResumedDraftWorklist('sample',next.input,x) as any).request,undefined);}
+const miss=missed(next.input,resumed,-40000,false);
+const missEvidence=structuredClone(baseEvidence);missEvidence.live.candidate.native=miss.native;
+assert.deepEqual(runResumedDraftWorklist('record',miss.recordInput,missEvidence),miss.recordOutput);
+const pending=miss.cas.rawResponse.structuredContent;
+const thirdPrior=[lastPrior,{fullSha:resumed.fullSha,excerptSha:resumed.excerptSha,request:miss.native.request,response:miss.native.rawResponse.structuredContent}];
+const third=inputFor(pending,body(3),thirdPrior);
+const e=structuredClone(baseEvidence);e.live.attempts=[miss];e.live.candidate=third.candidate;
+const sample:any=runResumedDraftWorklist('sample',third.input,e);assert.ok(sample.request);
+const badLease=structuredClone(e);badLease.live.attempts[0].cas.rawResponse.structuredContent.executionClaim.expiresAt=ts(179*60000);sync(badLease.live.attempts[0].cas);
+assert.equal((runResumedDraftWorklist('sample',third.input,badLease) as any).request,undefined);
+const passResponse=nativeResponse(sample.request,.149),record={...third.input,request:sample.request,response:passResponse};
+assert.equal((runResumedDraftWorklist('record',record,e) as any).state,'needs_rewrite_or_review');
+const preview=currentResumedEditingSample(record,e,verifyGeneratedPage)!;
+assert.ok(preview);assert.equal(editingWorkReceipt({version:record.version,source:record.source,sample:preview,request:record.request,response:record.response}),null);
+e.live.candidate.native=env(sample.request,passResponse,ts(-30000));
+assert.equal((runResumedDraftWorklist('record',record,e) as any).state,'editorial_pass_pending_release');
+assert.equal((runResumedDraftWorklist('dispatch',record,e) as any).state,'resume_release_proposal_only');
+const witnessed=currentResumedEditingSample(record,e,verifyGeneratedPage)!;
+assert.ok(editingWorkReceipt({version:record.version,source:record.source,sample:witnessed,request:record.request,response:record.response}));
+assert.equal(editingWorkReceipt({version:record.version,source:record.source,sample:witnessed,request:record.request,response:{...record.response,results:[{valueRisk:.01,claimRisk:.05}]}}),null);
+for(const response of [{...passResponse,cached:true},{...passResponse,model:'unbound-provider'},{...passResponse,results:[{valueRisk:.1,claimRisk:.1}]}]){
+ assert.notEqual((runResumedDraftWorklist('record',{...record,response},e) as any).state,'editorial_pass_pending_release');
+}
+const start:any={task:pending,claimRunId:newClaim.request.runId,stage:'started',reviewInput:record,evidence:e,stageProofs:[],
+ observed:{noPriorDenialOrUncertainWrite:true,baseSha,paths:[path],transport:'prepared',verifiedCandidateBlobSha:third.input.version.revision,note:'Synthetic direct checkpoint only'}};
+assert.throws(()=>prepareDirectReceipt(start)); // no fresh flag
+const startArgs:any=await prepareResumedDirectReceipt(start);
+assert.ok(startArgs.gitOperationCheckpoint.detail.startsWith('Direct-Repo-Batch: v1\nVerified same-task editorial resume: v1\n'));
+assert.equal(startArgs.expectedRevision,pending.revision);
+assert.equal(startArgs.gitOperationCheckpoint.paths[0],path);
+await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.observed,authorizedFreshDirectTask:true}}));
+await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.observed,verifiedCandidateBlobSha:'e'.repeat(40)}}));
+async function syntheticCheckpoint(before:any,args:any){
+ await new Promise(r=>setTimeout(r,10));
+ const at=new Date().toISOString(),t={...before,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
+ executionClaim:{...before.executionClaim,heartbeatAt:at,expiresAt:new Date(Date.parse(at)+120*60000).toISOString()}};
+ return env(args,t,at);
+}
+const startReceipt=await syntheticCheckpoint(pending,startArgs),started=startReceipt.rawResponse.structuredContent,head='b'.repeat(40);
+const intent:any={...start,task:started,stage:'handoff_intent',stageProofs:[{stage:'started',observed:start.observed,receipt:startReceipt}],
+ observed:{noPriorDenialOrUncertainWrite:true,verifiedHeadSha:head,verifiedParentSha:baseSha,verifiedChangedPaths:[path],verifiedCompleteTreeAndBlobs:true,verifiedCandidateBlobSha:third.input.version.revision,note:'Synthetic intent only'}};
+const intentArgs:any=await prepareResumedDirectReceipt(intent);assert.equal(intentArgs.gitOperationCheckpoint.headSha,head);
+await assert.rejects(prepareResumedDirectReceipt({...intent,stageProofs:[]}));
+const invalid=structuredClone(intent);delete invalid.stageProofs[0].receipt.receivedAt;await assert.rejects(prepareResumedDirectReceipt(invalid));
+const intentReceipt=await syntheticCheckpoint(started,intentArgs),intended=intentReceipt.rawResponse.structuredContent,merge='c'.repeat(40),prUrl='https://github.com/'+repo+'/pull/1';
+const finish:any={...intent,task:intended,stage:'handed_off',stageProofs:[...intent.stageProofs,{stage:'handoff_intent',observed:intent.observed,receipt:intentReceipt}],
+ observed:{noPriorDenialOrUncertainWrite:true,pr:{number:1,merged:true,state:'closed',html_url:prUrl,head:{sha:head,ref:'seo/'+id,repo:{full_name:repo}},base:{ref:'main',repo:{full_name:repo}},merge_commit_sha:merge,merged_at:new Date().toISOString()},
+ verifiedDefaultBranch:'main',verifiedBaseBeforeMerge:baseSha,verifiedMainContainsMergeSha:merge,verifiedMergedFileBytes:true,verifiedMergedCandidateBlobSha:third.input.version.revision,verifiedRequiredChecksAndReleaseConditions:true,note:'Synthetic merge-only preview'}};
+const done:any=await prepareResumedDirectReceipt(finish);
+assert.equal(done.resultCommitSha,merge);assert.equal(done.status,'completed');assert.equal(done.deploymentVerification,undefined);
+await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedRequiredChecksAndReleaseConditions:false}}));
+await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedMergedCandidateBlobSha:'e'.repeat(40)}}));
+assert.throws(()=>prepareDirectReceipt({...intent,observed:{...intent.observed,authorizedFreshDirectTask:true}})); // distinct tag
+console.log('Synthetic one-settled-run resume: archived proof + new live claim, iterative miss, exact native pass, dispatch/direct start+intent+merge preview, negative source/owner/refusal/claim/receipt paths. No connector or publication.');

@@ -1,4 +1,5 @@
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { checkResumedEditingBinding,matchingResumedNative,type TrustedResumeEvidence } from './editorial-resume-evidence.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { articleRoute, canonicalKey, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
@@ -104,8 +105,8 @@ function boundAcceptance(input:any,verify?:AcceptanceVerifier):boolean {
 
 // Check facts from an already-authorized caller's CURRENT canonical task read.
  // An stdin envelope cannot authenticate the caller or establish a service role.
-function activeSourceAssignment(input:any,expiredOnly=false):Assignment|null {
- const t=input.currentTask,v=input.version,c=t?.executionClaim,cp=t?.gitOperationCheckpoint,now=Date.now();
+function activeSourceAssignment(input:any,expiredOnly=false,now=Date.now()):Assignment|null {
+ const t=input.currentTask,v=input.version,c=t?.executionClaim,cp=t?.gitOperationCheckpoint;
  if(!t||t.id!==v.taskId||t.siteId!==v.siteId||!Array.isArray(t.targetUrls)||!t.targetUrls.includes(v.canonicalUrl)
     ||t.status!=='in_progress'||!Number.isSafeInteger(t.revision)||t.revision<1||t.revision!==input.expectedTaskRevision
     ||!Array.isArray(t.history)||t.history.some((h:any)=>typeof h?.event!=='string')||hasRecordedSeoTaskRefusal(t)
@@ -140,8 +141,8 @@ function activeSourceAssignment(input:any,expiredOnly=false):Assignment|null {
 // Both V2 editing bases and frozen V1 use the stronger current-task guard.
 // Ordinary V1 remains byte compatible. Canonical scope, terminal fields and
 // no-refusal are required before accepting a new-policy assignment.
-function strictAssignment(input:any):Assignment|null {
- const a=activeSourceAssignment(input),t=input?.currentTask,v=input?.version;
+function strictAssignment(input:any,now=Date.now()):Assignment|null {
+ const a=activeSourceAssignment(input,false,now),t=input?.currentTask,v=input?.version;
  if(!a||!v||![v.siteId,v.taskId,v.workerRun].every(x=>typeof x==='string'&&x.trim()===x&&x.length)||
     typeof v.revision!=='string'||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)||
     t.completedAt!==null||t.resultCommitSha!==null||t.deploymentVerification?.status!=='pending'||
@@ -164,7 +165,7 @@ const verifiedMixedDispatch=new WeakMap<Sample,{version:Version;review:WorkerDra
 // A local worker attestation, not proof that a caller is the active worker. The
 // coordinator must separately obtain the real current version/claim and an
 // independently resolved source snapshot; do not populate these from the receipt.
-function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1):Sample|null {
+function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1,now=Date.now()):Sample|null {
  const v=input?.version;
  if(!v||typeof v.canonicalUrl!=='string'||typeof v.origin!=='string'||input.nonSensitive!==true||publicArticleUrl(v.canonicalUrl,v.origin)!==v.canonicalUrl||articleRoute(v.canonicalUrl)==='utility')return null;
  if(expiredOnly&&input.basis!=='source_text')return null;
@@ -176,7 +177,7 @@ function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_
  // These known article boundaries are established by the actual renderer,
  // not a hand-prepared plain-text excerpt or an older unmarked raw source.
  if(requiresRenderedSource(requiredPublicExtractorVersion(v.canonicalUrl)))return null;
- const p=input.sourceProof, txt=input.finalText, assignment=activeSourceAssignment(input,expiredOnly);
+ const p=input.sourceProof, txt=input.finalText, assignment=activeSourceAssignment(input,expiredOnly,now);
  if(!assignment)return null;
  if(!p?.version||!same(v,p.version)||![v.siteId,v.taskId,v.workerRun].every(id=>typeof id==='string'&&id.trim())||!/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v.revision)
     ||p.completeInPublicationOrder!==true||p.publicArticleConfirmed!==true||Buffer.byteLength(txt)>500000
@@ -191,9 +192,11 @@ function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_
 // Like the legacy worker path, this is not an authentication or publication authority. A caller cannot select a window.
 const verifiedOrdinaryEdit=new WeakMap<Sample,{version:Version;source:Source;row:SourceRow;repository:string;artifactSha:string}>();
 const verifiedOrdinaryDispatch=new WeakMap<Sample,{version:Version;row:SourceRow;review:WorkerDraftReview}>();
-function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=false):Sample|null {
+// A resumed sample is still only a preview until the actual new invocation is independently bound.
+const verifiedResumedNative=new WeakMap<Sample,{request:unknown;response:unknown}|null>();
+function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=false,proven?:{now:number;priorClaimCount:number}):Sample|null {
  const v=input?.version,t=input?.currentTask,source=input?.source,row=input?.normalReviewSource as SourceRow|undefined;
- const a=v?strictAssignment(input):null,p=sourcePolicy(source);
+ const a=v?strictAssignment(input,proven?.now):null,p=sourcePolicy(source);
  if(!a||!v||!t||!row||!source||row.url!==v.canonicalUrl||!risk(row.valueRisk)||row.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||!risk(row.claimRisk)||
     (p!==CLEF_SAMPLE_POLICY_V1&&p!==CLEF_SAMPLE_POLICY_V3)||!exactSource(source,row)||!immutableRevision(source.sourceRevision)||
     p===CLEF_SAMPLE_POLICY_V3&&row.fullSha!==row.excerptSha||typeof t.repo!=='string'||!/^[-.\w]+\/[-.\w]+$/.test(t.repo)||
@@ -203,7 +206,8 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
  if(dispatch)for(const event of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])ordinaryEvents.add(event);
  if(t.history.some((h:any)=>!ordinaryEvents.has(h.event)))return null;
  const claimEvents=t.history.filter((h:any)=>h?.event==='worker_claimed');
- if(claimEvents.length!==1||claimEvents[0].actor!==a.actor||typeof claimEvents[0].detail!=='string'||!claimEvents[0].detail.includes('run '+v.workerRun+';')||
+ const claimEvent=claimEvents.at(-1);
+ if(claimEvents.length!==1+(proven?.priorClaimCount??0)||claimEvent?.actor!==a.actor||typeof claimEvent?.detail!=='string'||!claimEvent.detail.includes('run '+v.workerRun+';')||
     t.history.some((h:any)=>typeof h.event==='string'&&/worker_reclaimed|recovery_|refused|review_required/i.test(h.event)))return null;
  const prior=input.normalPriorAttempts;
  if(!Array.isArray(prior)||prior.length>64)return null;
@@ -218,7 +222,7 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
  }
  const priorMissEvents=t.history.filter((h:any)=>h.actor===a.actor&&['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready'].includes(h.event));
  if(priorMissEvents.length>prior.length||!dispatch&&t.history.some((h:any)=>/editorial.*pass|clef.*pass/i.test(h.event)))return null;
- const ordinary=editingSample(input,false,CLEF_SAMPLE_POLICY_V1),full=editingSample(input,false,CLEF_SAMPLE_POLICY_V3);
+ const ordinary=editingSample(input,false,CLEF_SAMPLE_POLICY_V1,proven?.now),full=editingSample(input,false,CLEF_SAMPLE_POLICY_V3,proven?.now);
  if(!ordinary||!hex(ordinary.fullSha)||!hex(ordinary.excerptSha)||p===CLEF_SAMPLE_POLICY_V3&&!full)return null;
  const useFull=!!full&&(p===CLEF_SAMPLE_POLICY_V3||full.excerptSha!==ordinary.excerptSha);
  const chosen=useFull?full!:ordinary,policy=useFull?CLEF_SAMPLE_POLICY_V3:CLEF_SAMPLE_POLICY_V1;
@@ -229,6 +233,30 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
  const sample:Sample={...chosen,candidateSamplePolicyVersion:policy,assignment:Object.freeze({...a})};
  Object.freeze(sample);
  verifiedOrdinaryEdit.set(sample,{version:{...v},source:{...source},row:{...row},repository:t.repo,artifactSha:sha(raw)});
+ return sample;
+}
+
+
+// Only the historical verifier uses a captured actual invocation time. This
+// never yields an editorial pass: it replays the already saved native miss.
+export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:0|1,verify?:AcceptanceVerifier) {
+ const sample=ordinaryEditingSample(input,verify,false,{now:at,priorClaimCount});
+ if(!sample||!Number.isFinite(at)||!normalNative(candidatePolicy(sample)!,input.request,sample.excerpt,input.response)||
+    input.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)return null;
+ // Do not expose the verified Sample object (or its WeakMap registration) from historical replay.
+ return {proof:{archivedBasis:sample.basis??'rendered_html',archivedFullSha:sample.fullSha,archivedExcerptSha:sample.excerptSha,
+  expectedNativeRequest:editorialNativeRequest([sample.excerpt],candidatePolicy(sample)!),archivedCandidatePolicy:sample.candidateSamplePolicyVersion},
+  record:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'}};
+}
+
+// In-process, independently acquired connector evidence only; ordinary JSON
+// stdin cannot select this path. Historical replay never produces this binding.
+export function currentResumedEditingSample(input:any,evidence:TrustedResumeEvidence,verify?:AcceptanceVerifier):Sample|null {
+ const bound=checkResumedEditingBinding(evidence,input,(old,at,count)=>replayArchivedOrdinaryUnmet(old,at,count,verify));
+ if(!bound)return null;
+ const sample=ordinaryEditingSample(input,verify,false,{now:Date.now(),priorClaimCount:1});
+ if(!sample||sample.fullSha===evidence.live.source.publicFullSha||sample.excerptSha===evidence.live.source.publicExcerptSha)return null;
+ verifiedResumedNative.set(sample,matchingResumedNative(evidence,input)?{request:structuredClone(input.request),response:structuredClone(input.response)}:null);
  return sample;
 }
 
@@ -303,6 +331,10 @@ export function editingWorkReceipt(args:{version:Version; source:Source; sample:
  if(requiresRenderedSource(requiredExtractorVersion)&&(sample?.basis??'rendered_html')!=='rendered_html')return null;
  const policy=candidatePolicy(sample),marker=sourcePolicy(source);
  const ordinary=sample?verifiedOrdinaryEdit.get(sample):undefined;
+  if(sample&&verifiedResumedNative.has(sample)){
+    const witness=verifiedResumedNative.get(sample);
+    if(!witness||!isDeepStrictEqual(witness.request,request)||!isDeepStrictEqual(witness.response,response))return null;
+  }
   if(policy===null||marker===null||!ordinary&&(policy===CLEF_SAMPLE_POLICY_V3||policy===CLEF_SAMPLE_POLICY_V1&&marker!==CLEF_SAMPLE_POLICY_V1))return null;
   if(ordinary&&(!v||!same(v,ordinary.version)||!isDeepStrictEqual(source,ordinary.source)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())||!normalNative(policy,request,sample.excerpt,response)))return null;
   if(!ordinary&&Object.hasOwn(response??{},'samplePolicyVersion'))return null;

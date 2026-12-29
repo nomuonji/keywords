@@ -159,8 +159,12 @@ export function planFreshIntakeGroups(input) {
 }
 
 // "observed" is attested by the executing worker from external readbacks, not derived by this helper.
-export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()}) {
+export function prepareDirectReceipt(input) {
+  const {task:t,observed:o}=input;
   insist(t && o && o.authorizedFreshDirectTask===true && o.noPriorDenialOrUncertainWrite===true,'fresh authorized scope; stop after any denial/uncertain result');
+  return prepareDirectReceiptStages(input,startTag);
+}
+function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()},tag) {
   insist(t.status==='in_progress' && t.deliveryHandoff?.state==='none' && !t.recoveryRequired &&
     t.gitOperationCheckpointRequired===true && t.repo!=='nomuonji/moteru-lab' && !hasRecordedSeoTaskRefusal(t) &&
     !(t.history??[]).some(e=>/refus|denied|safety_write_rejected|authorization_denied/i.test(e.event)),'state, ownership, hold or refusal');
@@ -170,7 +174,7 @@ export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new
   insist(requiredNote(o.note),'concise verified evidence summary');
   const args={id:t.id,expectedRevision:t.revision,claimRunId};
   const prev=t.gitOperationCheckpoint;
-  const body=startTag+o.note;
+  const body=tag+o.note;
   for(const key of ['status','deliveryHandoff','gitOperationCheckpoint','appendHistory','runId','claimRunId','resultCommitSha','expectedRevision'])
     insist(!(key in o),'observations cannot override '+key);
   const cp=(phase,head)=>({...prev,phase,headSha:head,detail:body,updatedAt:now,paths:[...prev.paths]});
@@ -181,7 +185,7 @@ export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new
     return {...args,gitOperationCheckpoint:{phase:'started',runId:claimRunId,transport:o.transport,branch:'seo/'+t.id,
       baseSha:o.baseSha,headSha:null,paths:[...o.paths],detail:body,updatedAt:now}};
   }
-  insist(prev && prev.detail.startsWith(startTag) && prev.runId===claimRunId&&prev.branch==='seo/'+t.id&&full(prev.baseSha),'saved fresh same-run checkpoint: no adoption of an older task');
+  insist(prev && prev.detail.startsWith(tag) && prev.runId===claimRunId&&prev.branch==='seo/'+t.id&&full(prev.baseSha),'saved fresh same-run checkpoint: no adoption of an older task');
   insist(o.transport===undefined && o.paths===undefined && o.branch===undefined && o.baseSha===undefined,'do not override saved transport, paths, branch or base');
   if(stage==='handoff_intent'){
     insist(prev.phase==='started' && prev.headSha===null && full(o.verifiedHeadSha) && o.verifiedHeadSha!==prev.baseSha &&
@@ -200,8 +204,48 @@ export function prepareDirectReceipt({task:t,claimRunId,stage,observed:o,now=new
     o.verifiedMergedFileBytes===true&&o.verifiedRequiredChecksAndReleaseConditions===true,'verified original base, current main ancestry, final bytes and required checks');
   return {...args,status:'completed',resultCommitSha:p.merge_commit_sha,gitOperationCheckpoint:cp('handed_off',prev.headSha),
     deliveryHandoff:{state:'merged',branch:prev.branch,baseSha:prev.baseSha,headSha:prev.headSha,prNumber:n,prUrl:canonical,
-      validationSummary:mark+o.note,handedOffAt:now,lastError:'',updatedAt:now},
+      validationSummary:(tag===startTag?mark:tag)+o.note,handedOffAt:now,lastError:'',updatedAt:now},
     appendHistory:{actor:t.executionClaim.actor,event:'direct_repository_batch_merged',detail:o.note}};
+}
+
+
+// Explicit trusted in-process route only. The ordinary CLI never exposes
+// this mode, and no prior Task is relabelled as authorizedFreshDirectTask.
+// The actual server's unchanged Direct-Repo-Batch marker and receipt fields
+// are reused; the local sub-marker makes resume provenance non-interchangeable.
+const resumedTag=mark+'Verified same-task editorial resume: v1\n';
+export async function prepareResumedDirectReceipt({task,claimRunId,stage,observed,reviewInput,evidence,stageProofs}) {
+  const {runResumedDraftWorklist}=await import('./editorial-draft-worklist-cli.js');
+  const {verifyResumedCheckpointReceipt}=await import('../packages/commands/src/editorial-resume-evidence.js');
+  const {isDeepStrictEqual:equal}=await import('node:util');
+  const dispatch=runResumedDraftWorklist('dispatch',reviewInput,evidence);
+  insist(dispatch.state==='resume_release_proposal_only','current exact resume native pass and independent evidence required');
+  const source=evidence.live.source,revision=reviewInput.version.revision;
+  const validateObserved=(phase,o)=>{
+    insist(o&&o.noPriorDenialOrUncertainWrite===true&&!Object.hasOwn(o,'authorizedFreshDirectTask'),'resumed scope; do not use fresh flag; stop after any uncertain or denied operation');
+    if(phase==='started')
+      insist(o.baseSha===source.baseSha&&equal(o.paths,[source.path])&&o.verifiedCandidateBlobSha===revision,'exact independently confirmed resume source file, base and candidate blob');
+    if(phase==='handoff_intent')
+      insist(equal(o.verifiedChangedPaths,[source.path])&&o.verifiedCandidateBlobSha===revision,'exact same candidate blob in the verified tree');
+    if(phase==='handed_off')
+      insist(o.verifiedMergedCandidateBlobSha===revision,'exact candidate source blob at observed merge');
+  };
+  const stages=['started','handoff_intent','handed_off'],index=stages.indexOf(stage);
+  insist(index>=0&&Array.isArray(stageProofs)&&stageProofs.length===index,'exact prior same-run checkpoint receipt chain required');
+  let current=reviewInput.currentTask,after=Date.parse(evidence.live.candidate.native.receivedAt);
+  for(let i=0;i<index;i++){
+    const p=stageProofs[i],phase=stages[i];
+    insist(p?.stage===phase&&p.receipt?.request?.gitOperationCheckpoint?.phase===phase,'actual ordered checkpoint receipt required');
+    validateObserved(phase,p.observed);
+    const expected=prepareDirectReceiptStages({task:current,claimRunId,stage:phase,observed:p.observed,
+       now:p.receipt.request.gitOperationCheckpoint.updatedAt},resumedTag);
+    current=verifyResumedCheckpointReceipt(current,p.receipt,expected,after);
+    insist(current,'exact successful same-run checkpoint write and readback required');
+    after=Date.parse(p.receipt.receivedAt);
+  }
+  insist(equal(task,current)&&task.executionClaim?.runId===claimRunId,'actual latest same-run Task, no revision drift');
+  validateObserved(stage,observed);
+  return prepareDirectReceiptStages({task,claimRunId,stage,observed},resumedTag);
 }
 
 if (process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {

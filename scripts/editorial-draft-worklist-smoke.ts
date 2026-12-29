@@ -629,3 +629,6 @@ console.log('Current task/claim input: absent, expired, refused, different owner
  assert.equal(dispatch({...oldRec,review:{...oldReview,candidateSamplePolicyVersion:v2}},frozenContext).counts.passedAwaitingRelease,0);
  console.log('Fair sample-policy Phase E: default V1, trusted V2 source policy, exact fresh native, same-excerpt ban, private frozen V1 and current dispatch proof PASS.');
  }
+
+// Separate synthetic verified-resume regression; no production evidence.
+await import('./editorial-resume-smoke.js');

@@ -6,7 +6,8 @@ import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
 import {publicArticleUrl,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
 import {editorialNativeRequest,knownSamplePolicy} from '../packages/commands/src/editorial-sample-policy.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
-import {currentEditingSample,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
+import {matchingResumedNative,verifyResumePreflight,type TrustedResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
+import {currentEditingSample,currentResumedEditingSample,replayArchivedOrdinaryUnmet,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
 
 // Advisory local check, using the same already-read Task and complete version
 // handed to the ordinary sample command. It cannot attest owner authorization
@@ -104,6 +105,31 @@ export function runDraftWorklist(mode:string,input:any,context?:TrustedDraftPoli
  }
  throw Error('Use sample, record or dispatch.');
 }
+
+// This entry point is deliberately not a CLI mode. Only the independently
+// authorized caller that captured the connector envelopes may supply evidence.
+// Its dispatch is a single private release proposal, not queue departure.
+export function preflightResumedDraftWorklist(historical:TrustedResumeEvidence['historical'],current:Omit<TrustedResumeEvidence['live'],'claim'|'attempts'|'candidate'>){
+ return verifyResumePreflight(historical,current,(input,at,n)=>replayArchivedOrdinaryUnmet(input,at,n,verifyGeneratedPage))?
+ {state:'resume_claim_proposal_only',note:'Use the existing authorized ordinary claim; this is not a claim.'}:
+ {state:'needs_rewrite_or_review',reason:'verified_resume_evidence_unavailable'};
+}
+export function runResumedDraftWorklist(mode:'sample'|'record'|'dispatch',input:any,evidence:TrustedResumeEvidence){
+ const unavailable={state:'needs_rewrite_or_review',reason:'verified_resume_evidence_unavailable'};
+ if(!['sample','record','dispatch'].includes(mode))return unavailable;
+ const sample=currentResumedEditingSample(input,evidence,verifyGeneratedPage);
+ if(!sample)return unavailable;
+ const acceptance=sampleAcceptance(input);
+ if(acceptance?.status==='task_scope_unverified'||acceptance?.status==='local_generated_assertions_failed')return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
+ if(mode==='sample')return {basis:sample.basis??'rendered_html',fullSha:sample.fullSha,excerptSha:sample.excerptSha,
+   request:editorialNativeRequest([sample.excerpt],knownSamplePolicy(sample.candidateSamplePolicyVersion)!),candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion,...(acceptance?{acceptance}:{})};
+ if(!matchingResumedNative(evidence,input))return unavailable;
+ const review=editingWorkReceipt({version:input.version,source:input.source,sample,request:input.request,response:input.response});
+ if(!review)return {state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'};
+ return mode==='record'?{state:'editorial_pass_pending_release',review}:{state:'resume_release_proposal_only',review,
+   note:'Exact same-task new-run editorial pass. Not permission, publication, or queue departure.'};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{console.log(JSON.stringify(runDraftWorklist(process.argv[2]??'',JSON.parse(readFileSync(0,'utf8')))));}
  catch(e){console.error(e instanceof Error?e.message:'Invalid input');process.exitCode=1;}
