@@ -684,7 +684,7 @@ type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_rev
 const ownershipSnapshotMaxBytes=96*1024;
 type OwnershipCheckpoint={state:'none'|'unknown'}|{state:'recorded';phase:string;paths:string[]};
 type OwnershipRow={
-  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
+  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
   checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
   handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
 };
@@ -696,8 +696,14 @@ type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:stri
 type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'row_invalid'|'exception';validatedDocCount:number}|
   {reason:'size_limit';validatedDocCount:number;byteCount:number};
 type OwnershipSnapshotBuild=TaskOwnershipSnapshot|{reason:'scope_unconfirmed'}|{reason:'size_limit';byteCount:number}|null;
-function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number):OwnershipSnapshotBuild {
-  if(!site.repository||!checked.length||checked.length>=EDITORIAL_SCOPE_TASK_LIMIT)return {reason:'scope_unconfirmed'};
+type UnstartedAliasHold={name:string;task:any;rawFields:Record<string,unknown>;source:string;target:string};
+// An identity-only legacy lookup already held its single canonical URL in
+// the normal scoped queue. Export that row as *protected* provenance, not
+// as ordinary source ownership or a new release/claim. Preserve the actual
+// persisted source and the separately proved current canonical identity.
+function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number,aliasHold?:UnstartedAliasHold):OwnershipSnapshotBuild {
+  const rowCount=checked.length+(aliasHold?1:0);
+  if(!site.repository||!rowCount||rowCount>=EDITORIAL_SCOPE_TASK_LIMIT)return {reason:'scope_unconfirmed'};
   const origin=new URL(site.productionUrl).origin;
   const exactUrl=(url:unknown):url is string=>{
     if(typeof url!=='string'||url.length>2048)return false;
@@ -821,6 +827,24 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     rows.push({taskId,status:t.status,targetUrls:[...t.targetUrls],articleIds:[...t.articleIds],targetScope,recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
       checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',
       requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0});
+  }
+  if(aliasHold){
+    const {name,task:t,rawFields,source,target}=aliasHold;
+    const taskId=name.slice(name.lastIndexOf('/')+1);
+    // Recheck all strict legacy conditions, actual projected identity and
+    // fresh mapped URL. Missing proof or field uncertainty never produces
+    // an ordinary row; normalized absent optional fields remain unknown.
+    if(!/^[a-zA-Z0-9_-]{1,100}$/.test(taskId)||rows.some(r=>r.taskId===taskId)||
+      unstartedLegacyScopeTarget(t,rawFields,site,now).source!==source||
+      !Object.hasOwn(rawFields,'articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||t.articleIds.length!==0||
+      !exactUrl(target)||new URL(source).pathname.replace(/\/$/,'')!==new URL(target).pathname.replace(/\/$/,'')||
+      hasRecordedSeoTaskRefusal(t))return null;
+    rows.push({taskId,status:t.status,targetUrls:[source,target],articleIds:[],targetScope:'verified_live_legacy_alias_hold',
+      recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,
+      checkpoint:{state:Object.hasOwn(rawFields,'gitOperationCheckpoint')?'none':'unknown'},
+      claimState:Object.hasOwn(rawFields,'executionClaim')?'none':'unknown',
+      handoffState:Object.hasOwn(rawFields,'deliveryHandoff')?'none':'unknown',
+      heldTargets:true,protectedScope:true,requiresPathProof:true,requiresIdentityProof:true});
   }
   const snapshot:TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1',siteId:site.id,repository:site.repository,
     sourceCapturedAt,taskReadTime,taskCount:rows.length,purpose:'task_list_projection_only',rows};
@@ -957,7 +981,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
     const site={id:siteId,repository,productionUrl:siteUrl}, evidenceTime=Math.min(Date.parse(readTime),Date.now());
-    let pendingAlias:string|null=null,unprovenOther=false,wrongTarget:CorrectedWrongTarget|null=null;
+    let pendingAlias:Omit<UnstartedAliasHold,'target'>|null=null,verifiedAliasHold:UnstartedAliasHold|undefined,unprovenOther=false,wrongTarget:CorrectedWrongTarget|null=null;
     const checked:CheckedTask[]=[];
     for(const d of docs as any[]){
       reason='invalid_task_encoding';
@@ -979,7 +1003,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
         const candidate=unstartedLegacyScopeTarget(t,d.fields,site,evidenceTime);
         if(!candidate.source)return unavailable(reason,'legacy_candidate_ineligible',candidate.failure);
         if(pendingAlias||wrongTarget)return unavailable(reason,'legacy_candidate_multiple');
-        pendingAlias=candidate.source;continue;
+        pendingAlias={name:d.name,task:t,rawFields:d.fields,source:candidate.source};continue;
       }
       if(!evidence.valid||t.repo!==repository||t.siteId!==siteId)unprovenOther=true;
       checked.push({name:d.name,task:t,rawFields:d.fields,evidence});
@@ -996,16 +1020,17 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     if(pendingAlias){
       if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
       report('task_parent_unproven');
-      const target=await resolveLiveAlias(pendingAlias,{id:siteId,repository,productionUrl:siteUrl},[...ids],report);
+      const target=await resolveLiveAlias(pendingAlias.source,{id:siteId,repository,productionUrl:siteUrl},[...ids],report);
       if(!target)return unavailable(reason,scopeDiagnostic);
       report('task_scope_unproven');
       // Restrict the result itself even though it comes only from the private
       // server resolver. The canonical path may differ by a final slash only.
-      const src=new URL(pendingAlias), mapped=new URL(target);
+      const src=new URL(pendingAlias.source), mapped=new URL(target);
       if(mapped.href!==target||mapped.origin!==origin||mapped.username||mapped.password||mapped.search||mapped.hash||
         mapped.pathname.replace(/\/$/,'')!==src.pathname.replace(/\/$/,''))return unavailable(reason,scopeDiagnostic);
       const k=keyFor(target);
       if(scoredKeys.has(k))holds.add(k);
+      verifiedAliasHold={...pendingAlias,target};
     }
     reason='repair_invalid';
     const visits=raw.visits.map(v=>{
@@ -1030,14 +1055,15 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // NOT a complete-owner count, even on an otherwise verified worklist.
     const validatedDocCount=resolveLiveAlias?checked.filter(c=>c.evidence.valid&&c.task.siteId===siteId&&c.task.repo===repository).length:0;
     try{
-      if(!pendingAlias&&!wrongTarget&&!unprovenOther&&proveTaskParent?.([...ids])){
-        try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
-        // Ordinary production interactive scope uses the exact 13-field
-        // projection. A legacy 10-field or alias result is not equivalent.
+      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&proveTaskParent?.([...ids])){
+        // No reclaim hints across the alias exception, as before.
+        if(!pendingAlias)try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
+        // The same strict 13-field projection, complete parent and single
+        // fresh identity-only hold; a legacy 10-field result is not enough.
         if(resolveLiveAlias){
-          if(checked.length!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
+          if(checked.length+(verifiedAliasHold?1:0)!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
           else try{
-            const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime);
+            const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold);
             if(built===null)ownershipDiagnostic={reason:'row_invalid',validatedDocCount};
             else if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
