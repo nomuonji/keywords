@@ -110,8 +110,8 @@ try{
     const e=editorialMixedTaskEvidence(t,site);if(e)absorbEvidence(site.id,e);
   }
 }catch{holdFeedCount=100;}
-// Replace the capped all-history release query with exactly one bounded,
-// all-status siteId IN query. The same rows prove both holds and releases;
+// Replace the capped all-history release query with bounded all-status
+// siteId IN queries inside the same reservation. Rows prove holds and releases;
 // the global active lookup remains unchanged. Out-of-cohort sites are partial.
 const nativeCohortSites=editorialNativeCohortSites(sites);
 const cohortDay=Math.floor(Date.now()/86400000);
@@ -119,14 +119,14 @@ const cohortSelection=refineEditorialNativeCohort(nativeCohortSites,editorialCoh
 const cohort=cohortSelection.sites;
 type CohortStatus='sampled'|'capped'|'unavailable';
 let cohortStatus:CohortStatus='unavailable',cohortCount:number|null=null,cohortLimit:number|null=null;
-let cohortOrder:'ASCENDING'|'DESCENDING'|undefined;
+let cohortOrder:'ASCENDING'|'DESCENDING'|undefined,cohortPrimary=cohort,cohortSplitGroup=false;
 let secondaryCohort:SiteRecord[]=[],secondaryCohortStatus:CohortStatus='unavailable',secondaryCohortCount:number|null=null,secondaryCohortLimit:number|null=null;
 let secondaryCohortOrder:'ASCENDING'|'DESCENDING'|undefined;
 const cohortSiteStatus=new Map<string,CohortStatus>(cohort.map(s=>[s.id,'unavailable']));
 const cohortReadBudget=createEditorialCohortReadBudget(firestoreEditorialCohortReadOnce);
 try{
   const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete');
-  cohortOrder=daily.primary.order;cohortLimit=daily.primary.read?.limit??null;
+  cohortOrder=daily.primary.order;cohortPrimary=daily.primary.sites;cohortSplitGroup=daily.splitGroup;cohortLimit=daily.primary.read?.limit??null;
   cohortStatus=daily.primary.read?.evidence.status??'unavailable';cohortCount=daily.primary.read?.evidence.documentCount??null;
   secondaryCohort=daily.secondary.sites;secondaryCohortOrder=daily.secondary.order;secondaryCohortLimit=daily.secondary.read?.limit??null;
   secondaryCohortStatus=daily.secondary.read?.evidence.status??'unavailable';secondaryCohortCount=daily.secondary.read?.evidence.documentCount??null;
@@ -143,7 +143,8 @@ try{
 const rotatedEditorialSites=rotateSites(sites,Math.floor(Date.now()/86400000));
 const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete');
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
-  releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohort.map(s=>s.id),
+  releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohortPrimary.map(s=>s.id),
+  originalCohortSites:cohort.map(s=>s.id),cohortSplitGroup,
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
   cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
