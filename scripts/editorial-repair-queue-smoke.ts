@@ -986,8 +986,11 @@ for(const bad of [
  assert.deepEqual(good.scopedRepairQueue?.counts,expected(1,0,0,1));
  assert.equal(reads,1);assert.equal(aliases,0);assert.equal(parents,1);
  const ordinary=await run([row('failed-one',task)],raw,()=>false);
- const {sameTaskReclaimHints:_hint,...unchanged}=good as typeof good&{sameTaskReclaimHints?:unknown};
- assert.deepEqual(ordinary,unchanged);
+ const {sameTaskReclaimHints:_hint,taskOwnershipDiagnostic:goodDiagnostic,...unchanged}=good as typeof good&{sameTaskReclaimHints?:unknown;taskOwnershipDiagnostic?:unknown};
+ const {taskOwnershipDiagnostic:ordinaryDiagnostic,...ordinaryUnchanged}=ordinary as typeof ordinary&{taskOwnershipDiagnostic?:unknown};
+ assert.deepEqual(goodDiagnostic,{reason:'row_invalid',validatedDocCount:1});
+ assert.deepEqual(ordinaryDiagnostic,{reason:'scope_unconfirmed',validatedDocCount:1});
+ assert.deepEqual(ordinaryUnchanged,unchanged);
  assert.equal(reads,2);assert.equal(aliases,0);
  const omitted=async(t:any,extra:any[]=[],snapshot:EditorialTriage=raw)=>{
    const result=await run([row('failed-one',t),...extra],snapshot);
@@ -1125,7 +1128,7 @@ for(const bad of [
   if(!opts.noAlias)assert.deepEqual(key,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
   const list=tasks.map(t=>({document:{name:parent+t.id,fields:projectFields(t,key)},readTime:opts.badReadTime??at}));
   return opts.transform?opts.transform(list):list;
- },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return null;},opts.noProof?()=>false:proof);
+ },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
  const publicTarget=(slug:string)=>origin+'/library/'+slug+'/';
  const currentRaw:EditorialTriage={status:'sampled',capturedAt:capture,cursor:null,inventoryCount:2,attempted:0,scored:0,
   queue:['held','fresh'].map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1})),
@@ -1222,6 +1225,42 @@ for(const bad of [
  // Bound output size: no truncation masquerading as completeness.
  const big=Array.from({length:120},(_,i)=>({...base,id:'big'+i,targetUrls:Array.from({length:12},(_,j)=>origin+'/library/'+String(i).padStart(4,'0')+'-'+j+'-'+'a'.repeat(100)+'/')}));
  assert.equal(get(await loader(big,currentRaw)),null);
+
+ // Omission diagnostics are bounded non-authorizing facts from the same
+ // existing explicit query. Old outputs/counts and unknown ownership stay
+ // unchanged; legacy and digest-only/unavailable routes gain no field.
+ const diag=(x:any)=>x.taskOwnershipDiagnostic;
+ assert.equal(diag(good),undefined);assert.equal(diag(digest),undefined);
+ let before=readCalls;const rowInvalid=await loader([omit(base,'articleIds')],currentRaw);
+ assert.equal(readCalls,before+1);assert.equal(rowInvalid.status,'site_tasks_verified');assert.equal(get(rowInvalid),null);
+ assert.deepEqual(diag(rowInvalid),{reason:'row_invalid',validatedDocCount:1});
+ before=readCalls;const scopeMissing=await loader([base],currentRaw,{noProof:true});
+ assert.equal(readCalls,before+1);assert.equal(scopeMissing.status,'site_tasks_verified');assert.equal(get(scopeMissing),null);
+ assert.deepEqual(diag(scopeMissing),{reason:'scope_unconfirmed',validatedDocCount:1});
+ before=readCalls;const caught=await loader([base],currentRaw,{throwProof:true});
+ assert.equal(readCalls,before+1);assert.equal(caught.status,'site_tasks_verified');assert.equal(get(caught),null);
+ assert.deepEqual(diag(caught),{reason:'exception',validatedDocCount:1});
+ assert.doesNotMatch(JSON.stringify(diag(caught)),/secret|fixture/);
+ before=readCalls;const legacyResult=await loader([base],currentRaw,{noAlias:true});
+ assert.equal(readCalls,before+1);assert.equal(get(legacyResult),null);assert.equal(diag(legacyResult),undefined);
+ const {taskOwnershipDiagnostic:_rowDiagnostic,...rowOriginal}=rowInvalid as any;
+ const {taskOwnershipDiagnostic:_scopeDiagnostic,...scopeOriginal}=scopeMissing as any;
+ const {taskOwnershipDiagnostic:_exceptionDiagnostic,...caughtOriginal}=caught as any;
+ assert.deepEqual(rowOriginal,legacyResult);assert.deepEqual(scopeOriginal,legacyResult);assert.deepEqual(caughtOriginal,legacyResult);
+ const capped=await loader(Array.from({length:200},(_,i)=>({...base,id:'capDiag'+i})),currentRaw);
+ assert.equal(capped.status,'unavailable');assert.equal(get(capped),null);assert.equal(diag(capped),undefined);
+ // Independently reconstruct the full would-be JSON byte count from *small
+ // individually valid* projections in the test fixture only. Runtime never
+ // splits the real query or returns a partially authoritative snapshot.
+ const parts=[];for(let i=0;i<big.length;i+=10){const part=get(await loader(big.slice(i,i+10),currentRaw));assert.ok(part);parts.push(part);}
+ const completeBig={...parts[0],taskCount:big.length,rows:parts.flatMap(p=>p.rows)};
+ const byteCount=Buffer.byteLength(JSON.stringify(completeBig),'utf8');assert.ok(byteCount>64*1024);
+ before=readCalls;const sizeFailure=await loader(big,currentRaw);
+ assert.equal(readCalls,before+1);assert.equal(sizeFailure.status,'site_tasks_verified');assert.equal(get(sizeFailure),null);
+ assert.deepEqual(diag(sizeFailure),{reason:'size_limit',validatedDocCount:big.length,byteCount});
+ const bigLegacy=await loader(big,currentRaw,{noAlias:true});const {taskOwnershipDiagnostic:_sizeDiagnostic,...sizeOriginal}=sizeFailure as any;
+ assert.deepEqual(sizeOriginal,bigLegacy);assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
+ console.log('Ownership snapshot omission diagnostics: exact scope/row/size/exception, same single query and no partial ownership evidence');
 
  console.log('Editorial task ownership projection: strict 13-field admission and fail-closed scope fixture');
 }

@@ -687,8 +687,14 @@ type OwnershipRow={
 };
 type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:string;repository:string;
   sourceCapturedAt:string;taskReadTime:string;taskCount:number;purpose:'task_list_projection_only';rows:OwnershipRow[]};
-function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number):TaskOwnershipSnapshot|null {
-  if(!site.repository||!checked.length||checked.length>=EDITORIAL_SCOPE_TASK_LIMIT)return null;
+// This is a diagnostic about the optional projection only, never proof of
+// ownership, permission, or absence of a task. The byte count is emitted only
+// when the *whole* existing strict snapshot was built and exceeded its limit.
+type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'row_invalid'|'exception';validatedDocCount:number}|
+  {reason:'size_limit';validatedDocCount:number;byteCount:number};
+type OwnershipSnapshotBuild=TaskOwnershipSnapshot|{reason:'scope_unconfirmed'}|{reason:'size_limit';byteCount:number}|null;
+function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number):OwnershipSnapshotBuild {
+  if(!site.repository||!checked.length||checked.length>=EDITORIAL_SCOPE_TASK_LIMIT)return {reason:'scope_unconfirmed'};
   const origin=new URL(site.productionUrl).origin;
   const exactUrl=(url:unknown):url is string=>{
     if(typeof url!=='string'||url.length>2048)return false;
@@ -815,7 +821,8 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   }
   const snapshot:TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1',siteId:site.id,repository:site.repository,
     sourceCapturedAt,taskReadTime,taskCount:rows.length,purpose:'task_list_projection_only',rows};
-  return Buffer.byteLength(JSON.stringify(snapshot),'utf8')<=ownershipSnapshotMaxBytes?snapshot:null;
+  const byteCount=Buffer.byteLength(JSON.stringify(snapshot),'utf8');
+  return byteCount<=ownershipSnapshotMaxBytes?snapshot:{reason:'size_limit',byteCount};
 }
 
 function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Scope,now:number,
@@ -1013,17 +1020,30 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // No query when the digest was already complete, no retry on an
     // unavailable/foreign/capped scope, and no new route-parent read. Even
     // a diagnostic exception cannot affect the normal scoped result.
+    let hints:SameTaskReclaimHint[]=[];
+    let ownership:TaskOwnershipSnapshot|null=null,ownershipDiagnostic:OwnershipSnapshotOmission|undefined;
+    // Count only rows whose existing scope evidence and exact site/repo were
+    // checked, excluding alias/correction or uncertain rows. This number is
+    // NOT a complete-owner count, even on an otherwise verified worklist.
+    const validatedDocCount=resolveLiveAlias?checked.filter(c=>c.evidence.valid&&c.task.siteId===siteId&&c.task.repo===repository).length:0;
     try{
       if(!pendingAlias&&!wrongTarget&&!unprovenOther&&proveTaskParent?.([...ids])){
-        let hints:SameTaskReclaimHint[]=[];
         try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
-        let ownership:TaskOwnershipSnapshot|null=null;
         // Ordinary production interactive scope uses the exact 13-field
         // projection. A legacy 10-field or alias result is not equivalent.
-        try{if(resolveLiveAlias&&checked.length===docs.length)ownership=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime);}catch{/* optional snapshot only */}
-        if(hints.length||ownership)return {...result,...(hints.length?{sameTaskReclaimHints:hints}:{}),...(ownership?{taskOwnershipSnapshot:ownership}:{})};
-      }
-    }catch{/* optional diagnostics only */}
+        if(resolveLiveAlias){
+          if(checked.length!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
+          else try{
+            const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime);
+            if(built&&'version' in built)ownership=built;
+            else if(built?.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
+            else ownershipDiagnostic={reason:built?.reason??'row_invalid',validatedDocCount};
+          }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
+        }
+      }else if(resolveLiveAlias)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
+    }catch{if(resolveLiveAlias)ownershipDiagnostic={reason:'exception',validatedDocCount};}
+    if(hints.length||ownership||ownershipDiagnostic)return {...result,...(hints.length?{sameTaskReclaimHints:hints}:{}),
+      ...(ownership?{taskOwnershipSnapshot:ownership}:{}),...(ownershipDiagnostic?{taskOwnershipDiagnostic:ownershipDiagnostic}:{})};
     return result;
   }catch(error){
     if(reason==='query_failure'){
