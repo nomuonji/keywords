@@ -1128,7 +1128,7 @@ for(const bad of [
   if(!opts.noAlias)assert.deepEqual(key,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
   const list=tasks.map(t=>({document:{name:parent+t.id,fields:projectFields(t,key)},readTime:opts.badReadTime??at}));
   return opts.transform?opts.transform(list):list;
- },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
+ },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return opts.aliasTarget??null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
  const publicTarget=(slug:string)=>origin+'/library/'+slug+'/';
  const currentRaw:EditorialTriage={status:'sampled',capturedAt:capture,cursor:null,inventoryCount:2,attempted:0,scored:0,
   queue:['held','fresh'].map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1})),
@@ -1298,6 +1298,63 @@ for(const bad of [
  assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
  console.log('Ownership snapshot size bound: 153-row exact 81,788 / 98,304 / 98,305 UTF-8 byte fixtures; dual JSON parity, malformed whole-scope rejection');
  console.log('Ownership snapshot omission diagnostics: exact scope/row/size/exception, same single query and no partial ownership evidence');
+ // An existing eligible single proposed legacy alias has already proved its
+ // live provider+canonical identity and was held by the ordinary worklist.
+ // The new optional snapshot retains that row without granting a release,
+ // claim, or path clearance. Synthetic 48 ordinary + 1 alias rows models
+ // the observed shape, not a replay or fabricated receipt of that scope.
+ const aliasSource='https://books-old.pages.dev/library/held',aliasTarget=publicTarget('held');
+ const oldAlias={...base,id:'old-alias',status:'proposed',targetUrls:[aliasSource],deploymentVerification:pending(aliasSource),
+   history:[history[0],{event:'skipped_cooldown',at:iso(now-1500),actor:'fixture',detail:'held'},{event:'cooldown_deferred',at:iso(now-1000),actor:'fixture',detail:'deferred'},{event:'allocation_classified',at:at,actor:'fixture',detail:'classified'}]};
+ const extraTasks=Array.from({length:48},(_,i)=>({...base,id:'other-owner-'+i,targetUrls:[publicTarget('owned-'+i)]}));
+ const independent=Array.from({length:28},(_,i)=>'fresh-'+i);
+ const tracked=['held',...independent],largeAliasRaw={...currentRaw,inventoryCount:tracked.length,
+   queue:tracked.map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1,bodyExtractorVersion:requiredPublicExtractorVersion(publicTarget(s))})),
+   visits:tracked.map(s=>({key:canonicalKey(publicTarget(s)),at:observed,scoredAt:observed,fullSha:'b'.repeat(64),excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1,bodyExtractorVersion:requiredPublicExtractorVersion(publicTarget(s)),scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capture}}))};
+ const aliasOpts={aliasTarget};const beforeAliasReads=readCalls,beforeAliasCalls=aliasCalls;
+ const aliasSuccess=await loader([...extraTasks,oldAlias],largeAliasRaw,aliasOpts);assert.equal(aliasSuccess.status,'site_tasks_verified');
+ const aliasSnapshot=get(aliasSuccess);assert.ok(aliasSnapshot);assert.equal(aliasSnapshot.taskCount,49);assert.equal(aliasSnapshot.rows.length,49);
+ assert.equal(aliasSuccess.activeReviewQueue.length,28);assert.deepEqual(aliasSuccess.activeReviewQueue.map(q=>q.url).sort(),independent.map(publicTarget).sort());
+ assert.equal(aliasSuccess.scopedRepairQueue?.counts.held,1);assert.equal(diag(aliasSuccess),undefined);assert.equal((aliasSuccess as any).sameTaskReclaimHints,undefined);
+ assert.equal(readCalls,beforeAliasReads+1);assert.equal(aliasCalls,beforeAliasCalls+1);
+ assert.deepEqual(aliasSnapshot.rows[48],{taskId:'old-alias',status:'proposed',targetUrls:[aliasSource,aliasTarget],articleIds:[],targetScope:'verified_live_legacy_alias_hold',
+   recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,checkpoint:{state:'none'},claimState:'none',handoffState:'none',
+   heldTargets:true,protectedScope:true,requiresPathProof:true,requiresIdentityProof:true});
+ // Ordinary rows are byte-identical; an old strict consumer still rejects
+ // the explicit non-same-origin row rather than treating it as owned/clear.
+ const ordinary=get(await loader(extraTasks,largeAliasRaw));assert.deepEqual(aliasSnapshot.rows.slice(0,48),ordinary.rows);
+ assert.equal(aliasSnapshot.rows.every((r:any)=>r.targetScope==='same_origin'),false);
+ assert.equal(JSON.stringify(aliasSnapshot).includes('secret fixture history'),false);
+ const aliasWithUnknown=omit(omit(omit(oldAlias,'gitOperationCheckpoint'),'executionClaim'),'deliveryHandoff');
+ const unknownAlias=get(await loader([aliasWithUnknown],largeAliasRaw,aliasOpts));assert.ok(unknownAlias);
+ assert.equal(unknownAlias.rows[0].checkpoint.state,'unknown');assert.equal(unknownAlias.rows[0].claimState,'unknown');assert.equal(unknownAlias.rows[0].handoffState,'unknown');
+ assert.equal(unknownAlias.rows[0].protectedScope,true);assert.equal(unknownAlias.rows[0].requiresPathProof,true);assert.equal(unknownAlias.rows[0].requiresIdentityProof,true);
+ // Source-bound and mapped identities may not be silently substituted,
+ // and even a successful identity lookup with an incomplete row cannot
+ // create a complete-looking snapshot.
+ for(const t of [omit(oldAlias,'articleIds'),{...oldAlias,articleIds:['legacy-registered-id']},{...oldAlias,articleIds:null}]){
+   const rejected=await loader([t],largeAliasRaw,aliasOpts);assert.equal(rejected.status,'site_tasks_verified');assert.deepEqual(rejected.activeReviewQueue.map(q=>q.url).sort(),independent.map(publicTarget).sort());
+   assert.equal(get(rejected),null);assert.equal(diag(rejected)?.reason,'row_invalid');
+ }
+ for(const t of [{...oldAlias,status:'cancelled'},{...oldAlias,gitOperationCheckpoint:cp},
+   {...oldAlias,executionClaim:{runId:'active'}},{...oldAlias,history:[...oldAlias.history,{event:'worker_operation_refused',at,actor:'fixture',detail:'no'}]},
+   {...oldAlias,targetUrls:[aliasSource+'?q=1']},{...oldAlias,resultCommitSha:'c'.repeat(40)}]){
+   const rejected=await loader([t],largeAliasRaw,aliasOpts);assert.equal(rejected.status,'unavailable');assert.equal(get(rejected),null);
+ }
+ for(const target of [null,publicTarget('fresh-0'),aliasTarget+'?q=1','https://wrong.example/library/held/']){
+   const rejected=await loader([oldAlias],largeAliasRaw,{aliasTarget:target});assert.equal(rejected.status,'unavailable');assert.equal(get(rejected),null);
+ }
+ for(const invalid of [[oldAlias,{...oldAlias,id:'second-alias'}],[oldAlias,oldAlias],[...Array.from({length:199},(_,i)=>({...base,id:'limit'+i})),oldAlias]]){
+   const rejected=await loader(invalid,largeAliasRaw,aliasOpts);assert.equal(rejected.status,'unavailable');assert.equal(get(rejected),null);
+ }
+ const aliasUnproved=await loader([oldAlias],largeAliasRaw,{...aliasOpts,noProof:true});assert.equal(get(aliasUnproved),null);
+ const unprovedParent=await loader([oldAlias],largeAliasRaw,{...aliasOpts,transform:(rows:any[])=>rows.map(r=>({...r,document:{...r.document,name:r.document.name.replace('/fixture/','/wrong-parent/')}}))});
+ assert.equal(get(unprovedParent),null);
+ const aliasPartial=await loader([oldAlias],largeAliasRaw,{...aliasOpts,transform:(rows:any[])=>[...rows,{done:false,readTime:at}]});assert.equal(aliasPartial.status,'unavailable');assert.equal(get(aliasPartial),null);
+ // Even if a same-target old completed task exists, the freshly mapped
+ // canonical target is held, never released by this auxiliary projection.
+ const aliasWithRelease=await loader([oldAlias,done],largeAliasRaw,aliasOpts);assert.equal(aliasWithRelease.status,'site_tasks_verified');assert.ok(get(aliasWithRelease));assert.equal(aliasWithRelease.activeReviewQueue.some(q=>q.url===aliasTarget),false);
+ console.log('Ownership snapshot live legacy alias: single held-only dual identity, complete 49-row fixture, 28 independent candidates, unknown/refusal/CP/partial/cap failures, no reclaim hint or release');
 
  console.log('Editorial task ownership projection: strict 13-field admission and fail-closed scope fixture');
 }
