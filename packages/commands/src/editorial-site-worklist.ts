@@ -479,8 +479,8 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
-// One primary read plus at most one additional disjoint cohort using only a
-// strictly validated complete response's unspent reservation. Error/timeout,
+// One primary read plus at most one additional disjoint cohort inside the
+// existing reservation. Only strict complete responses refund unused capacity. Error/timeout,
 // cap or uncertain envelope consumes its entire reserved limit; no refund.
 // The provider's actual invoice and other project traffic are not this ledger.
 export function createEditorialCohortReadBudget(
@@ -491,12 +491,14 @@ export function createEditorialCohortReadBudget(
   const requested=new Set<string>();
   return {
     state:()=>({remaining,calls,pending}),
-    async read(sites:Scope[],direction?:CohortOrder){
+    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number){
       const ids=sites.map(s=>s.id);
       if(pending||calls>=2||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
-      const limit=remaining,query=editorialCohortQuery(ids,direction,limit);
+      const limit=reservationLimit??remaining;
+      if(!Number.isSafeInteger(limit)||limit<1||limit>remaining)return null;
+      const query=editorialCohortQuery(ids,direction,limit);
       // Reserve before invoking the only transport. This also excludes parallel refunds.
-      remaining=0;calls++;pending=true;for(const id of ids)requested.add(id);
+      remaining-=limit;calls++;pending=true;for(const id of ids)requested.add(id);
       const started=clock();
       try{
         const confirmed=await read(query,signal);
@@ -505,17 +507,37 @@ export function createEditorialCohortReadBudget(
         // Preserve the primary's existing routing contract; the extra read is
         // admitted only by independently strict meter evidence from the same response.
         const strict=readEditorialCohort(confirmed.response,sites,completed,started,query,confirmed.expectedParent,true);
-        const evidence=calls===1?readEditorialCohort(confirmed.response,sites,completed,started,query,direction?confirmed.expectedParent:undefined):strict;
+        const evidence=calls===1&&reservationLimit===undefined?readEditorialCohort(confirmed.response,sites,completed,started,query,direction?confirmed.expectedParent:undefined):strict;
         const count=strict.documentCount;
         if(strict.status==='sampled'&&Number.isSafeInteger(count)&&count!==null&&count>=0&&count<limit)
-          remaining=limit-Math.max(1,count);
+          remaining+=limit-Math.max(1,count);
+        if(reservationLimit!==undefined&&strict.status==='unavailable')remaining=0; // abandon the independent reservation on unknown
         return {query,limit,evidence};
       }catch{
+        if(reservationLimit!==undefined)remaining=0; // no second attempt after transport/authorization uncertainty
         return {query,limit,evidence:{status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]}};
       }finally{pending=false;}
     }
   };
 }
+// One out of every three complete group cycles, isolate a dense leading
+// site from the other half of the same original group. Full-200 group modes
+// retain both directions over six cycles; all original singleton turns stay.
+// Unknown origins, non-ASCII IDs and incomplete global holds use the old plan.
+export function editorialCohortSplitGroup<T extends Scope>(rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean):T[][]|null{
+  if(taskLookupComplete!==true||utcDay%2!==0||primary.length<4||primary.length>6||!rotation.length||
+    !Number.isSafeInteger(utcDay)||utcDay<0||new Set(primary.map(s=>s.id)).size!==primary.length||
+    !primary.every(s=>asciiSiteId(s.id)&&nativeCohortOrigin(s)==='supported'))return null;
+  const original=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,utcDay)).sites;
+  if(original.length!==primary.length||original.some((site,i)=>site!==primary[i]))return null;
+  const cycle=Math.floor(Math.floor(utcDay/2)/Math.ceil(rotation.length/6));
+  if(cycle%3!==2)return null;
+  const descending=editorialCohortOrder(rotation.length,utcDay)==='DESCENDING';
+  const ordered=[...primary].sort((a,b)=>a.id<b.id?(descending?1:-1):a.id>b.id?(descending?-1:1):0);
+  const mid=Math.ceil(ordered.length/2);
+  return [ordered.slice(0,mid),ordered.slice(mid)];
+}
+
 // Existing daily orchestration only. The primary's original #475 selection,
 // direction and evidence are authoritative; a failed secondary can never
 // replace it. The second is a disjoint, confirmed native-capable bonus from
@@ -526,9 +548,17 @@ export async function readDailyEditorialCohorts<T extends Scope>(
   type Read=Awaited<ReturnType<typeof budget.read>>;
   const primaryOrder=primary.length>1?editorialCohortOrder(rotation.length,utcDay):undefined;
   let first:Read=null,second:Read=null,secondary:T[]=[],secondaryOrder:CohortOrder|undefined;
-  try{if(primary.length)first=await budget.read(primary,primaryOrder);}catch{/* preserve ordinary unavailable primary */}
+  const split=editorialCohortSplitGroup(rotation,primary,utcDay,taskLookupComplete),firstSites=split?.[0]??primary;
+  try{if(firstSites.length)first=await budget.read(firstSites,primaryOrder,split?Math.floor(EDITORIAL_COHORT_LIMIT/2):undefined);}catch{/* preserve ordinary unavailable primary */}
   const reserved=budget.state();
-  if(first?.evidence.status==='sampled'&&taskLookupComplete===true&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
+  if(split){
+    // The other half was reserved before the first request. A strict cap uses
+    // its whole first reservation; a sampled response may refund unused docs.
+    // A malformed, failed, refused or timed-out primary is never a second try.
+    if(first&&(first.evidence.status==='sampled'||first.evidence.status==='capped')&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
+      try{const next=split[1]!,result=await budget.read(next,primaryOrder);if(result){secondary=next;secondaryOrder=primaryOrder;second=result;}}catch{/* no further query */}
+    }
+  }else if(first?.evidence.status==='sampled'&&taskLookupComplete===true&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
     try{
       const primaryIds=new Set(primary.map(s=>s.id)),nextDay=utcDay+2;
       // Unknown registry records remain on their ordinary primary turn,
@@ -543,7 +573,7 @@ export async function readDailyEditorialCohorts<T extends Scope>(
       }
     }catch{/* no third query; keep first and all previously known holds */}
   }
-  return {primary:{sites:primary,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state()};
+  return {primary:{sites:firstSites,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state(),splitGroup:!!split};
 }
 
 // Keep the original rotated first site as a fairness anchor: every registered

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
 import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
-import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder} from '../packages/commands/src/editorial-site-worklist.js';
+import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder,editorialCohortSplitGroup} from '../packages/commands/src/editorial-site-worklist.js';
 const at='2026-12-28T12:00:00Z', now=Date.parse(at),parent='projects/fixture-sites/databases/(default)/documents/seoTasks';
 const scope=(id:string)=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'});
 const first=['p-a','p-b','p-c','p-d','p-e'].map(scope),second=['s-a','s-b','s-c'].map(scope);
@@ -238,4 +238,91 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  assert.deepEqual(prioritizeDailyEditorialSites(rotated.slice(0,1),actualComplete,new Set(),true),rotated.slice(0,1));
  assert.deepEqual(prioritizeDailyEditorialSites([],actualComplete,new Set(),true),[]);
  console.log('daily complete-scope priority: measured 143/48 historical replay unchanged, synthetic late V3 16→59 request opportunity, original 28 first chances and incomplete/alias protection PASS');
+}
+
+// Actual 2026-12-29 cohort identity and capped 200/0 result; the
+// per-site doc distributions below are synthetic (no raw boundary logged).
+// Historical Manner singleton 52007551892 had 11 docs; English's later
+// on-demand empty result is not a retrospective task count.
+{
+ const logged=['english-antonbase-public','english-learner','free-consult','hobbipedia','inkya-deck','judicial-scrivener-public','kachigumi','kaerimichi','kokeniwa-english','kokeniwa-japanese','learning-os','manner','miai-no-atode','moteru-lab','neet','niche-village','otonano-reset','seichi-atlas','the-annotated-world','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku','bloom-life','chonmage-en','chonmage-ja','chonmage-zh-cn','chonmage-zh-hk','chonmage-zh-tw','curio','edutoy'];
+ const roster=logged.map(id=>({...scope(id),productionUrl:id==='learning-os'?'https://learning-os.youfree731.workers.dev/':id.startsWith('chonmage-')?'https://'+id+'.chon-mage.com/':scope(id).productionUrl}));
+ const rotation=editorialNativeCohortSites(roster),day=20816;
+ assert.equal(rotation.length,30);
+ const chosen=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,day)).sites;
+ assert.deepEqual(chosen.map(s=>s.id),['english-antonbase-public','judicial-scrivener-public','manner','otonano-reset','wiki-job-world','wiki-whisky-media-jp']);
+ const split=editorialCohortSplitGroup(rotation,chosen,day,true)!;
+ assert.deepEqual(split.map(xs=>xs.map(s=>s.id)),[['wiki-whisky-media-jp','wiki-job-world','otonano-reset'],['manner','judicial-scrivener-public','english-antonbase-public']]);
+ assert.equal(editorialCohortSplitGroup(rotation,chosen,day,false),null);
+ assert.equal(editorialCohortSplitGroup(rotation,chosen.slice(0,4),day,true),null);
+ const heavy=split[0]![0]!,manner=split[1]![0]!;
+ const oldRows=Array.from({length:200},(_,i)=>row(heavy,i));
+ const old=readEditorialCohort(oldRows,chosen,now,now,editorialCohortQuery(chosen.map(s=>s.id),'DESCENDING',200),parent);
+ assert.equal(old.status,'capped');assert.equal(old.completeSiteIds.length,0);
+ const lower=Array.from({length:11},(_,i)=>row(manner,i));
+ const marker=(q:ReturnType<typeof editorialCohortQuery>)=>q.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v=>v.stringValue);
+ for(const mode of ['capped','sampled','zero','held-refusal','timeout','forbidden','malformed','wrong-parent','done-false','secondary-error'] as const){
+   const queries:ReturnType<typeof editorialCohortQuery>[]=[];
+   const meter=createEditorialCohortReadBudget(async q=>{
+     queries.push(q);
+     if(queries.length===1){
+       assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[0]!.map(s=>s.id));
+       if(mode==='timeout'||mode==='forbidden')throw Error(mode);
+       if(mode==='malformed')return proof([]);
+       if(mode==='wrong-parent')return {...proof([row(heavy,1)]),expectedParent:'projects/wrong/databases/(default)/documents/seoTasks'};
+       if(mode==='done-false')return proof([{...row(heavy,1),done:false}]);
+       if(mode==='sampled')return proof(Array.from({length:11},(_,i)=>row(heavy,i)));
+       if(mode==='held-refusal')return proof([row(heavy,0,{history:[{event:'permission_denied'}]}),row(heavy,1,{status:'in_progress'})]);
+       if(mode==='zero')return proof([{readTime:at}]);
+       return proof(oldRows.slice(0,100));
+     }
+     assert.equal(queries.length,2);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));
+     assert.equal(q.structuredQuery.limit,mode==='sampled'?189:mode==='zero'?199:mode==='held-refusal'?198:100);
+     if(mode==='secondary-error')throw Error('secondary unavailable');
+     return proof(lower);
+   },()=>now,signal());
+   const got=await readDailyEditorialCohorts(meter,rotation,chosen,day,true);
+   assert.equal(got.splitGroup,true);assert.deepEqual(got.primary.sites,split[0]);
+   if(['timeout','forbidden','malformed','wrong-parent','done-false'].includes(mode)){
+     assert.equal(queries.length,1);assert.equal(got.secondary.read,null);assert.equal(got.primary.read?.evidence.status,'unavailable');assert.equal(got.budget.remaining,0); // abandon second reservation on unknown
+   }else{
+     assert.equal(queries.length,2);assert.deepEqual(got.secondary.sites,split[1]);
+     if(mode==='secondary-error')assert.equal(got.secondary.read?.evidence.status,'unavailable');
+     else assert.deepEqual(got.secondary.read?.evidence.completeSiteIds,split[1]!.map(s=>s.id));
+     assert.equal(got.primary.read?.evidence.status,['sampled','zero','held-refusal'].includes(mode)?'sampled':'capped');
+     if(mode==='capped')assert.deepEqual(got.primary.read?.evidence.completeSiteIds,[]);
+     if(mode==='held-refusal'){assert.ok(got.primary.read?.evidence.bySite.get(heavy.id)?.manual.has(canonicalKey(heavy.productionUrl+'blog/0/')));assert.ok(got.primary.read?.evidence.bySite.get(heavy.id)?.blocked.has(canonicalKey(heavy.productionUrl+'blog/1/')));}
+     const spent=(got.primary.read?.evidence.status==='sampled'?Math.max(1,got.primary.read?.evidence.documentCount??0):100)+(mode==='secondary-error'?(got.secondary.read?.limit??0):11);
+     assert.equal(got.budget.remaining,200-spent);
+   }
+   assert.equal(await meter.read([scope('third')]),null);
+ }
+ // Stable roster: each site gets exactly its original full or split group
+ // membership on every group cycle, two full modes and one split per 3
+ // cycles, both full-200 directions and split directions over six cycles.
+ const fullAsc=new Set<string>(),fullDesc=new Set<string>(),splitAsc=new Set<string>(),splitDesc=new Set<string>();
+ for(let cycle=0;cycle<6;cycle++){
+   const covered=new Set<string>();
+   for(let group=0;group<5;group++){
+     const d=(cycle*5+group)*2,selected=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,d)).sites;
+     const partition=editorialCohortSplitGroup(rotation,selected,d,true);
+     assert.equal(!!partition,cycle%3===2);
+     const member=partition?.flat()??selected;
+     assert.equal(member.length,selected.length);assert.deepEqual(new Set(member),new Set(selected));
+     for(const site of member){assert.ok(!covered.has(site.id));covered.add(site.id);
+       const set=partition?(editorialCohortOrder(rotation.length,d)==='ASCENDING'?splitAsc:splitDesc):(editorialCohortOrder(rotation.length,d)==='ASCENDING'?fullAsc:fullDesc);set.add(site.id);}
+   }
+   assert.equal(covered.size,30);
+ }
+ for(const s of [fullAsc,fullDesc,splitAsc,splitDesc])assert.equal(s.size,30);
+ const singleton=new Set<string>();
+ for(let d=1;d<rotation.length*2;d+=2){const sel=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,d)).sites;assert.equal(sel.length,1);assert.equal(editorialCohortSplitGroup(rotation,sel,d,true),null);singleton.add(sel[0]!.id);}
+ assert.equal(singleton.size,30);
+ // A 101–199-document site cannot count from a capped split half, but its
+ // ordinary whole-group and singleton turns retain the existing full limit.
+ const many=Array.from({length:150},(_,i)=>row(heavy,i));
+ const full=readEditorialCohort(many,[heavy],now,now,editorialCohortQuery([heavy.id],undefined,200),parent);
+ const small=readEditorialCohort(many.slice(0,100),[heavy],now,now,editorialCohortQuery([heavy.id],'DESCENDING',100),parent,true);
+ assert.deepEqual(full.completeSiteIds,[heavy.id]);assert.deepEqual(small.completeSiteIds,[]);
+ console.log('limited split-group cycle: current real six site identities, synthetic cap0→3 complete, strict100+100/refund, failure-stop, whole/singleton both directions and 101–199 regression PASS');
 }
