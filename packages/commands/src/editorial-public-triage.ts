@@ -3,6 +3,7 @@ import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, kn
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { exactScopeCanonical, exactQualificationCanonical } from './editorial-public-canonical.js';
+import {jobWorldProfileText} from './editorial-job-profile.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
@@ -1158,6 +1159,11 @@ function publicBody(html:string,allowMain=true,origin?:string,pathname?:string,p
   // Only article/main body; no HTML attributes, script, embeds or user comments.
   if(/<meta\b[^>]*(?:name\s*=\s*["']robots["'][^>]*content\s*=\s*["'][^"']*noindex|content\s*=\s*["'][^"']*noindex[^"']*["'][^>]*name\s*=\s*["']robots["'])/i.test(html))return null;
   const requiredExtractor=origin&&pathname!==undefined?requiredPublicExtractorVersion(origin+pathname):undefined;
+  if(requiredExtractor==='job-world-profile-v1'){
+    if(!origin||!pathname)return null;
+    const reading=jobWorldProfileText(html,origin+pathname);
+    return reading===null?null:samplePlainBody(reading,policy);
+  }
   const neetHexAmp=requiredExtractor==='neet-article-hex-amp-v1';
   const neetWitness=neetHexAmp&&origin&&pathname!==undefined?neetNumericAmpWitness(html,origin+pathname):null;
   if(neetHexAmp&&neetWitness===null)return null;
@@ -1290,8 +1296,9 @@ export function publicExcerpt(html:string,origin?:string,policy:ClefSamplePolicy
 
 // Local editing only: reuse the public selector exactly. This function performs
 // no reads, scoring or writes. The caller screens the final build for privacy.
+const fullCanonical=(html:string,url:string)=>requiredPublicExtractorVersion(url)==='job-world-profile-v1'?jobWorldProfileText(html,url)!==null:exactScopeCanonical(html,url);
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
-  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!exactScopeCanonical(html,canonicalUrl))return null;
+  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!fullCanonical(html,canonicalUrl))return null;
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
   return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
 }
@@ -1530,7 +1537,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,policy);
           if(!body)return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           // Same already acquired canonical visible renderer/body selector; no second public fetch.
-          const full=includeFull&&exactScopeCanonical(html,url)?publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3):null;
+          const full=includeFull&&fullCanonical(html,url)?publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3):null;
           const completeArticle=full&&full.fullSha===body.fullSha&&createHash('sha256').update(full.excerpt).digest('hex')===full.fullSha?{...full,excerptSha:full.fullSha}:undefined;
           return {ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex'),...(completeArticle?{completeArticle}:{})};
         }catch(error){
