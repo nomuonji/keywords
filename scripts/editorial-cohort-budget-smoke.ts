@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {buildEditorialPortfolioReceipt,editorialCoverageDemand,type EditorialPortfolioSiteObservation} from '../packages/commands/src/editorial-portfolio-receipt.js';
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
 import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
@@ -254,13 +255,68 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const split=editorialCohortSplitGroup(rotation,chosen,day,true)!;
  assert.deepEqual(split.map(xs=>xs.map(s=>s.id)),[['wiki-whisky-media-jp','wiki-job-world','otonano-reset'],['manner','judicial-scrivener-public','english-antonbase-public']]);
  assert.equal(editorialCohortSplitGroup(rotation,chosen,day,false),null);
+ const marker=(q:ReturnType<typeof editorialCohortQuery>)=>q.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v=>v.stringValue);
+ // Observed public scores, synthetic Task responses explicitly separated.
+ const fixtures=roster.map(s=>({...s,status:'active',repository:['english-antonbase-public','judicial-scrivener-public'].includes(s.id)?'owner/learning-os':s.repository}));
+ const observed=(siteId:string,returned:number,above:number,recheck:number):EditorialPortfolioSiteObservation=>({
+   siteId,status:'partial',coverage:'partial',capturedAt:at,counts:{actionable:0,clefPassCurrent:0,held:0,recheck},
+   thisRunPublicScores:{returned,aboveThreshold:above,atOrBelowThreshold:returned-above,unverified:0},
+   recheckEvidence:{historicalNativeAboveThreshold:above,historicalNativeAtOrBelowThreshold:returned-above,unscoredInObservedInventory:recheck-returned,unknownOrIncompatible:0},
+   evidenceCoverage:{inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false}
+ });
+ const obs=[observed('niche-village',6,4,34),observed('seichi-atlas',15,10,210),observed('english-antonbase-public',12,6,14)];
+ const mk=(r=fixtures,o=obs)=>buildEditorialPortfolioReceipt({runId:'fixture',startedAt:at,completedAt:at,roster:r,observations:o});
+ const receipt=mk(),demand=editorialCoverageDemand(receipt,fixtures,now);
+ assert.deepEqual([...demand].sort(),['niche-village','seichi-atlas']);
+ for(const bad of [null,{...receipt,rosterFingerprint:'0'.repeat(64)},{...receipt,activeSiteIds:[...receipt.activeSiteIds].reverse()},{...receipt,sites:[...receipt.sites,receipt.sites[0]]}])
+   assert.equal(editorialCoverageDemand(bad,fixtures,now).size,0);
+ assert.equal(editorialCoverageDemand(receipt,fixtures,now+2*86400000+1).size,0);
+ assert.equal(editorialCoverageDemand(receipt,fixtures,now-1).size,0);
+ assert.equal(editorialCoverageDemand(receipt,fixtures.map(x=>x.id==='manner'?{...x,repository:'owner/changed'}:x),now).size,0);
+ const aliasRoster=fixtures.map(x=>x.id==='manner'?{...x,productionUrl:scope('niche-village').productionUrl}:x);
+ assert.ok(!editorialCoverageDemand(mk(aliasRoster),aliasRoster,now).has('niche-village'));
+ const {thisRunPublicScores:_n,recheckEvidence:_e,evidenceCoverage:_g,...noEvidence}=obs[0]!;
+ assert.equal(editorialCoverageDemand(mk(fixtures,[noEvidence]),fixtures,now).size,0);
+ assert.equal(editorialCoverageDemand(mk(fixtures,[{...obs[0]!,counts:{...obs[0]!.counts!,held:1}}]),fixtures,now).size,0);
+ assert.equal(editorialCoverageDemand(mk(fixtures,[{...obs[0]!,evidenceCoverage:{...obs[0]!.evidenceCoverage!,inventoryComplete:false}}]),fixtures,now).size,0);
+ for(const n of [0,15,16,-1]){
+   const calls:ReturnType<typeof editorialCohortQuery>[]=[];
+   const meter=createEditorialCohortReadBudget(async q=>{
+     calls.push(q);if(calls.length===1){
+       assert.equal(q.structuredQuery.limit,16);assert.deepEqual(marker(q).sort(),[...demand].sort());
+       if(n<0)return proof([]);if(n===0)return proof([{readTime:at,done:true}]);
+       // Sort direction is DESC; use the leading boundary site for a capped zero-complete case.
+       const site=rotation.find(s=>s.id==='seichi-atlas')!;
+       return proof(Array.from({length:n},(_,i)=>row(site,i)));
+     }
+     assert.equal(q.structuredQuery.limit,200-Math.max(1,n));
+     assert.deepEqual(marker(q),chosen.map(s=>s.id));return proof([{readTime:at,done:true}]);
+   },()=>now,signal());
+   const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,demand);
+   assert.equal(plan.prioritySplit,true);assert.equal(plan.splitGroup,false);
+   assert.equal(calls.length,n<0?1:2);
+   assert.deepEqual(new Set(plan.primary.read?.evidence.completeSiteIds),new Set(n>=0&&n<16?demand:[]));
+   if(n<0)assert.equal(plan.secondary.read,null);
+   else assert.deepEqual(plan.secondary.read?.evidence.completeSiteIds,chosen.map(s=>s.id));
+   assert.equal(await meter.read([scope('third')]),null);
+ }
+ // Preserve full single-site reservations even with eligible demand; only optional refund changes.
+ const sing=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,day+1)).sites;
+ let attempts=0;
+ const bonus=createEditorialCohortReadBudget(async q=>{
+   attempts++;if(attempts===1){assert.equal(q.structuredQuery.limit,200);assert.deepEqual(marker(q),sing.map(s=>s.id));}
+   else {assert.equal(q.structuredQuery.limit,199);assert.ok(marker(q).every(id=>demand.has(id)&&!sing.some(s=>s.id===id)));}
+   return proof([{readTime:at,done:true}]);
+ },()=>now,signal());
+ const next=await readDailyEditorialCohorts(bonus,rotation,sing,day+1,true,demand);
+ assert.equal(next.prioritySplit,false);assert.ok(next.priorityProbeCount>0);assert.equal(attempts,2);
+
  assert.equal(editorialCohortSplitGroup(rotation,chosen.slice(0,4),day,true),null);
  const heavy=split[0]![0]!,manner=split[1]![0]!;
  const oldRows=Array.from({length:200},(_,i)=>row(heavy,i));
  const old=readEditorialCohort(oldRows,chosen,now,now,editorialCohortQuery(chosen.map(s=>s.id),'DESCENDING',200),parent);
  assert.equal(old.status,'capped');assert.equal(old.completeSiteIds.length,0);
  const lower=Array.from({length:11},(_,i)=>row(manner,i));
- const marker=(q:ReturnType<typeof editorialCohortQuery>)=>q.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v=>v.stringValue);
  for(const mode of ['capped','sampled','zero','held-refusal','timeout','forbidden','malformed','wrong-parent','done-false','secondary-error'] as const){
    const queries:ReturnType<typeof editorialCohortQuery>[]=[];
    const meter=createEditorialCohortReadBudget(async q=>{

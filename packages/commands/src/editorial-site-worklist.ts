@@ -587,25 +587,42 @@ export function editorialCohortSplitGroup<T extends Scope>(rotation:T[],primary:
   return [ordered.slice(0,mid),ordered.slice(mid)];
 }
 
+// Ranking only: choose fresh independent demand outside today's original group.
+function coverageProbe<T extends Scope>(rotation:T[],primary:T[],day:number,demand:ReadonlySet<string>):T[]{
+  if(!demand.size||!rotation.length)return [];
+  const used=new Set(primary.map(s=>s.id));
+  const wait=new Map<string,number>();
+  for(let dt=1;dt<=2*rotation.length;dt++){
+    const normal=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,day+dt)).sites;
+    for(const s of normal)if(!wait.has(s.id))wait.set(s.id,dt);
+  }
+  const ordered=[...rotation].sort((a,b)=>a.id.localeCompare(b.id)),offset=day%ordered.length;
+  const cyclic=[...ordered.slice(offset),...ordered.slice(0,offset)];
+  return cyclic.filter(s=>demand.has(s.id)&&!used.has(s.id)&&wait.has(s.id)&&asciiSiteId(s.id)&&nativeCohortOrigin(s)==='supported')
+    .sort((a,b)=>wait.get(b.id)!-wait.get(a.id)!).slice(0,2);
+}
+
 // Existing daily orchestration only. The primary's original #475 selection,
 // direction and evidence are authoritative; a failed secondary can never
 // replace it. The second is a disjoint, confirmed native-capable bonus from
 // the next same-parity turn in the original local-only-filtered rotation.
 export async function readDailyEditorialCohorts<T extends Scope>(
-  budget:ReturnType<typeof createEditorialCohortReadBudget>,rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean
+  budget:ReturnType<typeof createEditorialCohortReadBudget>,rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean,demand:ReadonlySet<string>=new Set()
 ){
   type Read=Awaited<ReturnType<typeof budget.read>>;
   const primaryOrder=primary.length>1?editorialCohortOrder(rotation.length,utcDay):undefined;
   let first:Read=null,second:Read=null,secondary:T[]=[],secondaryOrder:CohortOrder|undefined;
-  const split=editorialCohortSplitGroup(rotation,primary,utcDay,taskLookupComplete),firstSites=split?.[0]??primary;
-  try{if(firstSites.length)first=await budget.read(firstSites,primaryOrder,split?Math.floor(EDITORIAL_COHORT_LIMIT/2):undefined);}catch{/* preserve ordinary unavailable primary */}
+  const split=editorialCohortSplitGroup(rotation,primary,utcDay,taskLookupComplete);
+  const probe=taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand):[];
+  const prioritySplit=!!split&&probe.length>0,firstSites=prioritySplit?probe:split?.[0]??primary;
+  try{if(firstSites.length)first=await budget.read(firstSites,primaryOrder,prioritySplit?16:split?Math.floor(EDITORIAL_COHORT_LIMIT/2):undefined);}catch{/* preserve ordinary unavailable primary */}
   const reserved=budget.state();
   if(split){
     // The other half was reserved before the first request. A strict cap uses
     // its whole first reservation; a sampled response may refund unused docs.
     // A malformed, failed, refused or timed-out primary is never a second try.
     if(first&&(first.evidence.status==='sampled'||first.evidence.status==='capped')&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
-      try{const next=split[1]!,result=await budget.read(next,primaryOrder);if(result){secondary=next;secondaryOrder=primaryOrder;second=result;}}catch{/* no further query */}
+      try{const next=prioritySplit?primary:split[1]!,result=await budget.read(next,primaryOrder);if(result){secondary=next;secondaryOrder=primaryOrder;second=result;}}catch{/* no further query */}
     }
   }else if(first?.evidence.status==='sampled'&&taskLookupComplete===true&&reserved.calls===1&&!reserved.pending&&reserved.remaining>0){
     try{
@@ -613,7 +630,7 @@ export async function readDailyEditorialCohorts<T extends Scope>(
       // Unknown registry records remain on their ordinary primary turn,
       // not a discretionary second read. Do not search another group or
       // refill an overlap after the deterministic next turn is exhausted.
-      const next=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,nextDay)).sites
+      const next=probe.length?probe:refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,nextDay)).sites
         .filter(s=>!primaryIds.has(s.id)&&nativeCohortOrigin(s)==='supported');
       if(next.length){
         const order=next.length>1?editorialCohortOrder(rotation.length,nextDay):undefined;
@@ -622,7 +639,7 @@ export async function readDailyEditorialCohorts<T extends Scope>(
       }
     }catch{/* no third query; keep first and all previously known holds */}
   }
-  return {primary:{sites:firstSites,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state(),splitGroup:!!split};
+  return {primary:{sites:firstSites,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state(),splitGroup:!!split&&!prioritySplit,prioritySplit,priorityProbeCount:prioritySplit?probe.length:secondary===probe?probe.length:0};
 }
 
 // Keep the original rotated first site as a fairness anchor: every registered

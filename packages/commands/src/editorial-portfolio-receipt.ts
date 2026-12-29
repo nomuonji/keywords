@@ -356,6 +356,34 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
   return true;
 }
 
+// The day admission already reads this document. A prior receipt may select a
+// fresh query, never establish ownership, clear a hold or authorize an edit.
+export function editorialCoverageDemand(raw:unknown,roster:ReadonlyArray<{id:string;status:string;repository?:string|null;productionUrl?:string|null}>,now:number):Set<string>{
+  const none=new Set<string>();
+  if(!Number.isFinite(now)||!isReceipt(raw))return none;
+  const end=Date.parse(raw.completedAt),maxAge=2*86400000;
+  if(end>now||now-end>maxAge)return none;
+  const current=roster.map(s=>({id:s.id,status:s.status,repository:s.repository??null,productionUrl:s.productionUrl??null})).sort((a,b)=>a.id.localeCompare(b.id));
+  if(current.length!==raw.activeSiteCount||new Set(current.map(s=>s.id)).size!==current.length||
+    current.some((s,i)=>s.status!=='active'||s.id!==raw.activeSiteIds[i])||hash(JSON.stringify(current))!==raw.rosterFingerprint)return none;
+  const repos=new Map<string,number>(),origins=new Map<string,number>();
+  const identity=current.map(s=>{
+    const repo=(s.repository??'').trim().toLowerCase().replace(/^https?:\/\/github\.com\//,'').replace(/\/$/,'').replace(/\.git$/,'');
+    let origin='';try{origin=new URL(s.productionUrl??'').origin;}catch{/* omitted or malformed is not a candidate */}
+    if(repo)repos.set(repo,(repos.get(repo)??0)+1);
+    if(origin)origins.set(origin,(origins.get(origin)??0)+1);
+    return [s.id,{repo,origin}] as const;
+  });
+  const byId=new Map(identity);
+  for(const s of raw.sites){
+    const id=byId.get(s.siteId),c=s.counts,g=s.evidenceCoverage,at=Date.parse(s.capturedAt??'');
+    if(id&&/^[a-z0-9-]+\/[a-z0-9._-]+$/.test(id.repo)&&repos.get(id.repo)===1&&origins.get(id.origin)===1&&
+      s.status==='partial'&&s.coverage==='partial'&&Number.isFinite(at)&&at<=end&&now-at<=maxAge&&
+      c&&c.actionable===0&&c.held===0&&c.recheck>0&&g?.inventoryComplete===true&&(!g.heldLookupComplete||!g.releaseLookupComplete)&&
+      ((s.thisRunPublicScores?.aboveThreshold??0)>0||(s.recheckEvidence?.historicalNativeAboveThreshold??0)>0))none.add(s.siteId);
+  }
+  return none;
+}
 export async function readEditorialPortfolioReceipt(
   readDocument: (path: string) => Promise<{ fields?: Record<string, unknown> }>,
   now = Date.now(),
