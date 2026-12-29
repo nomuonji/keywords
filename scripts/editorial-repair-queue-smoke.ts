@@ -988,7 +988,7 @@ for(const bad of [
  const ordinary=await run([row('failed-one',task)],raw,()=>false);
  const {sameTaskReclaimHints:_hint,taskOwnershipDiagnostic:goodDiagnostic,...unchanged}=good as typeof good&{sameTaskReclaimHints?:unknown;taskOwnershipDiagnostic?:unknown};
  const {taskOwnershipDiagnostic:ordinaryDiagnostic,...ordinaryUnchanged}=ordinary as typeof ordinary&{taskOwnershipDiagnostic?:unknown};
- assert.deepEqual(goodDiagnostic,{reason:'row_invalid',validatedDocCount:1});
+ assert.deepEqual(goodDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_article_ids_missing'});
  assert.deepEqual(ordinaryDiagnostic,{reason:'scope_unconfirmed',validatedDocCount:1});
  assert.deepEqual(ordinaryUnchanged,unchanged);
  assert.equal(reads,2);assert.equal(aliases,0);
@@ -1233,7 +1233,7 @@ for(const bad of [
  assert.equal(diag(good),undefined);assert.equal(diag(digest),undefined);
  let before=readCalls;const rowInvalid=await loader([omit(base,'articleIds')],currentRaw);
  assert.equal(readCalls,before+1);assert.equal(rowInvalid.status,'site_tasks_verified');assert.equal(get(rowInvalid),null);
- assert.deepEqual(diag(rowInvalid),{reason:'row_invalid',validatedDocCount:1});
+ assert.deepEqual(diag(rowInvalid),{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_article_ids_missing'});
  before=readCalls;const scopeMissing=await loader([base],currentRaw,{noProof:true});
  assert.equal(readCalls,before+1);assert.equal(scopeMissing.status,'site_tasks_verified');assert.equal(get(scopeMissing),null);
  assert.deepEqual(diag(scopeMissing),{reason:'scope_unconfirmed',validatedDocCount:1});
@@ -1294,7 +1294,7 @@ for(const bad of [
  const malformedMediumTasks=mediumTasks.map((task,i)=>i===76?omit(task,'articleIds'):task);before=readCalls;
  const malformedMedium=await loader(malformedMediumTasks,currentRaw);assert.equal(readCalls,before+1);
  assert.equal(malformedMedium.status,'site_tasks_verified');assert.equal(get(malformedMedium),null);
- assert.deepEqual(diag(malformedMedium),{reason:'row_invalid',validatedDocCount:153});
+ assert.deepEqual(diag(malformedMedium),{reason:'row_invalid',validatedDocCount:153,rowDiagnostic:'ordinary_article_ids_missing'});
  assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
  console.log('Ownership snapshot size bound: 153-row exact 81,788 / 98,304 / 98,305 UTF-8 byte fixtures; dual JSON parity, malformed whole-scope rejection');
  console.log('Ownership snapshot omission diagnostics: exact scope/row/size/exception, same single query and no partial ownership evidence');
@@ -1444,9 +1444,9 @@ for(const bad of [
  // Source-bound and mapped identities may not be silently substituted,
  // and even a successful identity lookup with an incomplete row cannot
  // create a complete-looking snapshot.
- for(const t of [omit(oldAlias,'articleIds'),{...oldAlias,articleIds:['legacy-registered-id']},{...oldAlias,articleIds:null}]){
+ for(const [t,stage] of [[omit(oldAlias,'articleIds'),'legacy_alias_article_ids_missing'],[{...oldAlias,articleIds:['legacy-registered-id']},'legacy_alias_article_ids_nonempty'],[{...oldAlias,articleIds:null},'legacy_alias_article_ids_invalid']] as const){
    const rejected=await loader([t],largeAliasRaw,aliasOpts);assert.equal(rejected.status,'site_tasks_verified');assert.deepEqual(rejected.activeReviewQueue.map(q=>q.url).sort(),independent.map(publicTarget).sort());
-   assert.equal(get(rejected),null);assert.equal(diag(rejected)?.reason,'row_invalid');
+   assert.equal(get(rejected),null);assert.deepEqual(diag(rejected),{reason:'row_invalid',validatedDocCount:0,rowDiagnostic:stage});assert.equal(leaseDiag(rejected),undefined);
  }
  for(const t of [{...oldAlias,status:'cancelled'},{...oldAlias,gitOperationCheckpoint:cp},
    {...oldAlias,executionClaim:{runId:'active'}},{...oldAlias,history:[...oldAlias.history,{event:'worker_operation_refused',at,actor:'fixture',detail:'no'}]},
@@ -1467,6 +1467,41 @@ for(const bad of [
  // canonical target is held, never released by this auxiliary projection.
  const aliasWithRelease=await loader([oldAlias,done],largeAliasRaw,aliasOpts);assert.equal(aliasWithRelease.status,'site_tasks_verified');assert.ok(get(aliasWithRelease));assert.equal(aliasWithRelease.activeReviewQueue.some(q=>q.url===aliasTarget),false);
  console.log('Ownership snapshot live legacy alias: single held-only dual identity, complete 49-row fixture, 28 independent candidates, unknown/refusal/CP/partial/cap failures, no reclaim hint or release');
+ // Observe only the first failing projection stage, never the row ID,
+ // path, URL, history, field value or partial row. The prior scope query,
+ // hold/routing result, timeout, lease/hint and ownership omission survive.
+ const stageCases=[
+   [{...base,id:'x'.repeat(101)},'ordinary_identity'],
+   [omit(base,'articleIds'),'ordinary_article_ids_missing'],
+   [{...base,articleIds:null},'ordinary_article_ids_invalid'],
+   [{...base,articleIds:['private/id']},'ordinary_article_ids_values'],
+   [{...base,targetUrls:[origin+'/library/%68eld/']},'ordinary_target_path_alias'],
+   [{...multi,gitOperationCheckpoint:{...cp,paths:['private/path','private/path/inside']}},'ordinary_checkpoint_paths'],
+   [{...multi,gitOperationCheckpoint:{...cp,branch:'seo/secret-wrong'}},'ordinary_checkpoint_shape'],
+   [{...base,executionClaim:'private-claim-value'},'ordinary_claim_shape'],
+   [{...base,deliveryHandoff:{state:'private-handoff-value'}},'ordinary_handoff_shape'],
+ ] as const;
+ for(const [task,stage] of stageCases){
+   const n=readCalls,a=aliasCalls;const r=await loader([task],currentRaw);
+   assert.equal(readCalls,n+1);assert.equal(aliasCalls,a);assert.equal(r.status,'site_tasks_verified');assert.equal(get(r),null);assert.equal(leaseDiag(r),undefined);
+   assert.deepEqual(diag(r),{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:stage});assert.doesNotMatch(JSON.stringify(diag(r)),/private\/|secret-wrong|fixture|wrong-parent|held\//);
+ }
+ // Discriminates the exact observed shape (48 ordinary + one proved
+ // legacy hold) without copying any real task or inferring missing raw data.
+ const ordinaryMissing=extraTasks.map((t,i)=>i===17?omit(t,'articleIds'):t);
+ const aliasMissing=omit(oldAlias,'articleIds');
+ const aStart=aliasCalls,rStart=readCalls;
+ const ordinaryStage=await loader([...ordinaryMissing,oldAlias],largeAliasRaw,aliasOpts);
+ const aliasStage=await loader([...extraTasks,aliasMissing],largeAliasRaw,aliasOpts);
+ const dualStage=await loader([...ordinaryMissing,aliasMissing],largeAliasRaw,aliasOpts);
+ assert.equal(aliasCalls,aStart+3);assert.equal(readCalls,rStart+3);
+ for(const [r,stage] of [[ordinaryStage,'ordinary_article_ids_missing'],[aliasStage,'legacy_alias_article_ids_missing'],[dualStage,'ordinary_article_ids_missing']] as const){
+    assert.equal(r.status,'site_tasks_verified');assert.equal(get(r),null);assert.equal(leaseDiag(r),undefined);
+    assert.deepEqual(diag(r),{reason:'row_invalid',validatedDocCount:48,rowDiagnostic:stage});
+    assert.deepEqual(r.activeReviewQueue,aliasSuccess.activeReviewQueue);assert.deepEqual(r.scopedRepairQueue,aliasSuccess.scopedRepairQueue);
+    assert.equal(Object.hasOwn(r,'sameTaskReclaimHints'),false);assert.doesNotMatch(JSON.stringify(diag(r)),/old-alias|other-owner|library|pages\.dev|http/);
+ }
+ console.log('Ownership snapshot row-invalid stages: ordinary vs verified legacy alias, exact first failure only; no private details, extra read, partial owner or lease/hint/release');
 
  console.log('Editorial task ownership projection: strict 13-field admission and fail-closed scope fixture');
 }
