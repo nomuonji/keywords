@@ -154,7 +154,7 @@ export function jobWorldProfileText(html:string,url:string):string|null{
  if(!exactJobWorldProfileCanonical(html,url,doc=>{
   if(noindex(doc))return false;
   const a=one(doc,n=>n.tagName==='article'),main=one(doc,n=>n.tagName==='main');
-  if(!a||!main||a.parentNode!==main||!onlyElements(main)||elems(main).length!==1||!clazz(a,'article','occupation-sheet')||!onlyElements(a))return false;
+  if(!a||!main||a.parentNode!==main||!clazz(main,'main','atlas-main mx-auto max-w-5xl px-4 py-8')||!clazz(main.parentNode,'body','min-h-screen')||!exact(main.parentNode?.parentNode,'html',{lang:'ja'})||!onlyElements(main)||elems(main).length!==1||!clazz(a,'article','occupation-sheet')||!onlyElements(a))return false;
   const x=elems(a),slug=new URL(url).pathname.slice('/jobs/'.length);
   if(x.length<7||!exact(x[0],'script',{type:'application/ld+json'}))return false;
   const h=cover(x[2],slug);if(!h||!breadcrumb(x[1],h.name)||!retained(h.heading,'cover')||!retained(h.copy,'cover'))return false;

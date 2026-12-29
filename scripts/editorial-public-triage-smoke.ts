@@ -299,13 +299,14 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 
 // The witnessed Kampo Docusaurus layout lost article H1 in the old
 // all-header extractor. Keep current generic text exactly, version only the
-// twenty-six individually witnessed canonical URLs, and use the existing bounded refresh.
+// twenty-eight individually witnessed canonical URLs, and use the existing bounded refresh.
 {
  const site='https://kampo.antonbase.com',marker='kampo-doc-header-body-v1';
  const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/',
    '/herbs/saishin/','/herbs/ougon/','/herbs/keihi/','/herbs/botanpi/','/prescriptions/kakkontokasenkyushini/','/prescriptions/keishikaryukotsuboreito/','/prescriptions/kamikihito/','/prescriptions/juzentaihoto/',
    '/herbs/bushi/','/prescriptions/goshajinkigan/','/prescriptions/jumihaidokuto/','/prescriptions/hochuekkito/','/symptoms/lower-back-pain/','/prescriptions/bofutsushosan/','/prescriptions/keishikajutsubuto/','/prescriptions/jijinmeimokuto/','/prescriptions/makyoyokukanto/','/prescriptions/makyokansekitou/','/prescriptions/boibukuryoto/','/prescriptions/orengedokuto/',
-   '/prescriptions/saikokaryukotsuboreito/','/symptoms/snoring-throat-discomfort/','/symptoms/numbness-from-cold/'
+   '/prescriptions/saikokaryukotsuboreito/','/symptoms/snoring-throat-discomfort/','/symptoms/numbness-from-cold/',
+   '/prescriptions/keigairengyoto/','/prescriptions/jidabokuippo/'
  ];
  const fixture=(url:string)=>'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body>'+
    '<main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article>'+
@@ -362,7 +363,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    }
  }
  // Check prior and new herb/prescription/symptom routes through the same daily lane.
- for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15],paths[23],paths[24]]){
+ for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15],paths[23],paths[24],paths[26],paths[27]]){
  const url=site+path,html=fixture(url),current=finalDraftSample(url,site,html)!;
  const old=finalDraftSample(site+'/herbs/unmarked/',site,html.replace('<header><h1>Reader decision title</h1></header>',''))!;
  const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
@@ -409,7 +410,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
  assert.equal(posts,prevPosts);
  }
- console.log('Kampo 26 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
+ console.log('Kampo 28 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
 }
 
 // Existing current generic output is the comparison control; publicExcerpt
@@ -1955,7 +1956,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   // structural evidence only, not a past score or publication receipt.
   const o='https://job.antonbase.com', u=o+'/jobs/air-traffic-controller';
   const template='<template data-dgst="BAILOUT_TO_CLIENT_SIDE_RENDERING"></template>';
-  const profile='<!doctype html><html><head><link rel="canonical" href="'+u+'"></head><body><main><article class="occupation-sheet">'+
+  const profile='<!doctype html><html lang="ja"><head><link rel="canonical" href="'+u+'"></head><body class="min-h-screen"><main class="atlas-main mx-auto max-w-5xl px-4 py-8"><article class="occupation-sheet">'+
   '<script type="application/ld+json">{"@type":"Article"}</script>'+
   '<nav class="atlas-breadcrumb" aria-label="パンくずリスト"><a href="/">図鑑の地図</a><span>／</span><a href="/jobs">職業一覧</a><span>／</span><span>職業名</span></nav>'+
   '<header class="occupation-cover atlas-illustrated-cover"><div class="atlas-profile-heading"><span>FIELD RECORD / AIR TRAFFIC CONTROLLER</span><span>しごと図鑑の収録記録</span></div><div class="atlas-cover-art"><img alt="職業名の図鑑用イラスト・見出し画像"></div>'+
@@ -1985,6 +1986,10 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     profile.replace(template,'').replace('</header>','</header>'+template),
     profile.replace(template,template.replace('</template>','<p>未確認の事実</p></template>')),
     profile.replace('<p>現職の概要','<p hidden>現職の概要'),
+    profile.replace('<main class=','<main hidden class='),
+    profile.replace('<body class=','<body aria-hidden="true" class='),
+    profile.replace('<html lang=','<html style="display:none" lang='),
+    profile.replace('atlas-main mx-auto','unknown-main mx-auto'),
     profile.replace('<text>別職業図</text>','<foreignObject><p>未確認の事実</p></foreignObject>'),
     profile.replace('別職業概要</p>','別職業概要</p><p>未確認の事実</p>'),
     profile.replace('別職業概要</p>','別職業概要<em>未確認の事実</em></p>'),
