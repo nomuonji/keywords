@@ -76,9 +76,16 @@ export function exactQualificationCanonical(html: string, expected: string,
     requireDocument);
 }
 
+/** The one observed empty Next client-render marker is allowed only in the
+ * exact excluded neighbor module. This does not relax any general route. */
+export function exactJobWorldProfileCanonical(html:string,expected:string,requireDocument:DocumentRequirement):boolean {
+  if(typeof requireDocument!=='function')return false;
+  return canonicalDocument(html,expected,c=>exactExpected(c)&&requiredPublicExtractorVersion(c)==='job-world-profile-v1',requireDocument,true);
+}
+
 function canonicalDocument(html: string, expected: string,
   allowExpected: (expected: string) => boolean,
-  requireDocument?: DocumentRequirement): boolean {
+  requireDocument?: DocumentRequirement, allowJobNeighborTemplate=false): boolean {
   if (!html || Buffer.byteLength(html) > MAX_HTML || !allowExpected(expected)) return false;
   try {
     let errors = 0;
@@ -111,9 +118,10 @@ function canonicalDocument(html: string, expected: string,
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
     const rawCandidates: Opening[] = [];
+    let jobTemplates=0;
     for (const t of parser.starts) {
       const attr = (name: string) => t.attrs.find(a => a.name === name)?.value;
-      if (prohibited.has(t.name) || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
+      if (prohibited.has(t.name) && !(allowJobNeighborTemplate&&t.name==='template'&&++jobTemplates===1&&t.attrs.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING') || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
       if (t.name === 'link' && relation(attr('rel')).includes('canonical')) {
         if (relation(attr('rel')).length !== 1 || attr('href') !== expected || html.slice(t.start, t.end).includes('&')) return false;
         rawCandidates.push(t);
@@ -140,7 +148,11 @@ function canonicalDocument(html: string, expected: string,
       note(opened, n, n.sourceCodeLocation?.startTag);
       note(closed, n, n.sourceCodeLocation?.endTag);
       const attr = (name: string) => n.attrs?.find((a: any) => a.name === name && !a.namespace)?.value;
-      if (prohibited.has(n.tagName) ||
+      const allowedNeighborTemplate=allowJobNeighborTemplate&&n.tagName==='template'&&n.parentNode?.tagName==='section'&&n.parentNode?.parentNode?.tagName==='article'&&
+        n.parentNode.attrs?.some((a:any)=>a.name==='id'&&a.value==='neighbors')&&n.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='mt-10 atlas-network-section')&&
+        n.parentNode.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='occupation-sheet')&&n.attrs?.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING'&&
+        n.content?.childNodes?.length===0&&n.childNodes?.length===0;
+      if (prohibited.has(n.tagName) && !allowedNeighborTemplate ||
         (n.tagName === 'meta' && typeof attr('http-equiv') === 'string' && attr('http-equiv').trim().toLowerCase() === 'refresh')) return false;
       if (n.tagName === 'link' && relation(attr('rel')).includes('canonical')) {
         matches++;

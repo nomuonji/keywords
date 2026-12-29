@@ -1950,3 +1950,65 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   }
   console.log('Neet exact article canonical/hex amp witness: single-pass decode only, generic other sites untouched, unknown/hidden/quoted/noindex fail closed');
 }
+
+{
+  // Reduced synthetic profile of the versioned Job World renderer. This is
+  // structural evidence only, not a past score or publication receipt.
+  const o='https://job.antonbase.com', u=o+'/jobs/air-traffic-controller';
+  const template='<template data-dgst="BAILOUT_TO_CLIENT_SIDE_RENDERING"></template>';
+  const profile='<!doctype html><html lang="ja"><head><link rel="canonical" href="'+u+'"></head><body class="min-h-screen"><main class="atlas-main mx-auto max-w-5xl px-4 py-8"><article class="occupation-sheet">'+
+  '<script type="application/ld+json">{"@type":"Article"}</script>'+
+  '<nav class="atlas-breadcrumb" aria-label="パンくずリスト"><a href="/">図鑑の地図</a><span>／</span><a href="/jobs">職業一覧</a><span>／</span><span>職業名</span></nav>'+
+  '<header class="occupation-cover atlas-illustrated-cover"><div class="atlas-profile-heading"><span>FIELD RECORD / AIR TRAFFIC CONTROLLER</span><span>しごと図鑑の収録記録</span></div><div class="atlas-cover-art"><img alt="職業名の図鑑用イラスト・見出し画像"></div>'+
+  '<div class="atlas-cover-copy"><div><span aria-hidden="true" class="text-5xl">✈</span><h1>職業名</h1></div><p>現職の概要と具体的な実務を調べる。</p><dl><dt>珍しさ</dt><dd>人数統計ではありません</dd></dl><p>別名: 対象職業の別名</p></div>'+
+  '<nav class="atlas-profile-tabs" aria-label="この職業の内容"><a href="#occupation-story">仕事の内容 ↓</a><a href="#neighbors">隣にある仕事 ↓</a><a href="#occupation-facets">仕事の共通点 ↓</a><a href="#occupation-sources">参考資料 ↓</a></nav></header>'+
+  '<aside class="edition-job-discovery" aria-label="仕事の比較"><div><h2>この仕事と、何が違う？</h2><p>「職業名」と「別の職業」を7つの視点で見比べられます。分類タグの共通点は、就業適性や転職の保証ではありません。</p></div><a href="/compare?a=air-traffic-controller&amp;b=another">比較室をひらく ↗</a></aside>'+
+  '<aside class="mt-8 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5"><h2 class="font-bold">この仕事を、ほかの仕事と比べる</h2><ul class="mt-2 space-y-2"><li><a href="/guides/airport-jobs" class="underline">空港で働く仕事の種類 ↗</a></li></ul></aside>'+
+  '<div class="atlas-profile-story" id="occupation-story"><section><h2>知られていないこと</h2><p>この職業の判断は個々の現場で異なる。</p></section><section><h2>どんな仕事か</h2><div><h3>現場の判断</h3><p>'+('実際の担当者の仕事内容を具体的に理解するための本文。'.repeat(15))+'</p></div></section><section><h2>どうやってなるか</h2><p>雇用主の採用条件や公式案内を確認する。研修の内容もここに記す。</p></section></div>'+
+  '<section class="mt-10 atlas-network-section" id="neighbors"><h2 class="text-xl font-bold">ここから辿れる仕事</h2><p class="mt-1 text-sm text-[var(--muted)]">タグの重なりから自動で導き出した、隣にある仕事。 方向が同じものは、同じ角度でつながっています。</p><div><div class="mt-4 flex flex-wrap gap-1.5"><button type="button">すべて</button></div><div class="-mx-4 sm:mx-0"><svg class="h-auto w-full ego-svg" aria-hidden="true" focusable="false"><text>別職業図</text></svg></div><p class="px-4 text-center text-xs text-[var(--muted)] sm:px-0">丸をおすと、その仕事が中心になります。 <span class="hidden sm:inline">線の上の言葉が、つながっている理由です。</span></p></div>'+template+
+  '<ul class="mt-4 grid gap-3 sm:grid-cols-2 atlas-neighbors"><li><a href="/jobs/another?from=air-traffic-controller" class="atlas-neighbor"><div class="atlas-neighbor-thumb"><img alt=""></div><div class="atlas-neighbor-description"><div class="flex items-baseline gap-2"><span aria-hidden="true" class="text-xl">📚</span><span class="font-semibold">別職業名</span></div><p class="mt-1 text-sm text-[var(--muted)]">別職業概要</p><p class="mt-2 text-xs text-[var(--muted)]">関連する理由</p></div></a></li></ul></section>'+
+  '<section class="mt-10 atlas-profile-facets" id="occupation-facets"><h2 class="text-xl font-bold">この仕事を作っている要素</h2><div class="mt-4 grid gap-4 sm:grid-cols-2"><div><h3 style="color:var(--facet-physical)">判断</h3><ul><li><a href="/tags/physical/test">具体的な属性</a></li></ul></div></div></section>'+
+  '<section class="mt-10 text-sm text-[var(--muted)] atlas-profile-sources" id="occupation-sources"><h2 class="font-bold">参考にしたもの</h2><ul><li><a href="https://example.com/source">公式参考資料</a>（発行者）</li></ul><p class="mt-3">最終更新: 2026-12-16</p></section>'+
+  '<section class="mt-10 rounded-lg border border-[var(--border)] bg-[var(--surface)] p-5"><h2 class="text-sm font-bold text-[var(--accent)]">🎓 この仕事の資格・試験を調べる</h2><p>公式要件を確認できる。</p><a href="https://shikaku.antonbase.com/test">資格資料</a></section></article></main></body></html>';
+  const prove=(html:string)=>finalDraftSample(u,o,html,'full-article-if-fits-v3');
+  const full=prove(profile);assert.ok(full);
+  assert.equal(requiredPublicExtractorVersion(u),'job-world-profile-v1');
+  assert.equal(full.fullSha,full.excerptSha);
+  for(const phrase of ['現場の判断','知られていないこと','どうやってなるか','人数統計ではありません','別名','空港で働く仕事の種類','具体的な属性','公式参考資料','発行者','最終更新','資格資料'])assert.ok(full.excerpt.includes(phrase),phrase);
+  assert.doesNotMatch(full.excerpt,/別職業名|別職業概要|別職業図|ここから辿れる仕事|比較室をひらく|関連する理由/);
+  assert.equal(prove(profile.replace('別職業概要','別職業の新しい要約'))?.fullSha,full.fullSha);
+  assert.notEqual(prove(profile.replace('研修の内容もここに記す。','研修で学ぶべき事項を変更する。'))?.fullSha,full.fullSha);
+  for(const html of [
+    profile.replace('</head>','<meta name="Googlebot" content="no&#x69;ndex"></head>'),
+    profile.replace('</head>','<link rel="canonical" href="'+u+'"></head>'),
+    profile.replace(u,o+'/jobs/nail-artist'),
+    profile.replace(template,template+template),
+    profile.replace(template,'').replace('</header>','</header>'+template),
+    profile.replace(template,template.replace('</template>','<p>未確認の事実</p></template>')),
+    profile.replace('<p>現職の概要','<p hidden>現職の概要'),
+    profile.replace('<main class=','<main hidden class='),
+    profile.replace('<body class=','<body aria-hidden="true" class='),
+    profile.replace('<html lang=','<html style="display:none" lang='),
+    profile.replace('atlas-main mx-auto','unknown-main mx-auto'),
+    profile.replace('<text>別職業図</text>','<foreignObject><p>未確認の事実</p></foreignObject>'),
+    profile.replace('別職業概要</p>','別職業概要</p><p>未確認の事実</p>'),
+    profile.replace('別職業概要</p>','別職業概要<em>未確認の事実</em></p>'),
+    profile.replace('を7つの視点','を比較する新事実。を7つの視点'),
+    profile.replace('</article>','<section><h2>新しい事実</h2></section></article>'),
+    profile.replace('class="atlas-profile-story"','class="unknown-body"'),
+    profile.replace('/guides/airport-jobs','/guides/unproven-guide'),
+  ])assert.equal(prove(html),null);
+  for(const url of [u+'/',u+'?from=test',u+'#neighbors',u.replace(o,'https://job-world.pages.dev'),o+'/guides/airport-jobs',o+'/jobs/not-in-exact-roster'])assert.equal(requiredPublicExtractorVersion(url),undefined);
+  const at='2026-12-28T00:00:00.000Z',now=Date.parse('2026-12-28T04:00:00Z'),key=canonicalKey(u);
+  for(const valueRisk of [.12,.24]){
+    const e=prepareEditorialQueueEvidence({
+      status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+      queue:[{url:u,observedAt:at,excerptSha:full.excerptSha,valueRisk,claimRisk:.1}],
+      visits:[{key,at,scoredAt:at,fullSha:full.fullSha,excerptSha:full.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+    },new Set([key]),new Set(),undefined,{heldLookupComplete:true,releaseLookupComplete:true},true,canonicalKey);
+    const prior=JSON.stringify(e);
+    assert.deepEqual(readEditorialRepairRouting(e,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+    assert.equal(JSON.stringify(e),prior);
+  }
+  console.log('Job World exact profile: current-job reading, navigation-only exclusion, optional guide, malformed or unknown proof fails closed');
+}

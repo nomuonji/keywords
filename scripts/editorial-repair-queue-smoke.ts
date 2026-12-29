@@ -272,7 +272,9 @@ const { siteEditorialWorklist } = await import('../packages/commands/src/editori
 const { field } = await import('../packages/db/src/firestore.js');
 const siteId='wiki-job-world', repository='nomuonji/job-world';
 const siteOrigin='https://job.antonbase.com/', old='https://job-world.pages.dev/jobs/kumihimo-braider';
-const mapped='https://job.antonbase.com/jobs/kumihimo-braider', other='https://job.antonbase.com/jobs/make-up-artist';
+// Keep the actual legacy alias target, but use an unmarked synthetic
+// independent profile here: this test's filler is not a Job World renderer.
+const mapped='https://job.antonbase.com/jobs/kumihimo-braider', other='https://job.antonbase.com/jobs/fixture-independent-profile';
 const clock=Date.now()-5000, captured=new Date(clock).toISOString();
 const seenAt=new Date(clock-1000).toISOString(), bindingAt=new Date(clock-500).toISOString();
 const sha1='a'.repeat(40), sha2='b'.repeat(40);
