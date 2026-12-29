@@ -1254,12 +1254,49 @@ for(const bad of [
  // splits the real query or returns a partially authoritative snapshot.
  const parts=[];for(let i=0;i<big.length;i+=10){const part=get(await loader(big.slice(i,i+10),currentRaw));assert.ok(part);parts.push(part);}
  const completeBig={...parts[0],taskCount:big.length,rows:parts.flatMap(p=>p.rows)};
- const byteCount=Buffer.byteLength(JSON.stringify(completeBig),'utf8');assert.ok(byteCount>64*1024);
+ const byteCount=Buffer.byteLength(JSON.stringify(completeBig),'utf8');assert.ok(byteCount>96*1024);
  before=readCalls;const sizeFailure=await loader(big,currentRaw);
  assert.equal(readCalls,before+1);assert.equal(sizeFailure.status,'site_tasks_verified');assert.equal(get(sizeFailure),null);
  assert.deepEqual(diag(sizeFailure),{reason:'size_limit',validatedDocCount:big.length,byteCount});
  const bigLegacy=await loader(big,currentRaw,{noAlias:true});const {taskOwnershipDiagnostic:_sizeDiagnostic,...sizeOriginal}=sizeFailure as any;
  assert.deepEqual(sizeOriginal,bigLegacy);assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
+
+ // A fully validated real site reported 153 rows / 81,788 UTF-8 bytes.
+ // Use independently reconstructed SYNTHETIC projections of that exact
+ // size and both sides of the new byte boundary, not a claimed live receipt.
+ const medium=Array.from({length:153},(_,i)=>({...base,id:'medium'+i,targetUrls:[publicTarget('medium'+i)]}));
+ const reconstruct=async(tasks:any[])=>{
+   const ps=[];for(let i=0;i<tasks.length;i+=10){const part=get(await loader(tasks.slice(i,i+10),currentRaw));assert.ok(part);ps.push(part);}
+   return {...ps[0],taskCount:tasks.length,rows:ps.flatMap(p=>p.rows)};
+ };
+ const mediumBase=await reconstruct(medium),baseBytes=Buffer.byteLength(JSON.stringify(mediumBase),'utf8');
+ const exactSize=async(want:number)=>{
+   let extra=want-baseBytes;assert.ok(extra>=0);
+   const tasks=medium.map(t=>{const pad=Math.min(extra,250);extra-=pad;return {...t,targetUrls:[t.targetUrls[0].replace(/\/$/,'x'.repeat(pad)+'/')]};});
+   assert.equal(extra,0);const expected=await reconstruct(tasks);assert.equal(Buffer.byteLength(JSON.stringify(expected),'utf8'),want);
+   return {tasks,expected};
+ };
+ for(const sz of [81788,98304,98305]){
+   const {tasks,expected}=await exactSize(sz);before=readCalls;const m=await loader(tasks,currentRaw);
+   assert.equal(readCalls,before+1);assert.equal(m.status,'site_tasks_verified');
+   if(sz<=96*1024){
+     assert.deepEqual(get(m),expected);assert.equal(get(m).taskCount,153);assert.equal(diag(m),undefined);
+     // Model the existing JSON/text dual output (actual API uses the same
+     // pretty JSON text plus structured object). Neither copy loses a row.
+     const dual={content:[{type:'text',text:JSON.stringify(m,null,2)}],structuredContent:m};
+     assert.deepEqual(JSON.parse(dual.content[0].text),dual.structuredContent);
+     assert.ok(Buffer.byteLength(JSON.stringify(dual),'utf8')<400*1024);
+   }else{assert.equal(get(m),null);assert.deepEqual(diag(m),{reason:'size_limit',validatedDocCount:153,byteCount:sz});}
+ }
+ // Within the new byte range, a malformed row still prevents the WHOLE
+ // snapshot rather than silently dropping that row or reporting its size.
+ const {tasks:mediumTasks}=await exactSize(81788);
+ mediumTasks[76]=omit(mediumTasks[76],'articleIds');before=readCalls;
+ const malformedMedium=await loader(mediumTasks,currentRaw);assert.equal(readCalls,before+1);
+ assert.equal(malformedMedium.status,'site_tasks_verified');assert.equal(get(malformedMedium),null);
+ assert.deepEqual(diag(malformedMedium),{reason:'row_invalid',validatedDocCount:153});
+ assert.equal(aliasCalls,0);assert.equal(writeCalls,0);
+ console.log('Ownership snapshot size bound: 153-row exact 81,788 / 98,304 / 98,305 UTF-8 byte fixtures; dual JSON parity, malformed whole-scope rejection');
  console.log('Ownership snapshot omission diagnostics: exact scope/row/size/exception, same single query and no partial ownership evidence');
 
  console.log('Editorial task ownership projection: strict 13-field admission and fail-closed scope fixture');

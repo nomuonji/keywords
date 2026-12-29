@@ -678,7 +678,10 @@ type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_rev
 // Task IDs only for targeted lookup; no raw histories, actors, run/branch IDs, acceptance texts or
 // details. This is as-of evidence for one fresh intake, not ownership/claim
 // authorization, a durable cache, or a replacement for current Task CAS.
-const ownershipSnapshotMaxBytes=64*1024;
+// A real complete strict 153-row projection measured 81,788 UTF-8 bytes.
+// Keep every row and the 200-document query cap; admit it within this small
+// bounded response allowance rather than truncate ownership evidence.
+const ownershipSnapshotMaxBytes=96*1024;
 type OwnershipCheckpoint={state:'none'|'unknown'}|{state:'recorded';phase:string;paths:string[]};
 type OwnershipRow={
   taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
