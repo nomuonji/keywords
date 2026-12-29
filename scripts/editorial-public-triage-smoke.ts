@@ -299,14 +299,15 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
 
 // The witnessed Kampo Docusaurus layout lost article H1 in the old
 // all-header extractor. Keep current generic text exactly, version only the
-// twenty-eight individually witnessed canonical URLs, and use the existing bounded refresh.
+// thirty-four individually witnessed canonical URLs, and use the existing bounded refresh.
 {
  const site='https://kampo.antonbase.com',marker='kampo-doc-header-body-v1';
  const paths=['/herbs/chinpi/','/herbs/sojutsu/','/prescriptions/choreito/',
    '/herbs/saishin/','/herbs/ougon/','/herbs/keihi/','/herbs/botanpi/','/prescriptions/kakkontokasenkyushini/','/prescriptions/keishikaryukotsuboreito/','/prescriptions/kamikihito/','/prescriptions/juzentaihoto/',
    '/herbs/bushi/','/prescriptions/goshajinkigan/','/prescriptions/jumihaidokuto/','/prescriptions/hochuekkito/','/symptoms/lower-back-pain/','/prescriptions/bofutsushosan/','/prescriptions/keishikajutsubuto/','/prescriptions/jijinmeimokuto/','/prescriptions/makyoyokukanto/','/prescriptions/makyokansekitou/','/prescriptions/boibukuryoto/','/prescriptions/orengedokuto/',
    '/prescriptions/saikokaryukotsuboreito/','/symptoms/snoring-throat-discomfort/','/symptoms/numbness-from-cold/',
-   '/prescriptions/keigairengyoto/','/prescriptions/jidabokuippo/'
+   '/prescriptions/keigairengyoto/','/prescriptions/jidabokuippo/',
+   '/prescriptions/nyoshinsan/','/prescriptions/tokakujokito/','/prescriptions/hainosankyuto/','/symptoms/autonomic-imbalance/','/prescriptions/keishikashakuyakudaioto/','/prescriptions/mashiningan/'
  ];
  const fixture=(url:string)=>'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body>'+
    '<main class="docMainContainer_TBSr"><div class="container padding-top--md padding-bottom--lg"><div class="row"><div class="col docItemCol_VOVn"><div class="docItemContainer_Djhp"><article>'+
@@ -363,7 +364,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    }
  }
  // Check prior and new herb/prescription/symptom routes through the same daily lane.
- for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15],paths[23],paths[24],paths[26],paths[27]]){
+ for(const path of [paths[0],paths[3],paths[7],paths[11],paths[12],paths[15],paths[23],paths[24],paths[26],paths[27],paths[28],paths[29],paths[30],paths[31],paths[32],paths[33]]){
  const url=site+path,html=fixture(url),current=finalDraftSample(url,site,html)!;
  const old=finalDraftSample(site+'/herbs/unmarked/',site,html.replace('<header><h1>Reader decision title</h1></header>',''))!;
  const now=Date.parse('2026-12-27T02:00:00Z'),day=86_400_000,priorAt=new Date(now-day).toISOString();
@@ -410,7 +411,7 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
  assert.equal(posts,prevPosts);
  }
- console.log('Kampo 28 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
+ console.log('Kampo 34 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
 }
 
 // Existing current generic output is the comparison control; publicExcerpt
