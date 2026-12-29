@@ -37,7 +37,7 @@ export type TrustedDraftPolicyContext = {
 type SourceRow=ReviewCandidate & {fullSha?:string};
 type TrustedDraftEvidence=NonNullable<ReturnType<TrustedDraftPolicyContext['byUrl']['get']>>;
 type AcceptanceVerifier=(html:string,url:string,checks:readonly {url:string;containsText:string;internalLinks:readonly string[]}[])=>void;
-const requiresRenderedSource=(version:string|undefined)=>version==='library-editorial-v1'||version==='qualification-doc-body-v1';
+const requiresRenderedSource=(version:string|undefined)=>version==='library-editorial-v1'||version==='qualification-doc-body-v1'||version==='job-world-profile-v1';
 const risk=(v:unknown):v is number=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=1;
 const hex=(v:string)=>/^[0-9a-f]{64}$/.test(v);
 const immutableRevision=(v:unknown):v is string=>typeof v==='string'&&/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(v);
