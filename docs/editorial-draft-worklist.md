@@ -163,7 +163,7 @@ or reconstructed responses, and use the existing normal service permissions.
   queue row may be historical only (for a previously independently authorized
   factual repair); its hash is never asserted to be current public content.
   For the new run the actual current source/public identity must still match,
-  acquired again after the historical settled receipt. Recompute the exact archived public policy/marker and full/excerpt from the actual current HTTP 200 raw HTML and raw SHA; noindex, mismatched canonical/source or unknown extraction fails. The current Git source bytes must independently match the observed blob, not just an old assertion. The narrow gate
+  acquired again after the historical settled receipt. Recompute the exact archived public policy/marker and full/excerpt from the actual current HTTP 200 raw HTML and raw SHA. The caller must confirm the same exact target in the actual canonical sitemap/inventory, and explicitly retain the fresh response's X-Robots-Tag value (null only if actually absent). Existing known excluded routes, decoded robots/crawler noindex or none directives, missing header evidence, mismatched canonical/source or unknown extraction all fail closed. The current Git source bytes must independently match the observed blob, not just an old assertion. The narrow gate
   expects a complete typed current same-site owner snapshot below the normal
   cap, independently resolved source paths/identities, own Task only, no
   duplicate canonical/decoded aliases or conflicting ref/PR, and actual

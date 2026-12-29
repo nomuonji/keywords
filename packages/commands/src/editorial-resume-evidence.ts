@@ -19,7 +19,7 @@ type OwnerScope={snapshot:any;knownOwnedPaths:readonly string[];ownershipScopeIn
 export type TrustedResumeEvidence={
  historical:{initialReady:Envelope;claim:Envelope;attempts:readonly Attempt[];release?:Envelope;source:SourceIdentity;ownerScope:OwnerScope};
  live:{ready:Envelope;claim:Envelope;attempts:readonly Attempt[];source:SourceIdentity;sourceReceivedAt:string;ownerScope:OwnerScope;
-  publicArtifact:{url:string;status:number;contentType:string;xRobots:string|null;rawHtml:string;rawSha:string;receivedAt:string};
+  publicArtifact:{url:string;status:number;contentType:string;xRobots:string|null;rawHtml:string;rawSha:string;receivedAt:string;inventoryCanonicalMatch:true};
   optimization:Envelope;
   actualAuthorizedRunner:string;noPriorDenialOrUncertainWrite:true;newValueEvidence:string;
   independentQaConfirmed:true;candidate:{version:any;rawArtifactSha:string;sourcePath:string;sourceBytes:string;artifactConfirmedFromSource:true;native?:Envelope}};
@@ -182,6 +182,28 @@ function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now
  }catch{return null;}
 }
 export function verifyHistoricalResumeEvidence(h:TrustedResumeEvidence['historical'],replay:Replay):boolean{return verifiedHistory(h,replay,Date.now())!==null;}
+
+// Reuse the exact existing parse5 canonical document, not the older body
+// extractor's narrow robots regex. Parsed attrs are HTML-decoded and include
+// quoted/unquoted syntax. Only this resume admission is narrowed.
+function indexableResumeDocument(document:any):boolean {
+ const pending=[document];
+ while(pending.length){
+   const node=pending.pop();
+   if(node?.tagName==='meta'){
+     const attr=(name:string)=>String(node.attrs?.find((a:any)=>a.name===name)?.value??'').trim().toLowerCase();
+     const name=attr('name'),http=attr('http-equiv');
+     const crawler=name==='robots'||name==='googlebot'||name.startsWith('googlebot-')||name==='bingbot'||name.startsWith('bingbot-')||http==='x-robots-tag';
+     if(crawler&&attr('content').split(/[\s,;]+/).some((d:string)=>d==='noindex'||d==='none'))return false;
+   }
+   if(Array.isArray(node?.childNodes))pending.push(...node.childNodes);
+   if(Array.isArray(node?.content?.childNodes))pending.push(...node.content.childNodes);
+ }
+ return true;
+}
+const exactOptTarget=(target:any,source:SourceIdentity)=>typeof target==='string'&&publicArticleUrl(target,source.origin)===target&&
+ (target===source.canonicalUrl||target.replace(/\/$/,'')===source.canonicalUrl.replace(/\/$/,''));
+
 type ResumePreflightLive=Omit<TrustedResumeEvidence['live'],'claim'|'attempts'|'candidate'>;
 function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePreflightLive,replay:Replay,now:number){
  try{
@@ -195,15 +217,15 @@ function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePref
     ![sourceAt,publicAt,optAt,ownerAt,readyTime].every(t=>settledAt<t&&t<=readyTime)||
     !sameExcept(settled,currentReady,[])||!identity(currentReady,l.source)||!noRefusal(currentReady)||!emptyDelivery(currentReady)||
     !ownedScope(l.source,currentReady,l.ownerScope,true,readyTime)||
-    !p||p.url!==s.canonicalUrl||p.status!==200||typeof p.contentType!=='string'||!/^text\/html(?:;|$)/i.test(p.contentType)||
-    !(p.xRobots===null||typeof p.xRobots==='string'&&!/noindex|none/i.test(p.xRobots))||typeof p.rawHtml!=='string'||!hex(p.rawSha)||digest(p.rawHtml)!==p.rawSha||!exactScopeCanonical(p.rawHtml,s.canonicalUrl)||
+    !p||p.inventoryCanonicalMatch!==true||p.url!==s.canonicalUrl||p.status!==200||typeof p.contentType!=='string'||!/^text\/html(?:;|$)/i.test(p.contentType)||
+    !(p.xRobots===null||typeof p.xRobots==='string'&&!/noindex|none/i.test(p.xRobots))||typeof p.rawHtml!=='string'||!hex(p.rawSha)||digest(p.rawHtml)!==p.rawSha||!exactScopeCanonical(p.rawHtml,s.canonicalUrl,indexableResumeDocument)||
     !isObj(optReq)||!Object.keys(optReq).every(k=>['siteId','articleId','targetUrl','metricLimit','eventLimit'].includes(k))||
     optReq.siteId!==currentReady.siteId||(!Object.hasOwn(optReq,'articleId')&&!Object.hasOwn(optReq,'targetUrl'))||
     Object.hasOwn(optReq,'articleId')&&optReq.articleId!==currentReady.articleIds[0]||
     Object.hasOwn(optReq,'targetUrl')&&optReq.targetUrl!==s.canonicalUrl||
     ['metricLimit','eventLimit'].some(k=>Object.hasOwn(optReq,k)&&(!Number.isSafeInteger(optReq[k])||optReq[k]<1||optReq[k]>100))||
     opt?.site?.id!==currentReady.siteId||opt.site.repository!==s.repository||opt.site.productionUrl!==s.origin+'/'||opt.site.status!=='active'||
-    opt.articleId!==currentReady.articleIds[0]||typeof opt.targetUrl!=='string'||canonicalKey(opt.targetUrl)!==canonicalKey(s.canonicalUrl)||
+    opt.articleId!==currentReady.articleIds[0]||!exactOptTarget(opt.targetUrl,s)||
     opt.scope!=='article'||opt.articleTrackingAvailable!==true||opt.changeAllowed!==true||opt.activeOptimization!==null||opt.cooldownUntil!==null||
     l.noPriorDenialOrUncertainWrite!==true||!str(l.actualAuthorizedRunner)||!str(l.newValueEvidence)||l.independentQaConfirmed!==true)return null;
  const policy=s.publicSamplePolicyVersion??CLEF_SAMPLE_POLICY_V1;

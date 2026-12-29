@@ -91,7 +91,7 @@ const newClaim=claim(oldSettled,'fixture-only-new-run',-45000);
 const lastPrior={fullSha:oldSample.fullSha,excerptSha:oldSample.excerptSha,request:oldAttempt.native.request,response:oldAttempt.native.rawResponse.structuredContent};
 const next=inputFor(newClaim.rawResponse.structuredContent,body(2),[lastPrior]);
 const baseEvidence:any={historical:archive,live:{ready:env({id},oldSettled,ts(-46000)),claim:newClaim,attempts:[],source,sourceReceivedAt:ts(-49000),ownerScope:scope([own],-48000),
- publicArtifact:{url,status:200,contentType:'text/html; charset=utf-8',xRobots:null,rawHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>',rawSha:sha('<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>'),receivedAt:ts(-48500)},
+ publicArtifact:{url,status:200,inventoryCanonicalMatch:true,contentType:'text/html; charset=utf-8',xRobots:null,rawHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>',rawSha:sha('<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>'),receivedAt:ts(-48500)},
  optimization:env({siteId,targetUrl:url},{site:{id:siteId,repository:repo,productionUrl:origin+'/',status:'active'},articleId,targetUrl:url.replace(/\/$/,''),scope:'article',articleTrackingAvailable:true,changeAllowed:true,activeOptimization:null,cooldownUntil:null},ts(-47500)),actualAuthorizedRunner:actor,noPriorDenialOrUncertainWrite:true,newValueEvidence:'Synthetic-only distinct user decision test',independentQaConfirmed:true,candidate:next.candidate}};
 assert.equal(preflightResumedDraftWorklist(archive,baseEvidence.live).state,'resume_claim_proposal_only');
 assert.equal(preflightResumedDraftWorklist(archive,{...baseEvidence.live,sourceReceivedAt:ts(-900000)}).state,'needs_rewrite_or_review');
@@ -112,10 +112,14 @@ const liveBad=[
  (x:any)=>{x.live.optimization.rawResponse.structuredContent.cooldownUntil=ts(1000);sync(x.live.optimization);},
  (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.repository='other/repo';sync(x.live.optimization);},
  (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.status='paused';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url+'?private=true';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url.replace('https://','https://user:pass@');sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.targetUrl=url+'#other';sync(x.live.optimization);},
  (x:any)=>{x.live.publicArtifact.rawHtml+='tampered';},(x:any)=>x.live.publicArtifact.xRobots='noindex',
- (x:any)=>x.live.publicArtifact.status=302,(x:any)=>x.live.publicArtifact.url='https://foreign.test/x/',
+ (x:any)=>delete x.live.publicArtifact.xRobots,(x:any)=>x.live.publicArtifact.inventoryCanonicalMatch=false,(x:any)=>x.live.publicArtifact.status=302,(x:any)=>x.live.publicArtifact.url='https://foreign.test/x/',
  (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace(url,'https://other.antonbase.com/x/');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
- (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('<article>','<meta name="robots" content="noindex"><article>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('</head>','<meta name="robots" content="noindex"></head>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ ...['<meta name=robots content=noindex>','<meta name="googlebot" content="noindex">','<meta name="robots" content="none">','<meta name="GoogleBot-News" content="follow,NO&#73;NDEX">','<meta name=bingbot content=none>','<meta http-equiv="X-Robots-Tag" content="noindex">'].map(meta=>(x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('</head>',meta+'</head>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);}),
  (x:any)=>x.live.publicArtifact.receivedAt=ts(-900000),
  (x:any)=>x.live.ownerScope.snapshot.taskReadTime=ts(-1000),
  (x:any)=>x.live.optimization.receivedAt=ts(-900000),(x:any)=>x.live.optimization.receivedAt=ts(-1000),
