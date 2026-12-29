@@ -441,7 +441,9 @@ function absorb(target:Evidence,source:Evidence){
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
-export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false){
+type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[]};
+export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   const neutralWitnesses=new Map<string,string[]>();
   try{
@@ -502,7 +504,9 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
         const t=decodeTask(d),evidenceTime=Math.min(Date.parse(readTime),now);
         const e=taskEvidence(t,site,evidenceTime,true);
         absorb(result,e);
-        if(strictBudgetEnvelope&&e.valid&&e.keys.length===0){
+        // The exact cohort projection never requests the stored id field. Its
+        // unexpected presence cannot attest a real document identity.
+        if(strictBudgetEnvelope&&e.valid&&e.keys.length===0&&!Object.hasOwn(d.fields,'id')){
           const witness=editorialNeutralTaskWitness(d.name.slice(d.name.lastIndexOf('/')+1),t,site,evidenceTime);
           if(witness){const known=neutralWitnesses.get(id)??[];known.push(witness);neutralWitnesses.set(id,known);}
         }
@@ -536,7 +540,7 @@ export function createEditorialCohortReadBudget(
   const requested=new Set<string>();
   return {
     state:()=>({remaining,calls,pending}),
-    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number){
+    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number):Promise<{query:ReturnType<typeof editorialCohortQuery>;limit:number;evidence:EditorialCohortEvidence;strictNeutralTaskWitnesses?:string[]}|null>{
       const ids=sites.map(s=>s.id);
       if(pending||calls>=2||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
       const limit=reservationLimit??remaining;

@@ -379,6 +379,9 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const sameOtherId=row(a,1,fields);
  for(const result of [
    strict([changed]), strict([sameOtherId]), strict([neutralRow],[a],1),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:field(id)}}}]),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:field('spoof')}}}]),
+   strict([{...neutralRow,document:{...neutralRow.document,fields:{...neutralRow.document.fields,id:{mapValue:{unexpected:[]}}}}}]),
    strict([{readTime:at}]), strict([neutralRow,row(a,1,{repo:'wrong/repo'})]),
    strict([{...neutralRow,document:{...neutralRow.document,fields:omit(neutralRow.document.fields,'executionClaim')}}]),
    strict([row(a,0,{...fields,status:'in_progress'})]),
