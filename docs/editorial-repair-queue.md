@@ -124,6 +124,9 @@ The public `https://neet.antonbase.com/articles/jobless-today/` on Cloudflare pr
 
 The observed old full/excerpt matches for `/prescriptions/saikokaryukotsuboreito/`, `/symptoms/snoring-throat-discomfort/`, and `/symptoms/numbness-from-cold/` came from ordinary measurement runs 50676720294 and 50926982462 using extractor head `706dcef0b6fb79fd066d5219e9e54c1642a92e63`. The same actual raw HTML now preserves the visible article H1; its current strict and generic body hashes are identical. Extend only these three exact trailing-slash canonical URLs to the existing `kampo-doc-header-body-v1` roster. Existing owner/hold, ordinary bounded native refresh, no historical score transfer or extra execution remain unchanged.
 
+Two further exact observed Kampo prescription URLs (`/prescriptions/keigairengyoto/` and `/prescriptions/jidabokuippo/`) are added to the existing `kampo-doc-header-body-v1` roster. The 2026-12-29 current HTTP 200 canonical raw documents each include exactly one visible article `<header><h1>…</h1></header>`. A diagnostic reconstruction of the former all-header policy removing only that exact header reproduced both recorded historical full and excerpt hashes from December 17 (4/4); this is diagnostic only, not formal current evidence. The current generic full/excerpt hashes remain unchanged under strictly validated current layout. The same existing marker-refresh, owner/hold, privacy, canonical, bounded native budget and historical no-transfer rules apply. Neither old native score is relabeled or reissued.
+
+
 
 ### Optional task-scope snapshot (same existing interactive query)
 
