@@ -4,21 +4,23 @@
 // this calculator does not authenticate connector responses from pasted JSON.
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { canonicalKey,publicArticleUrl } from './editorial-public-triage.js';
+import { canonicalKey,publicArticleUrl,finalDraftSample } from './editorial-public-triage.js';
+import { exactScopeCanonical } from './editorial-public-canonical.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { CLEF_REPAIR_MAX_VALUE_RISK } from './editorial-repair-queue.js';
-import { editorialNativeRequest,knownSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_REPAIR_MAX_VALUE_RISK,requiredPublicExtractorVersion } from './editorial-repair-queue.js';
+import { editorialNativeRequest,knownSamplePolicy,CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 
 type Envelope={request:any;rawResponse:{content:readonly {type:string;text:string}[];structuredContent:any;isError:boolean};receivedAt:string};
 type Attempt={sampleInput:any;sampleOutput:any;native:Envelope;recordInput:any;recordOutput:any;recordReceivedAt?:string;cas:Envelope};
 type SourceIdentity={siteId:string;repository:string;canonicalUrl:string;origin:string;path:string;baseSha:string;blobSha:string;sourceBytes:string;
- publicFullSha:string;publicExcerptSha:string;bodyExtractorVersion:string|null;publicSourceConfirmed:true};
+ publicFullSha:string;publicExcerptSha:string;publicSamplePolicyVersion?:typeof CLEF_SAMPLE_POLICY_V3;bodyExtractorVersion:string|null;publicSourceConfirmed:true};
 type OwnerScope={snapshot:any;knownOwnedPaths:readonly string[];ownershipScopeInspected:true;pathAndIdentityProofComplete:true;
  registryConfirmed:true;noConflictingRefOrPr:true;exactCurrentInventoryObserved:true};
 export type TrustedResumeEvidence={
  historical:{initialReady:Envelope;claim:Envelope;attempts:readonly Attempt[];release?:Envelope;source:SourceIdentity;ownerScope:OwnerScope};
  live:{ready:Envelope;claim:Envelope;attempts:readonly Attempt[];source:SourceIdentity;sourceReceivedAt:string;ownerScope:OwnerScope;
-  optimization:{siteId:string;articleId:string;targetUrl:string;changeAllowed:true;activeOptimization:null};
+  publicArtifact:{url:string;status:number;contentType:string;xRobots:string|null;rawHtml:string;rawSha:string;receivedAt:string};
+  optimization:Envelope;
   actualAuthorizedRunner:string;noPriorDenialOrUncertainWrite:true;newValueEvidence:string;
   independentQaConfirmed:true;candidate:{version:any;rawArtifactSha:string;sourcePath:string;sourceBytes:string;artifactConfirmedFromSource:true;native?:Envelope}};
 };
@@ -33,22 +35,31 @@ const pathOK=(p:any)=>str(p)&&p.length<=240&&!p.startsWith('/')&&!p.includes('\\
 const repoOK=(r:any)=>str(r)&&/^[-.\w]+\/[-.\w]+$/.test(r)&&r!=='nomuonji/moteru-lab';
 const sameExcept=(a:any,b:any,fields:string[])=>{const remove=(v:any)=>Object.fromEntries(Object.entries(v).filter(([k])=>!fields.includes(k)&&k!=='runId'&&k!=='auditRunId'&&k!=='recoveryRequired'));return equal(remove(a),remove(b));};
 const noRecovery=(t:any)=>!Object.hasOwn(t,'recoveryRequired')||t.recoveryRequired===false;
-const preEvents=new Set(['ready','proposed','issued','allocation_classified']);
+const CURRENT_PREFLIGHT_MAX_MS=15*60_000;
 const unmetEvents=new Set(['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready']);
 const readyEvents=new Set(['ready','editorial_needs_rewrite_ready']);
 const emptyDelivery=(t:any)=>t?.gitOperationCheckpoint===null&&t?.gitOperationCheckpointRequired===true&&t.deliveryHandoff?.state==='none'&&
  ['branch','headSha','baseSha','prNumber','prUrl','handedOffAt','updatedAt'].every(k=>t.deliveryHandoff[k]===null)&&
  t.deliveryHandoff.lastError===''&&t.deliveryHandoff.validationSummary===''&&t.completedAt===null&&t.resultCommitSha===null&&
  t.deploymentVerification?.status==='pending'&&t.deploymentVerification.checkedAt===null&&t.deploymentVerification.deployedCommitSha===null&&noRecovery(t);
-const noRefusal=(t:any)=>Array.isArray(t?.history)&&t.history.length<100&&t.history.every((h:any)=>
- isObj(h)&&str(h.event)&&str(h.actor)&&str(h.detail)&&Number.isFinite(iso(h.at)))&&!hasRecordedSeoTaskRefusal(t)&&
- !t.history.some((h:any)=>/refus|denied|rejected|recovery_|worker_reclaimed|review_required|editorial.*pass|clef.*pass/i.test(h.event));
+const noRefusal=(t:any)=>{
+ const created=iso(t?.createdAt),updated=iso(t?.updatedAt);
+ if(!(created<=updated)||!Array.isArray(t?.history)||!t.history.length||t.history.length>=100)return false;
+ let prev=created;
+ for(const h of t.history){
+   const at=iso(h?.at);
+   if(!isObj(h)||!str(h.event)||!str(h.actor)||!str(h.detail)||!(prev<=at&&at<=updated))return false;
+   prev=at;
+ }
+ return !hasRecordedSeoTaskRefusal(t)&&!t.history.some((h:any)=>/refus|denied|rejected|recovery_|worker_reclaimed|review_required|editorial.*pass|clef.*pass/i.test(h.event));
+};
 const pathConflict=(a:string,b:string)=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
 const identity=(t:any,s:SourceIdentity)=>isObj(s)&&str(t?.id)&&t.siteId===s.siteId&&t.repo===s.repository&&repoOK(s.repository)&&
  Array.isArray(t.targetUrls)&&equal(t.targetUrls,[s.canonicalUrl])&&publicArticleUrl(s.canonicalUrl,s.origin)===s.canonicalUrl&&
  Array.isArray(t.articleIds)&&t.articleIds.length===1&&str(t.articleIds[0])&&t.taskType==='revise'&&
  pathOK(s.path)&&hex(s.baseSha,40)&&hex(s.blobSha,40)&&typeof s.sourceBytes==='string'&&gitBlob(s.sourceBytes)===s.blobSha&&
- hex(s.publicFullSha)&&hex(s.publicExcerptSha)&&(s.bodyExtractorVersion===null||str(s.bodyExtractorVersion))&&s.publicSourceConfirmed===true;
+ hex(s.publicFullSha)&&hex(s.publicExcerptSha)&&(s.publicSamplePolicyVersion===undefined||s.publicSamplePolicyVersion===CLEF_SAMPLE_POLICY_V3)&&
+ s.bodyExtractorVersion===(requiredPublicExtractorVersion(s.canonicalUrl)??null)&&s.publicSourceConfirmed===true;
 function receipt(e:Envelope|undefined,now:number) {
  if(!e||!exact(e,['request','rawResponse','receivedAt'])||!Number.isFinite(iso(e.receivedAt))||iso(e.receivedAt)>now||
     e.rawResponse?.isError!==false||!Array.isArray(e.rawResponse.content)||e.rawResponse.content.length!==1||
@@ -108,7 +119,8 @@ function checkCas(before:any,e:Envelope,lower:number,now:number,allowReady:boole
    !equal(t.history.slice(0,-1),before.history)||!equal(entry,{...event,at:t.updatedAt}))return null;
  if(t.status==='ready'){if(t.executionClaim!==null)return null;}
  else if(t.executionClaim?.runId!==c.runId||t.executionClaim.actor!==c.actor||t.executionClaim.claimedAt!==c.claimedAt||
-         t.executionClaim.heartbeatAt!==t.updatedAt||!(when<iso(t.executionClaim.expiresAt)))return null;
+         t.executionClaim.heartbeatAt!==t.updatedAt||!(when<iso(t.executionClaim.expiresAt))||
+         iso(t.executionClaim.expiresAt)-iso(t.executionClaim.heartbeatAt)!==iso(c.expiresAt)-iso(c.heartbeatAt))return null;
  return t;
 }
 type Replay=(input:any,at:number,priorClaimCount:0|1)=>{sample:any;record:any}|null;
@@ -137,7 +149,8 @@ function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:numb
       q.basis==='source_text'?{status:targetChecks.some((c:any)=>!a.sampleInput.finalText.includes(c.containsText))?'source_literal_absent_render_unverified':'source_literal_present_render_unverified',
       assertions:targetChecks.length,missingSourceLiterals:targetChecks.filter((c:any)=>!a.sampleInput.finalText.includes(c.containsText)).length}:
       {status:'local_generated_assertions_satisfied',assertions:targetChecks.length};
-   if(!equal(a.sampleOutput.acceptance,expectedAcceptance))return null;
+   if(!equal(a.sampleOutput,{basis:q.basis??'rendered_html',fullSha:q.fullSha,excerptSha:q.excerptSha,request,
+      candidateSamplePolicyVersion:q.candidateSamplePolicyVersion,...(expectedAcceptance?{acceptance:expectedAcceptance}:{})}))return null;
    t=checkCas(t,a.cas,a.recordReceivedAt===undefined?at:iso(a.recordReceivedAt),now,allowReady&&index===attempts.length-1);
    if(!t)return null;
    attemptsOut.push({fullSha:q.fullSha,excerptSha:q.excerptSha,request,response});
@@ -148,8 +161,9 @@ function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:numb
 function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now:number){
  try{
  const s=h?.source,ready=receipt(h?.initialReady,now);
- if(!h||!ready||!isObj(h.initialReady.request)||!['siteId','repo','targetUrls','articleIds','taskType','acceptanceChecks','dedupeKey'].every(k=>Object.hasOwn(h.initialReady.request,k)&&equal(h.initialReady.request[k],ready[k]))||Object.hasOwn(h.initialReady.request,'id')&&h.initialReady.request.id!==ready.id||ready.status!=='ready'||ready.executionClaim!==null||!emptyDelivery(ready)||!noRefusal(ready)||
-    !ready.history.length||!ready.history.every((x:any)=>preEvents.has(x.event))||!identity(ready,s)||
+ if(!h||!ready||!isObj(h.initialReady.request)||!['siteId','repo','targetUrls','articleIds','taskType','acceptanceChecks','dedupeKey','createdBy','title','rationale','evidence','priority'].every(k=>Object.hasOwn(h.initialReady.request,k)&&equal(h.initialReady.request[k],ready[k]))||Object.hasOwn(h.initialReady.request,'id')&&h.initialReady.request.id!==ready.id||ready.status!=='ready'||ready.executionClaim!==null||!emptyDelivery(ready)||!noRefusal(ready)||
+    ready.revision!==1||ready.createdAt!==ready.updatedAt||!(iso(ready.updatedAt)<=iso(h.initialReady.receivedAt))||ready.history.length!==1||
+    !equal(ready.history[0],{event:'ready',actor:ready.createdBy,at:ready.createdAt,detail:'Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.'})||!identity(ready,s)||
     !ownedScope(s,ready,h.ownerScope,false,iso(h.initialReady.receivedAt))||
     !Array.isArray(h.attempts)||h.attempts.length===0)return null;
  let priorClaim=checkClaim(ready,h.claim,iso(h.initialReady.receivedAt),now);
@@ -174,26 +188,42 @@ function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePref
  const s=h?.source,history=verifiedHistory(h,replay,now);
  if(!history||!l||!equal(s,l.source))return null;
  const {settled,settledAt}=history;
- const currentReady=receipt(l.ready,now),readyTime=iso(l.ready?.receivedAt);
+ const currentReady=receipt(l.ready,now),readyTime=iso(l.ready?.receivedAt),p=l.publicArtifact,
+  sourceAt=iso(l.sourceReceivedAt),publicAt=iso(p?.receivedAt),optAt=iso(l.optimization?.receivedAt),ownerAt=Date.parse(l.ownerScope?.snapshot?.taskReadTime),
+  opt=receipt(l.optimization,now),optReq=l.optimization?.request;
  if(!currentReady||!exact(l.ready.request,['id'])||l.ready.request.id!==settled.id||
-    !(settledAt<iso(l.sourceReceivedAt)&&iso(l.sourceReceivedAt)<=readyTime&&settledAt<Date.parse(l.ownerScope?.snapshot?.taskReadTime))||!(settledAt<readyTime)||!sameExcept(settled,currentReady,[])||!identity(currentReady,l.source)||!noRefusal(currentReady)||!emptyDelivery(currentReady)||
-    !ownedScope(l.source,currentReady,l.ownerScope,true,readyTime)||l.optimization?.siteId!==currentReady.siteId||
-    l.optimization.articleId!==currentReady.articleIds[0]||l.optimization.targetUrl!==s.canonicalUrl||l.optimization.changeAllowed!==true||
-    l.optimization.activeOptimization!==null||l.noPriorDenialOrUncertainWrite!==true||!str(l.actualAuthorizedRunner)||
-    !str(l.newValueEvidence)||l.independentQaConfirmed!==true)return null;
- return {history,currentReady,readyTime};
+    ![sourceAt,publicAt,optAt,ownerAt,readyTime].every(t=>settledAt<t&&t<=readyTime)||
+    !sameExcept(settled,currentReady,[])||!identity(currentReady,l.source)||!noRefusal(currentReady)||!emptyDelivery(currentReady)||
+    !ownedScope(l.source,currentReady,l.ownerScope,true,readyTime)||
+    !p||p.url!==s.canonicalUrl||p.status!==200||typeof p.contentType!=='string'||!/^text\/html(?:;|$)/i.test(p.contentType)||
+    !(p.xRobots===null||typeof p.xRobots==='string'&&!/noindex|none/i.test(p.xRobots))||typeof p.rawHtml!=='string'||!hex(p.rawSha)||digest(p.rawHtml)!==p.rawSha||!exactScopeCanonical(p.rawHtml,s.canonicalUrl)||
+    !isObj(optReq)||!Object.keys(optReq).every(k=>['siteId','articleId','targetUrl','metricLimit','eventLimit'].includes(k))||
+    optReq.siteId!==currentReady.siteId||(!Object.hasOwn(optReq,'articleId')&&!Object.hasOwn(optReq,'targetUrl'))||
+    Object.hasOwn(optReq,'articleId')&&optReq.articleId!==currentReady.articleIds[0]||
+    Object.hasOwn(optReq,'targetUrl')&&optReq.targetUrl!==s.canonicalUrl||
+    ['metricLimit','eventLimit'].some(k=>Object.hasOwn(optReq,k)&&(!Number.isSafeInteger(optReq[k])||optReq[k]<1||optReq[k]>100))||
+    opt?.site?.id!==currentReady.siteId||opt.site.repository!==s.repository||opt.site.productionUrl!==s.origin+'/'||opt.site.status!=='active'||
+    opt.articleId!==currentReady.articleIds[0]||typeof opt.targetUrl!=='string'||canonicalKey(opt.targetUrl)!==canonicalKey(s.canonicalUrl)||
+    opt.scope!=='article'||opt.articleTrackingAvailable!==true||opt.changeAllowed!==true||opt.activeOptimization!==null||opt.cooldownUntil!==null||
+    l.noPriorDenialOrUncertainWrite!==true||!str(l.actualAuthorizedRunner)||!str(l.newValueEvidence)||l.independentQaConfirmed!==true)return null;
+ const policy=s.publicSamplePolicyVersion??CLEF_SAMPLE_POLICY_V1;
+ const actual=finalDraftSample(s.canonicalUrl,s.origin,p.rawHtml,policy);
+ if(!actual||actual.fullSha!==s.publicFullSha||actual.excerptSha!==s.publicExcerptSha||knownSamplePolicy(actual.samplePolicyVersion)!==policy)return null;
+ const earliest=Math.min(sourceAt,publicAt,optAt,ownerAt,readyTime);
+ return {history,currentReady,readyTime,earliest};
+
  }catch{return null;}
 }
 export function verifyResumePreflight(h:TrustedResumeEvidence['historical'],l:ResumePreflightLive,replay:Replay):boolean{
- return verifiedCurrentReady(h,l,replay,Date.now())!==null;
+ const now=Date.now(),p=verifiedCurrentReady(h,l,replay,now);return !!p&&now-p.earliest<=CURRENT_PREFLIGHT_MAX_MS;
 }
 export function checkResumedEditingBinding(e:TrustedResumeEvidence,input:any,replay:Replay):boolean {
  try{
  const now=Date.now(),h=e?.historical,l=e?.live,s=h?.source,preflight=verifiedCurrentReady(h,l,replay,now);
  if(!preflight)return false;
- const {history,currentReady,readyTime}=preflight,{priorClaim,historical,oldSource,oldRow}=history;
+ const {history,currentReady,readyTime,earliest}=preflight,{priorClaim,historical,oldSource,oldRow}=history;
  const activeClaim=checkClaim(currentReady,l.claim,readyTime,now);
- if(!activeClaim||activeClaim.executionClaim.runId===priorClaim.executionClaim.runId||activeClaim.executionClaim.actor!==l.actualAuthorizedRunner)return false;
+ if(!activeClaim||iso(activeClaim.executionClaim.claimedAt)-earliest>CURRENT_PREFLIGHT_MAX_MS||activeClaim.executionClaim.runId===priorClaim.executionClaim.runId||activeClaim.executionClaim.actor!==l.actualAuthorizedRunner)return false;
  const active=validateAttempts(activeClaim,l.attempts,iso(l.claim.receivedAt),now,historical.prior,replay,1,false);
  if(!active||active.prior.length>=64||active.task.status!=='in_progress'||iso(active.task.executionClaim.expiresAt)<=now||
     !equal(input?.currentTask,active.task)||input.expectedTaskRevision!==active.task.revision||input.workerActor!==l.actualAuthorizedRunner||
@@ -223,7 +253,8 @@ export function verifyResumedCheckpointReceipt(before:any,e:Envelope,expected:an
     t.revision!==before.revision+1||t.status!=='in_progress'||!emptyDelivery({...t,gitOperationCheckpoint:null})||!noRefusal(t)||
     !sameExcept(before,t,['gitOperationCheckpoint','revision','updatedAt','executionClaim'])||!equal(t.gitOperationCheckpoint,expected.gitOperationCheckpoint)||
     t.executionClaim?.runId!==c.runId||t.executionClaim.actor!==c.actor||t.executionClaim.claimedAt!==c.claimedAt||
-    t.executionClaim.heartbeatAt!==t.updatedAt||!(at<iso(t.executionClaim.expiresAt)))return null;
+    t.executionClaim.heartbeatAt!==t.updatedAt||!(at<iso(t.executionClaim.expiresAt))||
+    iso(t.executionClaim.expiresAt)-iso(t.executionClaim.heartbeatAt)!==iso(c.expiresAt)-iso(c.heartbeatAt))return null;
  return t;
  }catch{return null;}
 }

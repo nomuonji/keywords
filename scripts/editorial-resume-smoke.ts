@@ -10,7 +10,7 @@ const now=Date.now(),ts=(offset:number)=>new Date(now+offset).toISOString(),sha=
 const blob=(s:string)=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
 const origin='https://fixture.antonbase.com',url=origin+'/articles/resume-unit/',repo='fixture-owner/fixture-repo',siteId='fixture-site',id='synthetic-resume-task',articleId='synthetic-article';
 const actor='synthetic-fixture-worker',path='content/synthetic.md',baseSha='a'.repeat(40),original='Original synthetic publication text only. '.repeat(110).trim();
-const source={siteId,repository:repo,canonicalUrl:url,origin,path,baseSha,blobSha:blob(original),sourceBytes:original,publicFullSha:sha(original),publicExcerptSha:sha(original),bodyExtractorVersion:null,publicSourceConfirmed:true as const};
+const source={siteId,repository:repo,canonicalUrl:url,origin,path,baseSha,blobSha:blob(original),sourceBytes:original,publicFullSha:sha(original),publicExcerptSha:sha(original),publicSamplePolicyVersion:'full-article-if-fits-v3' as const,bodyExtractorVersion:null,publicSourceConfirmed:true as const};
 const row={url,valueRisk:.3,claimRisk:.14,observedAt:ts(-1000000),fullSha:source.publicFullSha,excerptSha:source.publicExcerptSha};
 const observation={observedAt:row.observedAt,excerptSha:row.excerptSha,sourceFullSha:row.fullSha,sourceRevision:baseSha};
 const env=(request:any,response:any,receivedAt:string)=>({request,rawResponse:{content:[{type:'text',text:JSON.stringify(response)}],structuredContent:response,isError:false},receivedAt});
@@ -18,7 +18,7 @@ const sync=(e:any)=>e.rawResponse.content[0].text=JSON.stringify(e.rawResponse.s
 const initial:any={id,siteId,repo,taskType:'revise',targetUrls:[url],articleIds:[articleId],acceptanceChecks:[],dedupeKey:'synthetic-only',status:'ready',revision:1,
   executionClaim:null,gitOperationCheckpoint:null,gitOperationCheckpointRequired:true,deliveryHandoff:{state:'none',branch:null,headSha:null,baseSha:null,prNumber:null,prUrl:null,handedOffAt:null,updatedAt:null,lastError:'',validationSummary:''},
   deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null,productionUrl:url,detail:'fixture only'},
-  resultCommitSha:null,completedAt:null,updatedAt:ts(-900000),history:[{event:'ready',actor,detail:'Synthetic initial Task',at:ts(-900000)}],
+  resultCommitSha:null,completedAt:null,createdAt:ts(-900000),updatedAt:ts(-900000),history:[{event:'ready',actor,detail:'Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.',at:ts(-900000)}],
   title:'Synthetic',rationale:'Synthetic test only',evidence:['Synthetic fixture only'],priority:'high',createdBy:actor};
 const create=env(Object.fromEntries(['id','siteId','repo','taskType','targetUrls','articleIds','acceptanceChecks','dedupeKey','title','rationale','evidence','priority','createdBy'].map(k=>[k,initial[k]])),initial,ts(-899000));
 const claim=(before:any,runId:string,offset:number)=>{
@@ -54,12 +54,32 @@ const own={taskId:id,status:'ready',targetUrls:[url],articleIds:[articleId],targ
 const archive:any={initialReady:create,claim:oldClaim,attempts:[oldAttempt],source,ownerScope:scope([],-910000)};
 const replay=(i:any,at:number,n:0|1)=>replayArchivedOrdinaryUnmet(i,at,n,verifyGeneratedPage);
 assert.equal(verifyHistoricalResumeEvidence(archive,replay),true);
+const archiveActive=missed(first.input,oldSample,-880000,false);
+archiveActive.cas.request.status='in_progress';
+const archivedTask=archiveActive.cas.rawResponse.structuredContent,releaseAt=ts(-870000),releaseEvent={actor,event:'ready',detail:'Synthetic settled separate release'};
+const separateReady={...archivedTask,status:'ready',revision:archivedTask.revision+1,updatedAt:releaseAt,executionClaim:null,history:[...archivedTask.history,{...releaseEvent,at:releaseAt}]};
+const release=env({id,expectedRevision:archivedTask.revision,claimRunId:archivedTask.executionClaim.runId,status:'ready',appendHistory:releaseEvent},separateReady,ts(-869900));
+assert.equal(verifyHistoricalResumeEvidence({...archive,attempts:[archiveActive],release},replay),true);
+// Real renderer contract is reused, not substituted by a fabricated source-text sample.
+const renderedInput:any={...first.input,basis:'rendered_html',finalHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+body(1)+'</p></article></body></html>'};
+delete renderedInput.finalText;delete renderedInput.sourceProof;
+const renderedSample:any=runDraftWorklist('sample',renderedInput);assert.ok(renderedSample.request);
+assert.equal(verifyHistoricalResumeEvidence({...archive,attempts:[missed(renderedInput,renderedSample,-880000,true)]},replay),true);
+const coherent=structuredClone(archive);
+const future=ts(1000);
+const changeFirstHistory=(t:any)=>{t.history[0].at=future;};
+changeFirstHistory(coherent.initialReady.rawResponse.structuredContent);sync(coherent.initialReady);
+changeFirstHistory(coherent.claim.rawResponse.structuredContent);sync(coherent.claim);
+changeFirstHistory(coherent.attempts[0].sampleInput.currentTask);changeFirstHistory(coherent.attempts[0].recordInput.currentTask);
+changeFirstHistory(coherent.attempts[0].cas.rawResponse.structuredContent);sync(coherent.attempts[0].cas);
+assert.equal(verifyHistoricalResumeEvidence(coherent,replay),false);
 const archivedBad=[
  (x:any)=>delete x.claim.receivedAt,(x:any)=>delete x.attempts[0].native.receivedAt,(x:any)=>delete x.attempts[0].cas.receivedAt,
  (x:any)=>x.attempts[0].native.receivedAt=ts(-890500),(x:any)=>x.attempts[0].native.rawResponse.content[0].text='{}',
  (x:any)=>{x.attempts[0].native.rawResponse.structuredContent.cached=true;sync(x.attempts[0].native);},
  (x:any)=>x.attempts[0].recordInput.response.results[0].valueRisk=.1,
- (x:any)=>x.attempts[0].sampleOutput.fullSha='f'.repeat(64),(x:any)=>x.attempts[0].recordReceivedAt=ts(-910000),
+ (x:any)=>x.attempts[0].sampleOutput.fullSha='f'.repeat(64),(x:any)=>x.attempts[0].sampleOutput.extra='unknown',
+ (x:any)=>{x.initialReady.rawResponse.structuredContent.history[0].at=ts(1000);sync(x.initialReady);},(x:any)=>x.attempts[0].recordReceivedAt=ts(-910000),
  (x:any)=>x.source.sourceBytes+='mutated',(x:any)=>x.ownerScope.pathAndIdentityProofComplete=false,
  (x:any)=>{x.attempts[0].cas.rawResponse.structuredContent.gitOperationCheckpoint={phase:'refused'};sync(x.attempts[0].cas);},
  (x:any)=>{x.attempts[0].cas.rawResponse.structuredContent.history.at(-1).event='authorization_denied';sync(x.attempts[0].cas);},
@@ -71,10 +91,13 @@ const newClaim=claim(oldSettled,'fixture-only-new-run',-45000);
 const lastPrior={fullSha:oldSample.fullSha,excerptSha:oldSample.excerptSha,request:oldAttempt.native.request,response:oldAttempt.native.rawResponse.structuredContent};
 const next=inputFor(newClaim.rawResponse.structuredContent,body(2),[lastPrior]);
 const baseEvidence:any={historical:archive,live:{ready:env({id},oldSettled,ts(-46000)),claim:newClaim,attempts:[],source,sourceReceivedAt:ts(-49000),ownerScope:scope([own],-48000),
- optimization:{siteId,articleId,targetUrl:url,changeAllowed:true,activeOptimization:null},actualAuthorizedRunner:actor,noPriorDenialOrUncertainWrite:true,newValueEvidence:'Synthetic-only distinct user decision test',independentQaConfirmed:true,candidate:next.candidate}};
+ publicArtifact:{url,status:200,contentType:'text/html; charset=utf-8',xRobots:null,rawHtml:'<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>',rawSha:sha('<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+original+'</p></article></body></html>'),receivedAt:ts(-48500)},
+ optimization:env({siteId,targetUrl:url},{site:{id:siteId,repository:repo,productionUrl:origin+'/',status:'active'},articleId,targetUrl:url.replace(/\/$/,''),scope:'article',articleTrackingAvailable:true,changeAllowed:true,activeOptimization:null,cooldownUntil:null},ts(-47500)),actualAuthorizedRunner:actor,noPriorDenialOrUncertainWrite:true,newValueEvidence:'Synthetic-only distinct user decision test',independentQaConfirmed:true,candidate:next.candidate}};
 assert.equal(preflightResumedDraftWorklist(archive,baseEvidence.live).state,'resume_claim_proposal_only');
 assert.equal(preflightResumedDraftWorklist(archive,{...baseEvidence.live,sourceReceivedAt:ts(-900000)}).state,'needs_rewrite_or_review');
 const resumed:any=runResumedDraftWorklist('sample',next.input,baseEvidence);assert.ok(resumed.request);
+const unchanged=inputFor(newClaim.rawResponse.structuredContent,original,[lastPrior]),unchangedEvidence=structuredClone(baseEvidence);unchangedEvidence.live.candidate=unchanged.candidate;
+assert.equal((runResumedDraftWorklist('sample',unchanged.input,unchangedEvidence) as any).request,undefined);
 assert.equal((runDraftWorklist('sample',next.input) as any).request,undefined); // old single-claim gate unchanged
 assert.throws(()=>runDraftWorklist('resume',next.input));
 assert.equal(preflightFreshDelivery({task:oldSettled,observed:{authorizedRunnerObserved:true,noPriorDenialOrUncertainWrite:true}}).status,'blocked');
@@ -85,7 +108,19 @@ const liveBad=[
  (x:any)=>x.live.ownerScope.knownOwnedPaths=[path],(x:any)=>x.live.ownerScope.knownOwnedPaths=['content'],
  (x:any)=>x.live.ownerScope.snapshot.rows[0].recordedRefusal=true,(x:any)=>x.live.ownerScope.snapshot.rows[0].checkpoint={state:'unknown'},
  (x:any)=>{x.live.ownerScope.snapshot.rows.push({...own,taskId:'other',targetUrls:[url.replace(/\/$/,'')]});x.live.ownerScope.snapshot.taskCount++;},
- (x:any)=>x.live.optimization.changeAllowed=false,(x:any)=>x.live.independentQaConfirmed=false,(x:any)=>x.live.candidate.sourceBytes+='changed',
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.changeAllowed=false;sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.cooldownUntil=ts(1000);sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.repository='other/repo';sync(x.live.optimization);},
+ (x:any)=>{x.live.optimization.rawResponse.structuredContent.site.status='paused';sync(x.live.optimization);},
+ (x:any)=>{x.live.publicArtifact.rawHtml+='tampered';},(x:any)=>x.live.publicArtifact.xRobots='noindex',
+ (x:any)=>x.live.publicArtifact.status=302,(x:any)=>x.live.publicArtifact.url='https://foreign.test/x/',
+ (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace(url,'https://other.antonbase.com/x/');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ (x:any)=>{x.live.publicArtifact.rawHtml=x.live.publicArtifact.rawHtml.replace('<article>','<meta name="robots" content="noindex"><article>');x.live.publicArtifact.rawSha=sha(x.live.publicArtifact.rawHtml);},
+ (x:any)=>x.live.publicArtifact.receivedAt=ts(-900000),
+ (x:any)=>x.live.ownerScope.snapshot.taskReadTime=ts(-1000),
+ (x:any)=>x.live.optimization.receivedAt=ts(-900000),(x:any)=>x.live.optimization.receivedAt=ts(-1000),
+ (x:any)=>x.live.ownerScope.snapshot.rows[0].articleIds=['mismatched'],
+ (x:any)=>delete x.live.optimization.receivedAt,(x:any)=>x.live.independentQaConfirmed=false,(x:any)=>x.live.candidate.sourceBytes+='changed',
  (x:any)=>x.live.candidate.artifactConfirmedFromSource=false,(x:any)=>x.live.noPriorDenialOrUncertainWrite=false,
  (x:any)=>x.live.newValueEvidence='',(x:any)=>x.live.claim.rawResponse.structuredContent.executionClaim.expiresAt=ts(-1)
 ];
@@ -98,6 +133,8 @@ const thirdPrior=[lastPrior,{fullSha:resumed.fullSha,excerptSha:resumed.excerptS
 const third=inputFor(pending,body(3),thirdPrior);
 const e=structuredClone(baseEvidence);e.live.attempts=[miss];e.live.candidate=third.candidate;
 const sample:any=runResumedDraftWorklist('sample',third.input,e);assert.ok(sample.request);
+const badLease=structuredClone(e);badLease.live.attempts[0].cas.rawResponse.structuredContent.executionClaim.expiresAt=ts(179*60000);sync(badLease.live.attempts[0].cas);
+assert.equal((runResumedDraftWorklist('sample',third.input,badLease) as any).request,undefined);
 const passResponse=nativeResponse(sample.request,.149),record={...third.input,request:sample.request,response:passResponse};
 assert.equal((runResumedDraftWorklist('record',record,e) as any).state,'needs_rewrite_or_review');
 const preview=currentResumedEditingSample(record,e,verifyGeneratedPage)!;
@@ -123,7 +160,7 @@ await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.ob
 async function syntheticCheckpoint(before:any,args:any){
  await new Promise(r=>setTimeout(r,10));
  const at=new Date().toISOString(),t={...before,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
- executionClaim:{...before.executionClaim,heartbeatAt:at,expiresAt:new Date(Date.now()+120*60000).toISOString()}};
+ executionClaim:{...before.executionClaim,heartbeatAt:at,expiresAt:new Date(Date.parse(at)+120*60000).toISOString()}};
  return env(args,t,at);
 }
 const startReceipt=await syntheticCheckpoint(pending,startArgs),started=startReceipt.rawResponse.structuredContent,head='b'.repeat(40);
