@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { generateKeyPairSync } from 'node:crypto';
 import { firestore, firestoreEditorialScopeRead, FirestoreError, field, EDITORIAL_SCOPE_TASK_LIMIT, EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
 import { seoPlanningDigestGet } from '../packages/commands/src/seo-planning-digest.js';
+import { settleEditorialScope } from '../packages/commands/src/editorial-scope-deadline.js';
 import { canonicalKey } from '../packages/commands/src/editorial-public-triage.js';
 import { exactScopeCanonical } from '../packages/commands/src/editorial-live-pages-alias.js';
 import { paceCloudWrite } from '../packages/commands/src/remote-site-operations.js';
@@ -175,8 +176,15 @@ try {
    assert.ok(signal);if(signal.aborted){reject(signal.reason);return;}
    signal.addEventListener('abort',()=>reject(signal.reason),{once:true});queueMicrotask(timeout);
  });
+ let lateComplete:(()=>void)|undefined,lateReject:(()=>void)|undefined,lateBodyReads=0;
+ const lateHeader=<T>(value:T)=>({ok:true,status:200,json:async()=>{lateBodyReads++;return value;}} as unknown as Response);
+ const nonCooperative=<T>(value:T)=>new Promise<T>((resolve,reject)=>{
+   lateComplete=()=>resolve(value);lateReject=()=>reject(Error('late fixture rejection'));
+   queueMicrotask(timeout); // deliberately ignores the supplied AbortSignal
+ });
  const reset=(name:string)=>{
    mode=name;controller=new AbortController();dbCalls=0;observed=[];requestedTimeouts=[];observedTaskLimits=[];
+   lateComplete=undefined;lateReject=undefined;lateBodyReads=0;
    delete process.env.FIRESTORE_SINGLE_PROJECT;delete process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS;
    process.env.SITES_FIREBASE_SERVICE_ACCOUNT_JSON=JSON.stringify({client_email:name+'@example.invalid',private_key:privateKey.export({type:'pkcs8',format:'pem'}),project_id:'fixture-'+name});
    process.env.SITES_FIREBASE_PROJECT_ID='fixture-'+name;
@@ -229,6 +237,7 @@ try {
        if(mode==='routeAliasProvider429')return Response.json({success:false},{status:429});
        if(mode==='routeAliasTimeout')return pending(signal);
        const project=providerProject();
+       if(mode==='routeAliasHard')return nonCooperative(lateHeader({success:true,result:[project],result_info:{page:1,per_page:10,count:1,total_count:1,total_pages:1}}));
        if(u.includes('?')){
          assert.ok(u.endsWith('/pages/projects?page=1&per_page=10'));
          if(mode==='routeAliasWrongRepo')project.source.config.repo_name='different';
@@ -256,6 +265,8 @@ try {
      if(token){
        if(mode==='token')return pending(signal);
        if(mode==='tokenBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
+       if(mode==='routeHardToken')return nonCooperative(lateHeader(tokenBody));
+       if(mode==='routeHardTokenBody')return {ok:true,json:()=>nonCooperative(tokenBody)} as unknown as Response;
        return Response.json(tokenBody);
      }
      dbCalls++;
@@ -265,6 +276,11 @@ try {
      }
      if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
      if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
+     if(mode==='routeHardDigestHeaders')return nonCooperative(lateHeader(digestDoc()));
+     if(mode==='routeHardDigestBody'||mode==='routeHardLateReject')return {ok:true,json:()=>nonCooperative(digestDoc())} as unknown as Response;
+     if(mode==='routeHardLateQuota')return {ok:false,status:429,clone:()=>({json:()=>nonCooperative(quotaBody)})} as unknown as Response;
+     if(u.endsWith(':runQuery')&&mode==='routeHardQueryHeaders')return nonCooperative(lateHeader(taskRows()));
+     if(u.endsWith(':runQuery')&&mode==='routeHardQueryBody')return {ok:true,json:()=>nonCooperative(taskRows())} as unknown as Response;
      if(mode==='rateBody')return {ok:false,status:429,clone:()=>({json:()=>pending(signal)})} as unknown as Response;
      if(mode==='retryWait'&&dbCalls===1)return {ok:false,status:429,headers:new Headers({'Retry-After':'0.04'}),
        clone:()=>({json:async()=>{setTimeout(timeout,0);return {error:{message:'fixture transient'}};}})} as unknown as Response;
@@ -423,6 +439,81 @@ try {
    const ordinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
    assert.ok(ordinary.editorialTriage);assert.equal(ordinary.editorialWorklist,undefined);
    assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);assert.deepEqual(observedTaskLimits,[]);assert.ok(observed.every(x=>!x.signal));
+   // AbortSignal alone cannot settle a transport that ignores it. Exercise the
+   // actual GET adapter with the same configured signal, an intentionally stuck
+   // promise, and a late success/rejection. No partial scope is authoritative.
+   const unhandled:unknown[]=[];const listener=(e:unknown)=>unhandled.push(e);
+   const realInfo=console.info,realWarn=console.warn;const scopeLogs:any[]=[];let warnings=0;
+   console.info=(...args:any[])=>{let log:any=null;try{if(typeof args[0]==='string')log=JSON.parse(args[0]);}catch{}if(log?.event==='editorial_scope_timing')scopeLogs.push(log);else realInfo(...args);};
+   console.warn=(..._args:any[])=>{warnings++;};
+   process.on('unhandledRejection',listener);
+   try{
+     for(const [name,expectedReason,expectedDb,expectedProvider] of [
+       ['routeHardToken','digest_timeout',0,0],['routeHardTokenBody','digest_timeout',0,0],
+       ['routeHardDigestHeaders','digest_timeout',1,0],['routeHardDigestBody','digest_timeout',1,0],
+       ['routeHardQueryHeaders','query_timeout',2,0],['routeHardQueryBody','query_timeout',2,0],
+       ['routeHardLateReject','digest_timeout',1,0],['routeHardLateQuota','digest_timeout',1,0],['routeAliasHard','scope_or_alias',2,1]
+     ] as const){
+       reset(name);let witness:ReturnType<typeof setTimeout>|undefined;const logsBefore=scopeLogs.length,warningsBefore=warnings;
+       const started=performance.now();
+       let result:any;
+       try{
+         result=await Promise.race([seoPlanningDigestGet({siteId,editorialWorklist:true}),
+           new Promise<never>((_,reject)=>{witness=setTimeout(()=>reject(Error('hard deadline did not settle')),1000);})]);
+       }finally{if(witness!==undefined)clearTimeout(witness);}
+       assert.ok(performance.now()-started<1000);assert.equal(controller.signal.aborted,true);
+       assert.deepEqual(requestedTimeouts,[60_000]);assertSameSignal();assert.equal(dbCalls,expectedDb);
+       assert.equal(observed.filter(x=>x.kind==='provider').length,expectedProvider);
+       assert.equal(result.editorialWorklist.status,'unavailable');
+       assert.equal(result.editorialWorklist.reason,expectedReason);
+       assert.deepEqual(result.editorialWorklist.activeReviewQueue,[]);
+       assert.equal(result.editorialWorklist.scopedRepairQueue,null);
+       assert.equal(result.editorialWorklist.taskOwnershipSnapshot,undefined);
+       if(expectedDb===2){
+         // Historical digest (including old raw routing) is available just as
+         // in cooperative query/alias timeout. Never expose partial fresh scope.
+         assert.equal(result.siteId,siteId);assert.equal(result.repository,repo);
+         assert.equal(result.editorialTriage.queueRouting.heldLookupComplete,false);
+         assert.equal(result.editorialTriage.queueRouting.releaseLookupComplete,false);
+         assert.equal(result.status,undefined);
+       }else assert.deepEqual(result,{siteId,status:'unavailable',editorialWorklist:{status:'unavailable',activeReviewQueue:[],reason:expectedReason,scopedRepairQueue:null}});
+       const responseBeforeLate=JSON.stringify(result);
+       if(name==='routeAliasHard')assert.equal(result.editorialWorklist.scopeDiagnostic,'deadline');
+       assert.equal(scopeLogs.length,logsBefore+1);assert.equal(scopeLogs.at(-1).hardFallback,true);
+       assert.match(scopeLogs.at(-1).siteKey,/^[a-f0-9]{12}$/);
+       assert.deepEqual(Object.keys(scopeLogs.at(-1)).sort(),['elapsedMs','event','hardFallback','outcome','phase','phaseMs','signalAborted','siteKey'].sort());
+       const before:number=observed.length;
+       assert.ok(lateComplete&&lateReject);
+       if(name==='routeHardLateReject')lateReject!();else lateComplete!();
+       await new Promise(r=>setTimeout(r,60));
+       assert.equal(observed.length,before);assert.equal(unhandled.length,0);assert.equal(lateBodyReads,0);
+       assert.equal(JSON.stringify(result),responseBeforeLate);
+       assert.equal(scopeLogs.length,logsBefore+1);assert.equal(warnings,warningsBefore);
+       if(name==='routeHardToken'||name==='routeHardTokenBody'){
+         // A late token result must not populate the cache for the next request.
+         const tokenBefore=observed.filter(x=>x.kind==='token').length;mode='success';
+         assert.deepEqual(await firestoreEditorialScopeRead(path,undefined,new AbortController().signal),{ok:true});
+         assert.equal(observed.filter(x=>x.kind==='token').length,tokenBefore+1);
+       }
+       if(name==='routeHardLateQuota'){
+         // A quota response completing only after the hard fallback cannot
+         // set a new project circuit or warning. This is the same fixture DB.
+         mode='success';assert.deepEqual(await firestoreEditorialScopeRead(path,undefined,new AbortController().signal),{ok:true});
+       }
+     }
+     // An already-aborted request cannot start. Successful/known quota-like
+     // results settle inside the grace, and success cleans its abort listener.
+     const stopped=new AbortController();stopped.abort(new DOMException('fixture','TimeoutError'));
+     let starts=0,fallbacks=0;
+     assert.equal(await settleEditorialScope(stopped.signal,async()=>{starts++;return 'unexpected';},()=>{fallbacks++;return 'unavailable';}),'unavailable');
+     assert.equal(starts,0);assert.equal(fallbacks,1);
+     const success=new AbortController();
+     assert.equal(await settleEditorialScope(success.signal,async()=>{starts++;return 'success';},()=>{fallbacks++;return 'unavailable';}),'success');
+     success.abort(new DOMException('fixture','TimeoutError'));await new Promise(r=>setTimeout(r,60));assert.equal(fallbacks,1);
+     const quota=new AbortController();
+     assert.equal(await settleEditorialScope(quota.signal,async()=>{quota.abort(new DOMException('fixture','TimeoutError'));return 'daily_quota';},()=>{fallbacks++;return 'unavailable';}),'daily_quota');assert.equal(fallbacks,1);
+     console.log('Hard editorial completion: 9 uncooperative I/O paths, late settle/reject, no new reads, already-aborted, success cleanup and known quota race passed');
+   }finally{process.off('unhandledRejection',listener);console.info=realInfo;console.warn=realWarn;}
    console.log('Editorial scoped deadline: OAuth/body/fetch/backoff/expiry/query, daily quota race, normal GET/PATCH/commit and explicit unavailable adapter passed');
  }finally{
    globalThis.fetch=realFetch;AbortSignal.timeout=realTimeout;

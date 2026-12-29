@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import { SITES_MCP_SERVER_VERSION, SITES_MCP_TOOL_NAMES } from './sites-mcp-contract.js';
@@ -226,7 +226,14 @@ function server() {
     } while (pageToken);
     return sites;
   })));
-  mcp.registerTool('seo_planning_digest_get', { description: 'Read the latest compact 7d/28d/90d article-planning digest for one managed site. Analytics acquisition is externalized and this read never calls Google. The existing explicit editorialWorklist=true option uses one bounded single-site all-status Task lookup (up to 200 documents) when local digest evidence is incomplete. A full cap remains unavailable; no automatic widening or pagination. Only a complete scope with a single strictly eligible unstarted bare Pages alias may use one read-only provider/public identity check; the mapped URL stays held.', inputSchema: seoPlanningDigestGetShape, annotations: { readOnlyHint: true } }, async input => structured(await seoPlanningDigestGet(input)));
+  mcp.registerTool('seo_planning_digest_get', { description: 'Read the latest compact 7d/28d/90d article-planning digest for one managed site. Analytics acquisition is externalized and this read never calls Google. The existing explicit editorialWorklist=true option uses one bounded single-site all-status Task lookup (up to 200 documents) when local digest evidence is incomplete. A full cap remains unavailable; no automatic widening or pagination. Only a complete scope with a single strictly eligible unstarted bare Pages alias may use one read-only provider/public identity check; the mapped URL stays held.', inputSchema: seoPlanningDigestGetShape, annotations: { readOnlyHint: true } }, async (input:{siteId:string;editorialWorklist?:boolean}) => {
+    if(input.editorialWorklist!==true)return structured(await seoPlanningDigestGet(input));
+    const started=performance.now(),result=await seoPlanningDigestGet(input),before=performance.now();
+    const response=structured(result),after=performance.now();
+    try{console.info(JSON.stringify({event:'editorial_scope_serialized',siteKey:createHash('sha256').update(input.siteId).digest('hex').slice(0,12),
+      elapsedMs:Math.round(after-started),serializationMs:Math.round(after-before),textBytes:Buffer.byteLength(response.content[0]!.text,'utf8')}));}catch{}
+    return response;
+  });
   mcp.registerTool('seo_planning_digest_list', { description: 'List freshness and coverage summaries for compact site planning digests without returning all article rows.', inputSchema: seoPlanningDigestListShape, annotations: { readOnlyHint: true } }, async input => structured(await seoPlanningDigestList(input)));
   mcp.registerTool('seo_editorial_portfolio_receipt_get', { description: 'Read one compact receipt for the latest completed daily public editorial triage snapshot. This is explicitly as-of data, not live queue state; partial, stale, or unavailable snapshots never imply zero remaining work.', inputSchema: {}, annotations: { readOnlyHint: true } }, async () => structured(await seoPlanningPortfolioReceiptGet()));
   mcp.registerTool('seo_task_get', { description: 'Read one persisted SEO task with implementation evidence, execution claim lease, separate deployment-verification state, and execution history. GitHub Issue links are optional historical references.', inputSchema: seoTaskGetShape, annotations: { readOnlyHint: true } }, async input => structured(await seoTaskGet(input)));
