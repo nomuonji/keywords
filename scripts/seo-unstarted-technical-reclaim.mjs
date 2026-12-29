@@ -112,6 +112,8 @@ function ownerScope(t,e,at){
  const d=raw(e.scope,{siteId:site,editorialWorklist:true},at),w=d.editorialWorklist,o=w?.taskOwnershipSnapshot;
  ok(d.siteId===site&&d.repository===repo&&d.productionUrl===origin+'/'&&w?.status==='site_tasks_verified'&&w.scopedRepairQueue?.evidenceCoverage?.inventoryComplete===true&&w.scopedRepairQueue.evidenceCoverage.heldLookupComplete===true&&w.scopedRepairQueue.evidenceCoverage.releaseLookupComplete===true,'complete current authoritative scope');
  ok(o?.version==='verified-site-task-snapshot-v1'&&o.purpose==='task_list_projection_only'&&o.siteId===site&&o.repository===repo&&o.taskReadTime===w.taskReadTime&&o.sourceCapturedAt===w.sourceCapturedAt&&flexibleMs(o.sourceCapturedAt)<=flexibleMs(o.taskReadTime)&&flexibleMs(o.taskReadTime)<=ms(e.scope.receivedAt)&&at-flexibleMs(o.taskReadTime)<=15*60000&&Array.isArray(o.rows)&&o.taskCount===4&&o.rows.length===4,'exact complete four-row snapshot');
+ const prefix=t.id.slice(0,8);
+ ok(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(t.id)&&o.rows.filter(r=>str(r.taskId)&&r.taskId.startsWith(prefix)).length===1,'exact full old Task identity and unique eight-hex prefix in entire current owner snapshot');
  const ids=new Set();let own=0,active=0,completed=0;
  for(const r of o.rows){
   ok(str(r.taskId)&&!ids.has(r.taskId)&&r.targetScope==='same_origin'&&Array.isArray(r.targetUrls)&&r.targetUrls.length>0&&r.targetUrls.every(u=>targetKey(u)!==null)&&eq(r.articleIds,[])&&r.recordedRefusal===false&&r.priorDenialOrReview===false,'known exact owner/identity/no refusal');ids.add(r.taskId);
@@ -121,7 +123,7 @@ function ownerScope(t,e,at){
    completed++;ok(r.checkpoint?.state==='recorded'&&r.checkpoint.phase==='handed_off'&&r.claimState==='none'&&r.handoffState==='merged'&&r.heldTargets===false&&Array.isArray(r.checkpoint.paths)&&r.checkpoint.paths.length&&r.checkpoint.paths.every(p=>pathOK(p)&&!conflict(p,path)),'preserve every completed protected source');
   }else{
    active++;const q=raw(e.otherTask,{id:r.taskId},at);
-   const declared=e.otherOwnerPathProof, suffix='Existing separate Rui task '+t.id+' covers /people/rui/ and homepage (outings.mjs), untouched.';
+   const declared=e.otherOwnerPathProof, suffix='Existing separate Rui task '+prefix+' covers /people/rui/ and homepage (outings.mjs), untouched.';
    const expectedEvidence='Current main '+declared?.baseSha+'. cast.mjs blob '+declared?.blobSha+'. Actual stage(c,true) output matched each live page exact once, and generated candidate stage changes only the target profile. '+suffix;
    ok(r.status==='in_progress'&&r.checkpoint?.state==='none'&&r.claimState==='present'&&r.handoffState==='none'&&r.heldTargets===true&&q.id===r.taskId&&q.siteId===site&&q.repo===repo&&q.status===r.status&&eq(q.targetUrls,[origin+'/people/tatsu/',origin+'/people/sumi/'])&&eq(q.targetUrls,r.targetUrls)&&eq(q.articleIds,[])&&q.gitOperationCheckpoint===null&&q.deliveryHandoff?.state==='none'&&!hasRecordedSeoTaskRefusal(q)&&declared?.taskId===q.id&&declared.path===otherPath&&hex(declared.baseSha)&&hex(declared.blobSha)&&Array.isArray(q.evidence)&&q.evidence.length===2&&q.evidence[1]===expectedEvidence,'exact other active Task authority and disjoint declared source; unknown ownership is held');
   }
