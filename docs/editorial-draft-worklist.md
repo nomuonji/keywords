@@ -124,3 +124,82 @@ and release eligibility remain separate from public pass/queue/indexing
 counters. The inactive code-level fixture is tested offline; activation needs
 coherent combined CI, independent review, and an existing trusted cohort
 assignment able to establish the required evidence without new reads.
+
+
+## Explicit same-task resume (private caller only; one settled run)
+
+The ordinary `sample`, `record`, `dispatch` CLI and fresh intake are unchanged.
+Do not put an existing Task into fresh intake, reset its history, or use the old
+score as a new pass. A **single-article, single independently editable source
+file, completely unstarted Task** may be considered for a genuinely different,
+independently QA-reviewed edit after exactly one settled editorial-only run
+returned to `ready`. No third-run restoration, old interrupted operation,
+checkpoint/handoff, refusal/denial, competing owner/alias, unknown scope,
+old-pass replay, or forced score tuning. If the source/base, acceptance scope,
+or ownership changed, stay on the established reconciliation lane.
+
+The existing independently authorized caller may import
+`preflightResumedDraftWorklist` and `runResumedDraftWorklist` in-process. They
+are NOT modes/flags available through ordinary JSON stdin. These functions
+only calculate eligibility and editing decisions; no authentication or
+authorization can be inferred from the supplied objects. The caller must
+capture and independently validate the actual connector envelopes, not pasted
+or reconstructed responses, and use the existing normal service permissions.
+
+- Historical evidence is the original successful Task creation and actual
+  claim, every exact standard sample/actual native request and **full raw**
+  connector response, deterministic record input/output and each actual
+  revision CAS. Preserve immediate actual `receivedAt` for remote calls;
+  do not interpolate a missing timestamp. The local deterministic archived
+  record may lack its own timestamp only if the exact sample/record and
+  native request/result are reproducible at the actual captured native time
+  with the pinned helper and bounded by the following actual CAS. A supplied
+  local timestamp is checked. An archived replay only establishes a miss,
+  never a new request or pass. At most 64 distinct prior full/excerpt hashes
+  are supported. The final CAS must have returned the original Task to
+  `ready`, no claim, checkpoint, handoff or prior recorded refusal.
+- Keep the original immutable source bytes/blob, default-branch SHA and
+  separately confirmed exact public full/excerpt identity. An old observed
+  queue row may be historical only (for a previously independently authorized
+  factual repair); its hash is never asserted to be current public content.
+  For the new run the actual current source/public identity must still match,
+  acquired again after the historical settled receipt. The narrow gate
+  expects a complete typed current same-site owner snapshot below the normal
+  cap, independently resolved source paths/identities, own Task only, no
+  duplicate canonical/decoded aliases or conflicting ref/PR, and actual
+  optimization permission. No extra scan, new database, auth or queue writer.
+- Preflight first, before claiming. Only a genuine proposal may go through
+  the existing ordinary revision-checked `seo_task_claim`. Acquire the exact
+  current ready Task through the normal read and capture the new successful
+  claim's full request/raw response and immediate actual receive time. It
+  must be a distinct real run, same immutable Task, with no competing owner
+  and normal unexpired lease. A fixture, claimed-at guess, stale snapshot,
+  arbitrary actor or self-consistent fabricated claim is never authorization.
+- Then call `runResumedDraftWorklist('sample', input, evidence)` with the
+  normal complete final artifact/acceptance contract and exact new source
+  blob/renderer proof, independently confirmed by the caller. Historical
+  attempt hashes remain in the exact prior array. Use the returned single
+  standard native request once within existing budget. The `record` input
+  is bound to the actual new native envelope in private evidence; a pasted,
+  cached, refused, unavailable or ad-hoc advisory value cannot pass. Normal
+  provider identity, policy, thresholds, required renderer and all existing
+  validation remain unchanged. If another substantial distinct edit is
+  justified, append its actual failed native, record and same-run CAS proof
+  to the live chain and continue with the next artifact; no repeat of a
+  previous full or excerpt hash or current public body. Stop on uncertain
+  operations; use the ordinary recorded ready transition when no new value
+  remains. Do not create a duplicate task.
+- `dispatch` is only a single same-task pending-release proposal, not a
+  public pass/queue departure. It requires the exact new native pass and
+  same current Task/artifact. For direct delivery the separate trusted
+  `prepareResumedDirectReceipt` entry point preserves the existing server
+  marker, write-ahead protocol and exact same-run Git/PR/check readbacks.
+  See [the receipt contract](seo-direct-receipt-plan.md#explicit-same-task-resume-private-caller-only).
+  No automatic publication or selection is activated by this code. Normal
+  deployment/public readback and indexing rules remain separate.
+
+The sibling `editorial-resume-smoke.ts` is entirely synthetic; its fake
+responses/claims are for local regression only and must never be used as
+runtime evidence. Real protected historical examples stay outside the
+repository. Runtime use requires the existing authorized caller to supply
+all the actual evidence above; otherwise this path remains unavailable.

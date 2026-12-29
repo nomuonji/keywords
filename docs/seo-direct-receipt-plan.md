@@ -37,3 +37,36 @@ Input `observed` contains `siteId`, `repository`, exact HTTPS `origin`, actual `
 The private output is `proposal_only`: ordinary independent components packed up to four compatible URLs, with a larger genuinely coherent component left intact within the normal 20-target/50-path contract; difficult components stay separate; held components are explained. Start just one feasible group using the normal Task creation, claim, per-article final Clef record/dispatch/CAS and exact receipt/CI procedure. Reconcile actual current main/ownership/source proof at each normal start, then continue with the next group. No new approval/authorization, no re-scoping an existing Task, no old receipt or score transfer, and no partial completion. If no true independence is established, keep the existing coherent group or hold.
 
 This deliberately trades a few additional **ordinary** complete Task/PR cycles for earlier independent publication when a difficult article would otherwise block unrelated accepted prose. It adds no automatic query, write, scheduler, or scoring request; do not create every suggested Task at once. If one coherent batch can be finished quickly, grouping it avoids those extra ordinary cycles. A retrospective fixture demonstrates the fixed 2/4 and 3/4 waiting pattern; it does not guarantee future Clef outcomes.
+
+
+## Explicit same-task resume (private caller only)
+
+Do not invoke the new/fresh CLI builder with `authorizedFreshDirectTask:true`
+for a prior claimed Task. The separate in-process function
+`prepareResumedDirectReceipt` is for the narrow verified settled editorial
+resume described in [the editing worklist](editorial-draft-worklist.md#explicit-same-task-resume-private-caller-only-one-settled-run).
+This is still an unsigned argument preview, with no new server contract,
+permissions, writes, authentication, scheduling, or queue release authority.
+
+Its input includes the actual current Task, active new `claimRunId`, stage
+and ordinary verified observations, plus the independently acquired
+`reviewInput`, trusted resume `evidence`, and actual prior `stageProofs`.
+Every stage replays the bound exact new native pending-release pass. The
+start must use the exact current source base and one source path, with the
+verified final source Git blob matching the editorial revision.
+`handoff_intent` requires the existing complete commit/parent/tree/blob
+readback and matching verified candidate blob, plus the actual successful
+started CAS envelope and received time. For `handed_off` provide both real
+ordered write-ahead CAS envelopes and the ordinary merged PR, ancestry,
+required checks, and exact merged candidate blob. The proof chain must
+match the previous actual Task, revision, unexpired run, scope and exact
+checkpoint values. A denied, missing, uncertain or mismatched response is a
+stop, not a replay. The ordinary branch, no-force, exact head and acceptance
+requirements are unchanged.
+
+The local detail's distinct `Verified same-task editorial resume: v1`
+sub-marker follows the existing deployed `Direct-Repo-Batch: v1` prefix.
+It is not interchangeable with the fresh sub-marker. The direct server still
+enforces the actual ordinary claimed Task and the same three CAS receipts;
+only submit previews from real authorized observations. This helper is not
+available via CLI stdin. Synthetic fixtures do not authorize any operation.
