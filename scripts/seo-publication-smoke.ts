@@ -24,6 +24,29 @@ const aliasTask={id:'legacy-job',revision:3,siteId:'wiki-job-world',repo:'nomuon
     checkedAt:'2026-12-11T22:44:13.259Z',productionUrl:'https://job.antonbase.com/',deployedCommitSha:'b'.repeat(40)}};
 assert.equal(needsLegacyPagesBinding(aliasTask),true);
 assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask}),true);
+/* Actual historical receipt reads returned the same five fields in different
+ * key orders at the same revision. Object insertion order is not CAS evidence. */
+const aliasFieldsV1={detail:'original verified receipt',deployedCommitSha:'b'.repeat(40),
+  checkedAt:'2026-12-11T22:44:13.259Z',status:'verified',productionUrl:'https://job.antonbase.com/'};
+const aliasFieldsV2={detail:aliasFieldsV1.detail,status:aliasFieldsV1.status,productionUrl:aliasFieldsV1.productionUrl,
+  checkedAt:aliasFieldsV1.checkedAt,deployedCommitSha:aliasFieldsV1.deployedCommitSha};
+const orderedAliasTask={...aliasTask,deploymentVerification:aliasFieldsV1};
+const reorderedAliasTask={...aliasTask,deploymentVerification:aliasFieldsV2};
+assert.notEqual(JSON.stringify(aliasFieldsV1),JSON.stringify(aliasFieldsV2));
+assert.equal(aliasEnrichmentStillCurrent(orderedAliasTask,reorderedAliasTask),true);
+for(const changed of [
+  {...aliasFieldsV2,detail:'different verified evidence'},
+  {...aliasFieldsV2,checkedAt:'2026-12-12T22:44:13.259Z'},
+  {...aliasFieldsV2,productionUrl:'https://other.example/'},
+  {...aliasFieldsV2,status:'failed'},
+  {...aliasFieldsV2,deployedCommitSha:'c'.repeat(40)},
+  {...aliasFieldsV2,unexpectedField:true},
+  {...aliasFieldsV2,legacyPagesAliasBinding:{}},
+])assert.equal(aliasEnrichmentStillCurrent(orderedAliasTask,{...reorderedAliasTask,deploymentVerification:changed}),false);
+assert.equal(aliasEnrichmentStillCurrent(orderedAliasTask,{...reorderedAliasTask,resultCommitSha:'c'.repeat(40)}),false);
+assert.equal(aliasEnrichmentStillCurrent(orderedAliasTask,{...reorderedAliasTask,targetUrls:[oldTarget+'/']}),false);
+assert.equal(aliasEnrichmentStillCurrent(orderedAliasTask,{...reorderedAliasTask,acceptanceChecks:[{}]}),false);
+
 assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,revision:4}),false);
 assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,repo:'other/job-world'}),false);
 assert.equal(aliasEnrichmentStillCurrent(aliasTask,{...aliasTask,deploymentVerification:{...aliasTask.deploymentVerification,deployedCommitSha:'c'.repeat(40)}}),false);

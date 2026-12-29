@@ -121,7 +121,9 @@ function ownerScope(t,e,at){
    completed++;ok(r.checkpoint?.state==='recorded'&&r.checkpoint.phase==='handed_off'&&r.claimState==='none'&&r.handoffState==='merged'&&r.heldTargets===false&&Array.isArray(r.checkpoint.paths)&&r.checkpoint.paths.length&&r.checkpoint.paths.every(p=>pathOK(p)&&!conflict(p,path)),'preserve every completed protected source');
   }else{
    active++;const q=raw(e.otherTask,{id:r.taskId},at);
-   ok(r.status==='in_progress'&&r.checkpoint?.state==='none'&&r.claimState==='present'&&r.handoffState==='none'&&r.heldTargets===true&&q.id===r.taskId&&q.siteId===site&&q.repo===repo&&q.status===r.status&&eq(q.targetUrls,r.targetUrls)&&eq(q.articleIds,[])&&q.gitOperationCheckpoint===null&&q.deliveryHandoff?.state==='none'&&Array.isArray(q.evidence)&&!hasRecordedSeoTaskRefusal(q)&&q.evidence.some(x=>str(x)&&x.includes(otherPath)&&x.includes(path)&&x.includes(t.id)&&x.includes('untouched')),'exact other active Task explicitly excludes Rui source; unknown ownership is held');
+   const declared=e.otherOwnerPathProof, suffix='Existing separate Rui task '+t.id+' covers /people/rui/ and homepage (outings.mjs), untouched.';
+   const expectedEvidence='Current main '+declared?.baseSha+'. cast.mjs blob '+declared?.blobSha+'. Actual stage(c,true) output matched each live page exact once, and generated candidate stage changes only the target profile. '+suffix;
+   ok(r.status==='in_progress'&&r.checkpoint?.state==='none'&&r.claimState==='present'&&r.handoffState==='none'&&r.heldTargets===true&&q.id===r.taskId&&q.siteId===site&&q.repo===repo&&q.status===r.status&&eq(q.targetUrls,[origin+'/people/tatsu/',origin+'/people/sumi/'])&&eq(q.targetUrls,r.targetUrls)&&eq(q.articleIds,[])&&q.gitOperationCheckpoint===null&&q.deliveryHandoff?.state==='none'&&!hasRecordedSeoTaskRefusal(q)&&declared?.taskId===q.id&&declared.path===otherPath&&hex(declared.baseSha)&&hex(declared.blobSha)&&Array.isArray(q.evidence)&&q.evidence.length===2&&q.evidence[1]===expectedEvidence,'exact other active Task authority and disjoint declared source; unknown ownership is held');
   }
  }
  ok(own===1&&active===1&&completed===2,'no scope expansion');
@@ -133,7 +135,7 @@ function optimization(e,at){
   ok(s?.id===site&&s.repository===repo&&s.productionUrl===origin+'/'&&s.status==='active'&&targetKey(q.targetUrl)===targetKey(u)&&q.scope==='unregistered_url'&&q.articleId===null&&q.articleTrackingAvailable===false&&q.changeAllowed===true&&q.activeOptimization===null&&q.cooldownUntil===null&&q.servedFrom==='exact_url_registry_check','exact active site unregistered factual lane, no optimization/cooldown');
  }
 }
-function canonical(html,url){
+function canonical(html,url,expectedRobots='index,follow'){
  if(typeof html!=='string'||Buffer.byteLength(html)>256*1024)return false;
  let errors=0;const d=parse(html,{sourceCodeLocationInfo:true,onParseError:()=>errors++});
  if(errors||d.mode!=='no-quirks')return false;const h=d.childNodes.filter(n=>n.tagName==='html');
@@ -145,15 +147,15 @@ function canonical(html,url){
  const canon=nodes.filter(n=>n.tagName==='link'&&(attr(n,'rel')??'').toLowerCase().split(/\s+/).includes('canonical'));
  if(canon.length!==1||canon[0].parentNode!==head[0]||attr(canon[0],'href')!==url||nodes.some(n=>n.tagName==='base'))return false;
  const robots=nodes.filter(n=>n.tagName==='meta'&&['robots','googlebot','bingbot'].includes((attr(n,'name')??'').trim().toLowerCase()));
- return robots.length===1&&robots[0].parentNode===head[0]&&(attr(robots[0],'name')??'').toLowerCase()==='robots'&&(attr(robots[0],'content')??'').trim().toLowerCase()==='index,follow';
+ return robots.length===1&&robots[0].parentNode===head[0]&&(attr(robots[0],'name')??'').toLowerCase()==='robots'&&(attr(robots[0],'content')??'').trim().toLowerCase()===expectedRobots;
 }
-function verifyGitReadbacks(s,t,at){
+function verifyGitReadbacks(s,t,at,otherProof){
  const g=s.gitReadback,b='https://api.github.com/repos/'+repo;
  const get=(e,url)=>JSON.parse(github(e,{url},at).content);
  const m=get(g.main,b+'/branches/main');
  ok(m.name==='main'&&m.commit?.sha===s.baseSha&&hex(m.commit.commit?.tree?.sha),'exact current default branch head/tree');
  const tr=get(g.tree,b+'/git/trees/'+m.commit.commit.tree.sha+'?recursive=1');
- ok(tr.sha===m.commit.commit.tree.sha&&tr.truncated===false&&Array.isArray(tr.tree)&&tr.tree.filter(x=>x.path===path&&x.type==='blob'&&x.sha===g.sourceBlobSha).length===1&&tr.tree.filter(x=>x.path===path).length===1,'exact complete current tree and source blob');
+ ok(tr.sha===m.commit.commit.tree.sha&&tr.truncated===false&&Array.isArray(tr.tree)&&tr.tree.filter(x=>x.path===path&&x.type==='blob'&&x.sha===g.sourceBlobSha).length===1&&tr.tree.filter(x=>x.path===path).length===1&&tr.tree.filter(x=>x.path===otherPath&&x.type==='blob'&&x.sha===otherProof.blobSha).length===1&&tr.tree.filter(x=>x.path===otherPath).length===1,'exact complete current tree and both protected source blobs');
  const missing=g.branch,r=missing?.rawResponse,err=r?.structuredContent;
  ok(exact(missing,['request','rawResponse','receivedAt'])&&eq(missing.request,{url:b+'/git/ref/heads/seo/'+t.id})&&ms(missing.receivedAt)<=at&&at-ms(missing.receivedAt)<=15*60000&&r?.isError===true&&err?.error_code==='NOT_FOUND'&&err.error_data?.status==='404'&&err.error_data?.message==='Not Found'&&r.content?.length===1&&r.content[0].type==='text'&&r.content[0].text===err.error,'actual exact Task-bound ref not found, not generic denial');
  const prs=get(g.taskPrs,b+'/pulls?state=all&head='+encodeURIComponent('nomuonji:seo/'+t.id)+'&per_page=100'),open=get(g.openPrs,b+'/pulls?state=open&per_page=100');
@@ -165,23 +167,56 @@ function sourceAndBuild(e,t,at){
  const f=(p,ref)=>({repository_full_name:repo,path:p,ref});
  const old=github(s.original,f(path,s.creationBaseSha),at),cur=github(s.current,f(path,s.baseSha),at),resources=github(s.resources,f('data/resources.mjs',s.baseSha),at);
  ok(old.encoding==='utf-8'&&cur.encoding==='utf-8'&&old.sha===cur.sha&&old.content===cur.content&&blob(cur.content)===cur.sha&&resources.encoding==='utf-8'&&blob(resources.content)===resources.sha&&unique(resources.content,'["aozora","青空文庫","青空文庫","'+oldUrl+'"'),'actual unchanged original source blob and provider exactly');
- verifyGitReadbacks(s,t,at);
+ verifyGitReadbacks(s,t,at,e.otherOwnerPathProof);
  const candidate=expectedCandidate(cur.content);ok(s.candidateBytes===candidate&&s.candidateBlobSha===blob(candidate)&&s.candidateBlobSha!==cur.sha,'only exact link-only source transformation');
  // Current main tree/branch/PR observations are trusted caller's actual readbacks,
  // never a claim of permission inferred from this calculator. No branch creation.
  ok(s.gitReadback?.repository===repo&&s.gitReadback?.defaultBranch==='main'&&s.gitReadback?.taskBranch==='seo/'+t.id&&s.gitReadback?.baseSha===s.baseSha&&s.gitReadback?.sourcePath===path&&s.gitReadback?.sourceBlobSha===cur.sha&&s.gitReadback?.completeCurrentTree===true&&s.gitReadback?.exactTaskBranchNotFound===true&&s.gitReadback?.allStateExactTaskPrCount===0&&s.gitReadback?.noOtherConflictingRefOrPr===true&&ms(s.gitReadback.receivedAt)<=at&&at-ms(s.gitReadback.receivedAt)<=15*60000,'actual current Git tree and absent exact task ref/PR');
- ok(Array.isArray(e.publicArtifacts)&&e.publicArtifacts.length===2&&Array.isArray(b?.pages)&&b.pages.length===122&&Array.isArray(b?.changedSourcePaths)&&eq(b.changedSourcePaths,[path])&&b.normalBaselineBuildExit===0&&b.normalCandidateBuildExit===0&&b.normalCandidateTestExit===0&&b.independentQaConfirmed===true&&b.baseSha===s.baseSha&&b.candidateBlobSha===s.candidateBlobSha&&b.sitemapShaBefore===b.sitemapShaAfter&&hex(b.sitemapShaBefore,64),'normal complete build, tests, sitemap and independent QA');
- const seen=new Set(),changed=[];let indexable=0;
- for(const p of b.pages){
-  ok(str(p.url)&&targetKey(p.url)!==null&&!seen.has(targetKey(p.url))&&hex(p.beforeSha,64)&&hex(p.afterSha,64)&&typeof p.indexableBefore==='boolean'&&p.indexableBefore===p.indexableAfter,'exact unique output manifest/index intent unchanged');seen.add(targetKey(p.url));
-  if(p.indexableBefore)indexable++;
-  if(p.beforeSha!==p.afterSha)changed.push(p.url);
+ ok(Array.isArray(e.publicArtifacts)&&e.publicArtifacts.length===2&&Array.isArray(b?.pages)&&b.pages.length===122&&Array.isArray(b?.changedSourcePaths)&&eq(b.changedSourcePaths,[path])&&b.independentQaConfirmed===true&&b.baseSha===s.baseSha&&b.candidateBlobSha===s.candidateBlobSha,'exact source-bound full build and independent QA');
+ ok(str(b.isolatedBuildRoot)&&b.isolatedBuildRoot.startsWith('/')&&!b.isolatedBuildRoot.includes('\0'),'actual isolated local build root');
+ const checkExec=(receipt,command,sourceBlobSha,expectedOutput)=>{
+  const changed=sourceBlobSha===cur.sha?'':'scripts/outings.mjs';
+  const cmd='test "$(git rev-parse HEAD)" = '+s.baseSha+' && test "$(git hash-object scripts/outings.mjs)" = '+sourceBlobSha+' && test "$(git diff --name-only)" = "'+changed+'" && SITE_URL='+origin+' GA4_MEASUREMENT_ID=G-6Q1M5RRJKK '+command;
+  ok(exact(receipt,['request','rawResponse','receivedAt'])&&eq(receipt.request,{cmd,workdir:b.isolatedBuildRoot})&&ms(receipt.receivedAt)<=at&&at-ms(receipt.receivedAt)<=15*60000&&receipt.rawResponse?.exit_code===0&&typeof receipt.rawResponse.output==='string'&&expectedOutput.every(x=>receipt.rawResponse.output.includes(x)),'actual ordinary build/test request, exit, exact Git source identity and single changed path');
+ };
+ checkExec(b.baselineBuild,'npm run build',cur.sha,['Generated 25 hobbies 13 categories 14 guides']);
+ checkExec(b.candidateBuild,'npm run build',s.candidateBlobSha,['Generated 25 hobbies 13 categories 14 guides']);
+ checkExec(b.candidateTest,'npm test',s.candidateBlobSha,['pass 48','fail 0','Verified 122 pages, 25 indexable']);
+ ok(ms(b.baselineBuild.receivedAt)<=ms(b.candidateBuild.receivedAt)&&ms(b.candidateBuild.receivedAt)<=ms(b.candidateTest.receivedAt),'normal baseline, candidate, test chronology');
+ ok(typeof b.beforeReport==='string'&&b.beforeReport===b.afterReport&&typeof b.beforeSitemap==='string'&&b.beforeSitemap===b.afterSitemap,'actual normal generated report and sitemap bytes unchanged');
+ const report=JSON.parse(b.beforeReport);ok(Array.isArray(report)&&report.length===122,'normal generated complete route report');
+ const filePath=p=>p==='/'?'index.html':p==='/404.html'?'404.html':p.slice(1)+'index.html';
+ const paths=new Set(),reportMap=new Map();
+ for(const r of report){
+  ok(exact(r,['path','title','description','indexed','canonical'])&&str(r.title)&&str(r.description)&&typeof r.indexed==='boolean'&&typeof r.path==='string'&&r.canonical===origin+r.path&&targetKey(r.canonical)!==null&&(r.path==='/404.html'||r.path.endsWith('/'))&&!paths.has(r.path),'normal unique route metadata');
+  paths.add(r.path);reportMap.set(r.canonical,r);
  }
- ok(indexable===25&&eq([...changed].sort(),[...targets].sort()),'only both target HTML bytes differ; every other route unchanged');
+ ok(b.completeDirectoryWalk===true&&Array.isArray(b.files)&&b.files.length===215,'actual complete 215 output-file walk');
+ const fileMap=new Map(),changedFiles=[];
+ for(const f of b.files){
+  ok(pathOK(f.path)&&!fileMap.has(f.path)&&hex(f.beforeSha,64)&&hex(f.afterSha,64),'complete unique file byte-hash manifest');
+  fileMap.set(f.path,f);if(f.beforeSha!==f.afterSha)changedFiles.push(f.path);
+ }
+ ok(eq([...changedFiles].sort(),['index.html','people/rui/index.html'])&&fileMap.get('sitemap.xml')?.beforeSha===hash(b.beforeSitemap)&&fileMap.get('sitemap.xml')?.afterSha===hash(b.afterSitemap),'only actual two target files differ and exact sitemap bytes bind');
+ ok(eq([...fileMap.keys()].filter(p=>p==='404.html'||p==='index.html'||p.endsWith('/index.html')).sort(),[...paths].map(filePath).sort()),'normal generated report agrees with exact actual HTML output set');
+ const seen=new Set(),changed=[],indexed=[];
+ for(const p of b.pages){
+  const r=reportMap.get(p.url), f=r&&fileMap.get(filePath(r.path));
+  ok(r&&f&&!seen.has(targetKey(p.url))&&typeof p.beforeHtml==='string'&&typeof p.afterHtml==='string'&&p.beforeSha===hash(p.beforeHtml)&&p.afterSha===hash(p.afterHtml)&&p.beforeSha===f.beforeSha&&p.afterSha===f.afterSha,'exact raw body bytes for every normal route, not self-reported hash');
+  seen.add(targetKey(p.url));const rule=r.indexed?'index,follow':'noindex,follow';
+  ok(canonical(p.beforeHtml,p.url,rule)&&canonical(p.afterHtml,p.url,rule),'actual full DOM canonical and indexing unchanged');
+  if(r.indexed)indexed.push(p.url);
+  if(p.beforeHtml!==p.afterHtml)changed.push(p.url);
+ }
+ ok(indexed.length===25&&seen.size===122&&eq([...changed].sort(),[...targets].sort()),'only both target HTML bytes differ, actual 25 indexable');
+ const prefix='<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',suffix='</urlset>';
+ ok(b.beforeSitemap.startsWith(prefix)&&b.beforeSitemap.endsWith(suffix),'exact existing sitemap XML format');
+ const inner=b.beforeSitemap.slice(prefix.length,-suffix.length),matches=[...inner.matchAll(/<url><loc>(https:\/\/hobbipedia\.antonbase\.com\/[^<]*)<\/loc>(?:<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>)?<\/url>/g)];
+ ok(matches.map(x=>x[0]).join('')===inner&&eq(matches.map(x=>x[1]).sort(),[...indexed].sort()),'actual sitemap loc set exactly equals 25 indexed DOM routes');
  for(let i=0;i<2;i++){
   const p=e.publicArtifacts[i],u=targets[i],m=b.pages.find(x=>x.url===u);
-  ok(p?.url===u&&p.status===200&&typeof p.contentType==='string'&&/^text\/html(?:\s*;|$)/i.test(p.contentType)&&p.xRobots===null&&ms(p.receivedAt)<=at&&at-ms(p.receivedAt)<=15*60000&&p.rawSha===hash(p.rawHtml)&&canonical(p.rawHtml,u)&&unique(p.rawHtml,oldBody)&&unique(p.rawHtml,'href="'+oldUrl+'" rel="noopener noreferrer">'+oldAction),'actual current indexed source card');
-  ok(m.indexableBefore&&m.beforeSha===hash(m.beforeHtml)&&m.afterSha===hash(m.afterHtml)&&canonical(m.beforeHtml,u)&&canonical(m.afterHtml,u)&&m.afterHtml===patchHtml(m.beforeHtml),'exact normal generated output link-only diff, not SEO change');
+  ok(p?.url===u&&p.status===200&&typeof p.contentType==='string'&&/^text\/html(?:\s*;|$)/i.test(p.contentType)&&p.xRobots===null&&ms(p.receivedAt)<=at&&at-ms(p.receivedAt)<=15*60000&&p.rawSha===hash(p.rawHtml)&&p.rawSha===m.beforeSha&&p.rawHtml===m.beforeHtml&&canonical(p.rawHtml,u)&&unique(p.rawHtml,oldBody)&&unique(p.rawHtml,'href="'+oldUrl+'" rel="noopener noreferrer">'+oldAction),'actual exact current public bytes equal normal baseline target');
+  ok(reportMap.get(u).indexed&&m.afterHtml===patchHtml(m.beforeHtml),'exact normal generated output link-only diff, not SEO change');
  }
  ok(e.primarySource?.url===newUrl&&e.primarySource.status===200&&e.primarySource.firstSection==='第一夜'&&e.primarySource.author==='夏目漱石'&&e.primarySource.title==='夢十夜'&&ms(e.primarySource.receivedAt)<=at&&at-ms(e.primarySource.receivedAt)<=15*60000,'actual primary text landing verification');
  return s;
@@ -202,7 +237,7 @@ function claimReceipt(e,t,at){
  ok(exact(r,['id','expectedRevision','actor','runId','leaseMinutes'])&&r.id===t.id&&r.expectedRevision===t.revision&&r.actor===e.actualAuthorizedRunner&&str(r.runId)&&r.runId!==t.executionClaim.runId&&Number.isInteger(r.leaseMinutes)&&r.leaseMinutes>=15&&r.leaseMinutes<=180,'actual normal new distinct run CAS request');
  ok(c.revision===t.revision+1&&c.status==='in_progress'&&empty(c)&&c.recoveryRequired===false&&lease(n,at,true)&&n.actor===r.actor&&n.runId===r.runId&&n.claimedAt===c.updatedAt&&n.expiresAt&&ms(n.expiresAt)-ms(n.claimedAt)===r.leaseMinutes*60000&&ms(e.task.receivedAt)<=ms(n.claimedAt)&&ms(n.claimedAt)<=when&&noRefusal(c),'actual successful normal reclaim');
  ok(eq(except(t,['revision','updatedAt','executionClaim','history']),except(c,['revision','updatedAt','executionClaim','history']))&&eq(c.history.slice(0,-1),t.history)&&c.history.length===3&&c.history[2].event==='worker_reclaimed'&&c.history[2].actor===n.actor&&c.history[2].at===n.claimedAt&&c.history[2].detail.includes(r.runId)&&c.history[2].detail.includes(t.executionClaim.runId),'immutable stale Task identity and exact reclaimed history');
- const proofTimes=[e.task,e.scope,e.otherTask,...e.optimization,e.source.original,e.source.current,e.source.resources,e.source.gitReadback,...['main','tree','branch','taskPrs','openPrs'].map(k=>e.source.gitReadback[k]),...e.publicArtifacts,e.primarySource];
+ const proofTimes=[e.task,e.scope,e.otherTask,...e.optimization,e.source.original,e.source.current,e.source.resources,e.source.gitReadback,...['main','tree','branch','taskPrs','openPrs'].map(k=>e.source.gitReadback[k]),...e.publicArtifacts,e.primarySource,e.build.baselineBuild,e.build.candidateBuild,e.build.candidateTest];
  ok(proofTimes.every(p=>ms(p.receivedAt)<=ms(n.claimedAt)&&ms(n.claimedAt)-ms(p.receivedAt)<=15*60000),'all current preflight observations acquired before actual new claim');
  return c;
 }
