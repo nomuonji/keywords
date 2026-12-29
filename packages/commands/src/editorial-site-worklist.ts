@@ -852,6 +852,91 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   return byteCount<=ownershipSnapshotMaxBytes?snapshot:{reason:'size_limit',byteCount};
 }
 
+// Optional time-of-read diagnostic for already protected, explicitly null
+// checkpoint rows. It cannot clear a path, grant a claim, or replace a Task
+// CAS. Keep the v1 owner snapshot and the older reclaim hint exactly intact.
+type ClaimLeaseDiagnostic={
+  purpose:'lease_state_only_no_authorization';asOf:string;
+  scope:'protected_checkpoint_none';total:number;activeAtRead:number;expiredAtRead:number;noLease:number;unknown:number;
+  unstartedExpiredLookup:{count:number;taskIds:string[];omittedCount:number;next:'verify_current_task_and_source'};
+};
+type ClaimLeaseState='activeAtRead'|'expiredAtRead'|'noLease'|'unknown';
+function claimLeaseState(entry:CheckedTask,row:OwnershipRow,asOf:number):ClaimLeaseState{
+  const {task:t,rawFields}=entry,c=t.executionClaim;
+  if(!Object.hasOwn(rawFields,'executionClaim')||!validField(rawFields.executionClaim))return 'unknown';
+  if(c===null&&row.claimState==='none')return 'noLease';
+  if(t.status!=='in_progress'||row.claimState!=='present'||
+    !correctionExactKeys(c,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||
+    typeof c.actor!=='string'||c.actor.length<1||c.actor.length>120||c.actor.trim()!==c.actor||/[\x00-\x1f\x7f]/.test(c.actor)||
+    typeof c.runId!=='string'||c.runId.length<8||c.runId.length>120||c.runId.trim()!==c.runId||/[\x00-\x1f\x7f]/.test(c.runId)||
+    ![c.claimedAt,c.heartbeatAt,c.expiresAt].every(canonicalObservationDate))return 'unknown';
+  const claimed=Date.parse(c.claimedAt),heartbeat=Date.parse(c.heartbeatAt),expires=Date.parse(c.expiresAt),ttl=(expires-heartbeat)/60_000;
+  // Date.parse(readTime) discards excess Firestore precision; the lease
+  // timestamps are exact milliseconds, so expiration at equality is expired
+  // under the existing server's strictly-greater-than active test.
+  if(claimed>heartbeat||heartbeat>asOf||!Number.isInteger(ttl)||ttl<15||ttl>180)return 'unknown';
+  return expires>asOf?'activeAtRead':'expiredAtRead';
+}
+function strictUnstartedExpiredLookup(entry:CheckedTask,row:OwnershipRow,allRows:readonly OwnershipRow[],asOf:number,
+  manualKeys:ReadonlySet<string>):boolean{
+  const {task:t,rawFields,evidence}=entry,c=t.executionClaim,h=t.deliveryHandoff,v=t.deploymentVerification;
+  // Only a narrow lookup pointer for a positively typed original, unrefreshed
+  // claim. Prior editorial attempts, unknown history, other owner identities,
+  // manual holds and any unproven delivery remain outside this pointer.
+  if(row.recordedRefusal||row.priorDenialOrReview||!row.heldTargets||row.requiresIdentityProof||
+    row.handoffState!=='none'||row.checkpoint.state!=='none'||hasRecordedSeoTaskRefusal(t)||
+    !['completedAt','resultCommitSha','gitOperationCheckpoint','deliveryHandoff','deploymentVerification','acceptanceChecks']
+      .every(k=>Object.hasOwn(rawFields,k)&&validField(rawFields[k]))||
+    t.completedAt!==null||t.resultCommitSha!==null||t.gitOperationCheckpoint!==null||
+    !correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
+    ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)||
+    !correctionExactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
+    v.status!=='pending'||v.deployedCommitSha!==null||v.checkedAt!==null||
+    typeof v.detail!=='string'||!row.targetUrls.includes(v.productionUrl)||
+    !Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.length||
+    row.targetUrls.some(u=>!t.acceptanceChecks.some((a:any)=>a?.url===u))||
+    t.acceptanceChecks.some((a:any)=>!correctionExactKeys(a,['url','containsText','internalLinks'])||
+      !row.targetUrls.includes(a.url)||typeof a.containsText!=='string'||!Array.isArray(a.internalLinks)||
+      a.internalLinks.some((l:unknown)=>typeof l!=='string'||!l.trim())||!a.containsText.trim()&&!a.internalLinks.length))return false;
+  const keys=row.targetUrls.map(canonicalKey);
+  if(keys.some(k=>!k||!evidence.blocked.has(k)||evidence.manual.has(k)||manualKeys.has(k))||
+    allRows.some(r=>r.taskId!==row.taskId&&r.targetUrls.some(u=>keys.includes(canonicalKey(u)))))return false;
+  const history=t.history;
+  if(!correctionHistory(t,asOf)||history.length!==2||!history.every((ev:any)=>canonicalObservationDate(ev.at))||history[0].event!=='ready'||
+    history[0].detail!=='Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.'||
+    history[1].event!=='worker_claimed'||history[1].actor!==c.actor||history[1].at!==c.claimedAt||
+    c.claimedAt!==c.heartbeatAt||history[1].detail!=='Claimed execution with ephemeral run '+c.runId+'; lease expires '+c.expiresAt+'.')return false;
+  return true;
+}
+function ownershipClaimLeaseDiagnostic(checked:readonly CheckedTask[],snapshot:TaskOwnershipSnapshot,evidenceTime:number,
+  manualKeys:ReadonlySet<string>):ClaimLeaseDiagnostic|undefined{
+  const asOf=Date.parse(snapshot.taskReadTime);
+  // No positive diagnostic on identity-only, foreign, incomplete or
+  // future-skewed snapshots; an absent diagnostic isn't a no-lease report.
+  if(!Number.isFinite(asOf)||asOf!==evidenceTime||snapshot.rows.length!==checked.length||
+    snapshot.rows.some(r=>r.targetScope!=='same_origin'))return;
+  const byId=new Map(checked.map(c=>[c.name.slice(c.name.lastIndexOf('/')+1),c]));
+  if(byId.size!==checked.length||snapshot.rows.some(r=>!byId.has(r.taskId)))return;
+  const d:ClaimLeaseDiagnostic={purpose:'lease_state_only_no_authorization',asOf:snapshot.taskReadTime,
+    scope:'protected_checkpoint_none',total:0,activeAtRead:0,expiredAtRead:0,noLease:0,unknown:0,
+    unstartedExpiredLookup:{count:0,taskIds:[],omittedCount:0,next:'verify_current_task_and_source'}};
+  const ids:string[]=[];
+  for(const r of snapshot.rows){
+    if(!r.protectedScope||!r.requiresPathProof||r.checkpoint.state!=='none')continue;
+    const entry=byId.get(r.taskId)!; const state=claimLeaseState(entry,r,asOf);
+    d.total++;d[state]++;
+    if(state==='expiredAtRead'&&strictUnstartedExpiredLookup(entry,r,snapshot.rows,asOf,manualKeys))ids.push(r.taskId);
+  }
+  d.unstartedExpiredLookup.count=ids.length;
+  d.unstartedExpiredLookup.taskIds=ids.sort().slice(0,10);
+  d.unstartedExpiredLookup.omittedCount=ids.length-d.unstartedExpiredLookup.taskIds.length;
+  // Leave the existing complete snapshot intact at its own byte boundary.
+  // If the combined optional data does not fit, omit the diagnostic only.
+  if(Buffer.byteLength(JSON.stringify({taskOwnershipSnapshot:snapshot,claimLeaseDiagnostic:d}),'utf8')>ownershipSnapshotMaxBytes)return;
+  return d;
+}
+
 function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Scope,now:number,
   releases:ReadonlyMap<string,number>,holds:ReadonlySet<string>):SameTaskReclaimHint[] {
   const origin=new URL(site.productionUrl).origin;
@@ -1072,8 +1157,11 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
         }
       }else if(resolveLiveAlias)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
     }catch{if(resolveLiveAlias)ownershipDiagnostic={reason:'exception',validatedDocCount};}
+    let leaseDiagnostic:ClaimLeaseDiagnostic|undefined;
+    if(ownership)try{leaseDiagnostic=ownershipClaimLeaseDiagnostic(checked,ownership,evidenceTime,new Set(raw.queueRouting?.manualHoldKeys??[]));}catch{/* optional diagnostic only */}
     if(hints.length||ownership||ownershipDiagnostic)return {...result,...(hints.length?{sameTaskReclaimHints:hints}:{}),
-      ...(ownership?{taskOwnershipSnapshot:ownership}:{}),...(ownershipDiagnostic?{taskOwnershipDiagnostic:ownershipDiagnostic}:{})};
+      ...(ownership?{taskOwnershipSnapshot:ownership}:{}),...(ownershipDiagnostic?{taskOwnershipDiagnostic:ownershipDiagnostic}:{}),
+      ...(leaseDiagnostic?{claimLeaseDiagnostic:leaseDiagnostic}:{})};
     return result;
   }catch(error){
     if(reason==='query_failure'){
