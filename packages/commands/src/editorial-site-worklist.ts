@@ -693,9 +693,18 @@ type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:stri
 // This is a diagnostic about the optional projection only, never proof of
 // ownership, permission, or absence of a task. The byte count is emitted only
 // when the *whole* existing strict snapshot was built and exceeded its limit.
-type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'row_invalid'|'exception';validatedDocCount:number}|
-  {reason:'size_limit';validatedDocCount:number;byteCount:number};
-type OwnershipSnapshotBuild=TaskOwnershipSnapshot|{reason:'scope_unconfirmed'}|{reason:'size_limit';byteCount:number}|null;
+// Bounded first-failing validation stage, not a row identity or raw detail.
+type OwnershipRowDiagnostic=
+  |'ordinary_identity'|'ordinary_article_ids_missing'|'ordinary_article_ids_invalid'|'ordinary_article_ids_values'
+  |'ordinary_target_scope'|'ordinary_target_path_alias'|'ordinary_claim_encoding'|'ordinary_handoff_encoding'
+  |'ordinary_checkpoint_encoding'|'ordinary_checkpoint_shape'|'ordinary_checkpoint_paths'|'ordinary_claim_shape'|'ordinary_handoff_shape'
+  |'legacy_alias_identity'|'legacy_alias_proof'|'legacy_alias_article_ids_missing'|'legacy_alias_article_ids_invalid'
+  |'legacy_alias_article_ids_nonempty'|'legacy_alias_mapping'|'legacy_alias_refusal';
+type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic};
+const invalidOwnershipRow=(rowDiagnostic:OwnershipRowDiagnostic):InvalidOwnershipRow=>({reason:'row_invalid',rowDiagnostic});
+type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'exception';validatedDocCount:number}|
+  (InvalidOwnershipRow&{validatedDocCount:number})|{reason:'size_limit';validatedDocCount:number;byteCount:number};
+type OwnershipSnapshotBuild=TaskOwnershipSnapshot|{reason:'scope_unconfirmed'}|{reason:'size_limit';byteCount:number}|InvalidOwnershipRow;
 type UnstartedAliasHold={name:string;task:any;rawFields:Record<string,unknown>;source:string;target:string};
 // An identity-only legacy lookup already held its single canonical URL in
 // the normal scoped queue. Export that row as *protected* provenance, not
@@ -734,52 +743,57 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     const taskId=name.slice(name.lastIndexOf('/')+1);
     if(!/^[a-zA-Z0-9_-]{1,100}$/.test(taskId)||!evidence.valid||t.siteId!==site.id||t.repo!==site.repository||!states.has(t.status)||
       !Array.isArray(t.targetUrls)||!t.targetUrls.length||
-      new Set(t.targetUrls).size!==t.targetUrls.length||!Array.isArray(t.history))return null;
+      new Set(t.targetUrls).size!==t.targetUrls.length||!Array.isArray(t.history))return invalidOwnershipRow('ordinary_identity');
     const present=(key:string)=>Object.hasOwn(rawFields,key);
-    if(!present('articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||
-      !t.articleIds.every((id:unknown)=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id))||
-      new Set(t.articleIds).size!==t.articleIds.length)return null;
+    if(!present('articleIds'))return invalidOwnershipRow('ordinary_article_ids_missing');
+    if(!validField(rawFields.articleIds)||!Array.isArray(t.articleIds))return invalidOwnershipRow('ordinary_article_ids_invalid');
+    if(!t.articleIds.every((id:unknown)=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id))||
+      new Set(t.articleIds).size!==t.articleIds.length)return invalidOwnershipRow('ordinary_article_ids_values');
     // The existing, exact #434 cancellation is already valid neutral task
     // evidence. Preserve at most one such row without mapping its foreign
     // target. All other foreign/alias/correction ambiguity omits the snapshot.
     let targetScope:OwnershipRow['targetScope']='same_origin';
     if(!t.targetUrls.every(exactUrl)){
-      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1)return null;
+      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1)return invalidOwnershipRow('ordinary_target_scope');
       targetScope='explicit_cancelled_wrong_target';
     } else {
       // Multiple spellings/aliases for one canonical path need a separate
       // existing identity resolution, not a complete-looking optional list.
       if(t.targetUrls.some((u:string)=>new URL(u).pathname.includes('%'))||
-        new Set(t.targetUrls.map((u:string)=>new URL(u).pathname.replace(/\/+$/,''))).size!==t.targetUrls.length)return null;
+        new Set(t.targetUrls.map((u:string)=>new URL(u).pathname.replace(/\/+$/,''))).size!==t.targetUrls.length)return invalidOwnershipRow('ordinary_target_path_alias');
     }
-    if(['executionClaim','deliveryHandoff','gitOperationCheckpoint'].some(key=>present(key)&&!validField(rawFields[key])))return null;
+    // Preserve the same short-circuit order as the original proof-field guard.
+    if(present('executionClaim')&&!validField(rawFields.executionClaim))return invalidOwnershipRow('ordinary_claim_encoding');
+    if(present('deliveryHandoff')&&!validField(rawFields.deliveryHandoff))return invalidOwnershipRow('ordinary_handoff_encoding');
+    if(present('gitOperationCheckpoint')&&!validField(rawFields.gitOperationCheckpoint))return invalidOwnershipRow('ordinary_checkpoint_encoding');
     let checkpoint:OwnershipCheckpoint;
     const cp=t.gitOperationCheckpoint;
     if(!present('gitOperationCheckpoint'))checkpoint={state:'unknown'};
     else if(cp===null)checkpoint={state:'none'};
     else {
-      if(!cp||!phases.has(cp.phase)||!Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||
-        !cp.paths.every(pathOK)||new Set(cp.paths).size!==cp.paths.length)return null;
-      if(cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return null;
+      if(!cp||!phases.has(cp.phase))return invalidOwnershipRow('ordinary_checkpoint_shape');
+      if(!Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||
+        !cp.paths.every(pathOK)||new Set(cp.paths).size!==cp.paths.length)return invalidOwnershipRow('ordinary_checkpoint_paths');
+      if(cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return invalidOwnershipRow('ordinary_checkpoint_paths');
       // A phase + paths alone is not a trustworthy checkpoint. Keep the old
       // full-list path for malformed/incomplete checkpoint records.
       if(!correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
         typeof cp.runId!=='string'||!cp.runId.trim()||!['prepared','verified_branch'].includes(cp.transport)||
         cp.branch!=='seo/'+taskId||!sha(cp.baseSha)||!(cp.headSha===null||sha(cp.headSha))||
         (cp.phase==='handoff_intent'||cp.phase==='handed_off')&&!sha(cp.headSha)||
-        typeof cp.detail!=='string'||!date(cp.updatedAt))return null;
+        typeof cp.detail!=='string'||!date(cp.updatedAt))return invalidOwnershipRow('ordinary_checkpoint_shape');
       checkpoint={state:'recorded',phase:cp.phase,paths:[...cp.paths]};
     }
     let claimState:OwnershipRow['claimState']='unknown';
     if(present('executionClaim')){
       if(t.executionClaim===null)claimState='none';
       else if(t.executionClaim&&typeof t.executionClaim==='object'&&!Array.isArray(t.executionClaim))claimState='present';
-      else return null;
+      else return invalidOwnershipRow('ordinary_claim_shape');
     }
     let handoffState='unknown';
     if(present('deliveryHandoff')){
       const h=t.deliveryHandoff;
-      if(!h||typeof h!=='object'||Array.isArray(h)||!handoffStates.has(h.state))return null;
+      if(!h||typeof h!=='object'||Array.isArray(h)||!handoffStates.has(h.state))return invalidOwnershipRow('ordinary_handoff_shape');
       // A legacy/contradictory 'none' cannot prove absence of a handoff.
       if(h.state==='none'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
         h.validationSummary!==''||h.lastError!==''||
@@ -834,11 +848,14 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // Recheck all strict legacy conditions, actual projected identity and
     // fresh mapped URL. Missing proof or field uncertainty never produces
     // an ordinary row; normalized absent optional fields remain unknown.
-    if(!/^[a-zA-Z0-9_-]{1,100}$/.test(taskId)||rows.some(r=>r.taskId===taskId)||
-      unstartedLegacyScopeTarget(t,rawFields,site,now).source!==source||
-      !Object.hasOwn(rawFields,'articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||t.articleIds.length!==0||
-      !exactUrl(target)||new URL(source).pathname.replace(/\/$/,'')!==new URL(target).pathname.replace(/\/$/,'')||
-      hasRecordedSeoTaskRefusal(t))return null;
+    if(!/^[a-zA-Z0-9_-]{1,100}$/.test(taskId)||rows.some(r=>r.taskId===taskId))return invalidOwnershipRow('legacy_alias_identity');
+    if(unstartedLegacyScopeTarget(t,rawFields,site,now).source!==source)return invalidOwnershipRow('legacy_alias_proof');
+    if(!Object.hasOwn(rawFields,'articleIds'))return invalidOwnershipRow('legacy_alias_article_ids_missing');
+    if(!validField(rawFields.articleIds)||!Array.isArray(t.articleIds))return invalidOwnershipRow('legacy_alias_article_ids_invalid');
+    if(t.articleIds.length!==0)return invalidOwnershipRow('legacy_alias_article_ids_nonempty');
+    if(!exactUrl(target)||new URL(source).pathname.replace(/\/$/,'')!==new URL(target).pathname.replace(/\/$/,''))
+      return invalidOwnershipRow('legacy_alias_mapping');
+    if(hasRecordedSeoTaskRefusal(t))return invalidOwnershipRow('legacy_alias_refusal');
     rows.push({taskId,status:t.status,targetUrls:[source,target],articleIds:[],targetScope:'verified_live_legacy_alias_hold',
       recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,
       checkpoint:{state:Object.hasOwn(rawFields,'gitOperationCheckpoint')?'none':'unknown'},
@@ -1165,9 +1182,9 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
           if(checked.length+(verifiedAliasHold?1:0)!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
           else try{
             const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold);
-            if(built===null)ownershipDiagnostic={reason:'row_invalid',validatedDocCount};
-            else if('version' in built)ownership=built;
+            if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
+            else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic};
             else ownershipDiagnostic={reason:built.reason,validatedDocCount};
           }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
         }
