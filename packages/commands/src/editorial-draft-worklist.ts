@@ -194,6 +194,117 @@ const verifiedOrdinaryEdit=new WeakMap<Sample,{version:Version;source:Source;row
 const verifiedOrdinaryDispatch=new WeakMap<Sample,{version:Version;row:SourceRow;review:WorkerDraftReview}>();
 // A resumed sample is still only a preview until the actual new invocation is independently bound.
 const verifiedResumedNative=new WeakMap<Sample,{request:unknown;response:unknown}|null>();
+
+// A fresh native review after the existing ordinary stale/unleased reclaim.
+// This is deliberately separate from historical receipt replay. The actual
+// authorized caller supplies the before-read and successful CAS envelopes and
+// its retained prior-attempt journal; these are local attestations, not auth.
+const reclaimObject=(v:any):boolean=>!!v&&typeof v==='object'&&!Array.isArray(v);
+const reclaimExact=(v:any,keys:string[])=>reclaimObject(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const reclaimTime=(v:any):number=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v?Date.parse(v):NaN;
+const reclaimId=(v:any):v is string=>typeof v==='string'&&v.length>0&&v.length<=120&&v.trim()===v&&!/[;\r\n]/.test(v);
+const reclaimLeaseMinutes=(start:number,end:number)=>Number.isInteger((end-start)/60000)&&(end-start)/60000>=15&&(end-start)/60000<=180;
+function reclaimClaimExpiry(detail:any,runId:string,at:number):number{
+ const prefix='Claimed execution with ephemeral run '+runId+'; lease expires ';
+ if(typeof detail!=='string'||!detail.startsWith(prefix)||!detail.endsWith('.'))return NaN;
+ const end=reclaimTime(detail.slice(prefix.length,-1));
+ return reclaimLeaseMinutes(at,end)?end:NaN;
+}
+const reclaimOmit=(v:any,keys:string[])=>Object.fromEntries(Object.entries(v).filter(([k])=>!keys.includes(k)));
+const reclaimMisses=new Set(['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready']);
+function reclaimReceipt(e:any,now:number):any|null {
+ if(!reclaimExact(e,['request','rawResponse','receivedAt'])||!(reclaimTime(e.receivedAt)<=now)||e.rawResponse?.isError!==false||
+    !Array.isArray(e.rawResponse.content)||e.rawResponse.content.length!==1||e.rawResponse.content[0]?.type!=='text'||
+    typeof e.rawResponse.content[0].text!=='string'||!reclaimObject(e.rawResponse.structuredContent))return null;
+ try{return isDeepStrictEqual(JSON.parse(e.rawResponse.content[0].text),e.rawResponse.structuredContent)?e.rawResponse.structuredContent:null;}catch{return null;}
+}
+function reclaimUnstarted(t:any):boolean{
+ return !!t&&t.status==='in_progress'&&t.gitOperationCheckpointRequired===true&&t.gitOperationCheckpoint===null&&
+  (!Object.hasOwn(t,'recoveryRequired')||t.recoveryRequired===false)&&t.completedAt===null&&t.resultCommitSha===null&&
+  t.deliveryHandoff?.state==='none'&&['branch','headSha','baseSha','prNumber','prUrl','handedOffAt','updatedAt'].every(k=>t.deliveryHandoff[k]===null)&&
+  t.deliveryHandoff.lastError===''&&t.deliveryHandoff.validationSummary===''&&
+  t.deploymentVerification?.status==='pending'&&t.deploymentVerification.checkedAt===null&&t.deploymentVerification.deployedCommitSha===null&&
+  !hasRecordedSeoTaskRefusal(t);
+}
+function reclaimFreshAssignment(input:any,a:Assignment,dispatch:boolean):boolean{
+ try{
+  const e=input?.normalReclaimEvidence,t=input?.currentTask,v=input?.version,now=Date.now();
+  if(!reclaimExact(e,['before','claim','priorAttemptsComplete','priorAttempts'])||e.priorAttemptsComplete!==true||
+     !Array.isArray(e.priorAttempts)||!Array.isArray(input.normalPriorAttempts)||e.priorAttempts.length>64||
+     !isDeepStrictEqual(input.normalPriorAttempts.slice(0,e.priorAttempts.length),e.priorAttempts))return false;
+  const old=reclaimReceipt(e.before,now),claimed=reclaimReceipt(e.claim,now),r=e.claim?.request,c=claimed?.executionClaim,previous=old?.executionClaim;
+  const beforeAt=reclaimTime(e.before?.receivedAt),claimAt=reclaimTime(e.claim?.receivedAt),started=reclaimTime(c?.claimedAt),expires=reclaimTime(c?.expiresAt);
+  if(!reclaimUnstarted(old)||!reclaimUnstarted(claimed)||!reclaimExact(e.before.request,['id'])||e.before.request.id!==t.id||
+     !reclaimExact(r,['id','expectedRevision','actor','runId','leaseMinutes'])||r.id!==t.id||r.expectedRevision!==old.revision||
+     !Number.isSafeInteger(old.revision)||old.revision<1||claimed.revision!==old.revision+1||
+     !reclaimId(r.actor)||!reclaimId(r.runId)||r.runId.length<8||r.actor!==a.actor||r.runId!==v.workerRun||
+     !Number.isInteger(r.leaseMinutes)||r.leaseMinutes<15||r.leaseMinutes>180||
+     !reclaimExact(c,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||c.actor!==r.actor||c.runId!==r.runId||
+     c.heartbeatAt!==c.claimedAt||claimed.updatedAt!==c.claimedAt||!(beforeAt<=started&&started<=claimAt&&claimAt<expires&&expires-started===r.leaseMinutes*60000)||
+     !(reclaimTime(old.createdAt)<=reclaimTime(old.updatedAt)&&reclaimTime(old.updatedAt)<=beforeAt)||
+     !Array.isArray(old.history)||!old.history.length||old.history.length>=99||!Array.isArray(claimed.history)||claimed.history.length!==old.history.length+1||
+     !isDeepStrictEqual(claimed.history.slice(0,-1),old.history)||old.id!==t.id||old.siteId!==v.siteId||old.repo!==t.repo||
+     old.taskType!=='revise'||!Array.isArray(old.articleIds)||old.articleIds.length>1||!old.articleIds.every((id:any)=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(id))||
+     !isDeepStrictEqual(old.targetUrls,[v.canonicalUrl])||!isDeepStrictEqual(old.targetUrls,t.targetUrls)||!isDeepStrictEqual(old.articleIds,t.articleIds)||
+     !isDeepStrictEqual(reclaimOmit(old,['revision','updatedAt','executionClaim','history','auditRunId','recoveryRequired']),reclaimOmit(claimed,['revision','updatedAt','executionClaim','history','auditRunId','recoveryRequired']))||
+     claimed.recoveryRequired!==false||!reclaimId(claimed.auditRunId))return false;
+  const oldEvents=new Set(['proposed','ready','issued','worker_claimed','worker_claim_refreshed','allocation_classified',...reclaimMisses]);
+  let last=reclaimTime(old.createdAt);
+  for(const h of old.history){
+   const time=reclaimTime(h?.at);
+   if(!reclaimExact(h,['event','actor','detail','at'])||!oldEvents.has(h.event)||!reclaimId(h.actor)||typeof h.detail!=='string'||
+      !(last<=time&&time<=reclaimTime(old.updatedAt)))return false;
+   last=time;
+  }
+  const oldClaims=old.history.filter((h:any)=>h.event==='worker_claimed');
+  // Only one explicitly recorded old ordinary run, or a genuinely unleased
+  // unstarted task with no previous claim event, can use this minimal path.
+  if(previous===null){
+   if(oldClaims.length||old.history.some((h:any)=>h.event==='worker_claim_refreshed'||reclaimMisses.has(h.event))||e.priorAttempts.length)return false;
+  }else{
+   const oldClaim=oldClaims[0],previousAt=reclaimTime(previous?.claimedAt),previousBeat=reclaimTime(previous?.heartbeatAt),previousExpiry=reclaimTime(previous?.expiresAt);
+   if(!reclaimExact(previous,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||!reclaimId(previous.runId)||previous.runId.length<8||!reclaimId(previous.actor)||previous.runId===r.runId||
+      !(previousAt<=previousBeat&&previousBeat<=previousExpiry&&previousExpiry<=beforeAt)||!reclaimLeaseMinutes(previousBeat,previousExpiry)||
+      oldClaims.length!==1||oldClaim.actor!==previous.actor||oldClaim.at!==previous.claimedAt||e.priorAttempts.length===0||
+      old.history.some((h:any)=>(h.event==='worker_claim_refreshed'||reclaimMisses.has(h.event))&&(h.actor!==previous.actor||!(previousAt<=reclaimTime(h.at)&&reclaimTime(h.at)<=previousBeat)))||
+      old.history.filter((h:any)=>reclaimMisses.has(h.event)).length>e.priorAttempts.length)return false;
+   const initialExpiry=reclaimClaimExpiry(oldClaim.detail,previous.runId,previousAt);
+   if(!Number.isFinite(initialExpiry)||previousAt===previousBeat&&initialExpiry!==previousExpiry)return false;
+   for(const h of old.history.filter((h:any)=>h.event==='worker_claim_refreshed')){
+    const expiry=reclaimClaimExpiry(h.detail,previous.runId,reclaimTime(h.at));
+    if(!Number.isFinite(expiry)||reclaimTime(h.at)===previousBeat&&expiry!==previousExpiry)return false;
+   }
+  }
+  const ev=claimed.history.at(-1);
+  if(!reclaimExact(ev,['event','actor','detail','at'])||ev.event!=='worker_reclaimed'||ev.actor!==c.actor||ev.at!==c.claimedAt||
+     ev.detail!=='Reclaimed stale/unleased in_progress work with run '+c.runId+'; previous claim '+(previous?.runId??'none')+'. ')return false;
+  if(!Array.isArray(t.history)||t.history.length<claimed.history.length||t.history.length>=100||
+     !isDeepStrictEqual(t.history.slice(0,claimed.history.length),claimed.history)||t.revision<claimed.revision||
+     t.executionClaim.claimedAt!==c.claimedAt||!reclaimExact(t.executionClaim,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||
+     !(started<=reclaimTime(t.executionClaim.heartbeatAt)&&reclaimTime(t.executionClaim.heartbeatAt)<=reclaimTime(t.updatedAt)&&reclaimTime(t.updatedAt)<=now)||
+     reclaimTime(t.executionClaim.expiresAt)-reclaimTime(t.executionClaim.heartbeatAt)!==expires-started||
+     t.revision===claimed.revision&&(!isDeepStrictEqual(t.executionClaim,c)||t.updatedAt!==claimed.updatedAt||!isDeepStrictEqual(t.gitOperationCheckpoint,claimed.gitOperationCheckpoint))||
+     !isDeepStrictEqual(reclaimOmit(t,['revision','updatedAt','executionClaim','history','auditRunId','recoveryRequired',...(dispatch?['gitOperationCheckpoint']:[])]),
+       reclaimOmit(claimed,['revision','updatedAt','executionClaim','history','auditRunId','recoveryRequired',...(dispatch?['gitOperationCheckpoint']:[])])))return false;
+  const tail=t.history.slice(claimed.history.length);
+  const tailEvents=new Set(['worker_claim_refreshed','allocation_classified',...reclaimMisses]);
+  if(dispatch)for(const event of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])tailEvents.add(event);
+  last=started;
+  const currentBeat=reclaimTime(t.executionClaim.heartbeatAt),currentExpiry=reclaimTime(t.executionClaim.expiresAt);
+  for(const h of tail){
+   const time=reclaimTime(h?.at);
+   if(!reclaimExact(h,['event','actor','detail','at'])||!tailEvents.has(h.event)||typeof h.detail!=='string'||!reclaimId(h.actor)||
+      !(last<=time&&time<=reclaimTime(t.updatedAt))||h.event!=='allocation_classified'&&(h.actor!==a.actor||time>currentBeat))return false;
+   if(h.event==='worker_claim_refreshed'){
+    const expiry=reclaimClaimExpiry(h.detail,c.runId,time);
+    if(expiry-time!==expires-started||time===currentBeat&&expiry!==currentExpiry)return false;
+   }
+   last=time;
+  }
+  return t.revision>=claimed.revision+tail.length&&last<=reclaimTime(t.updatedAt)&&tail.filter((h:any)=>reclaimMisses.has(h.event)).length<=input.normalPriorAttempts.length-e.priorAttempts.length;
+ }catch{return false;}
+}
+
 function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=false,proven?:{now:number;priorClaimCount:number}):Sample|null {
  const v=input?.version,t=input?.currentTask,source=input?.source,row=input?.normalReviewSource as SourceRow|undefined;
  const a=v?strictAssignment(input,proven?.now):null,p=sourcePolicy(source);
@@ -201,14 +312,18 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
     (p!==CLEF_SAMPLE_POLICY_V1&&p!==CLEF_SAMPLE_POLICY_V3)||!exactSource(source,row)||!immutableRevision(source.sourceRevision)||
     p===CLEF_SAMPLE_POLICY_V3&&row.fullSha!==row.excerptSha||typeof t.repo!=='string'||!/^[-.\w]+\/[-.\w]+$/.test(t.repo)||
     !dispatch&&t.gitOperationCheckpoint!==null||!boundAcceptance(input,verify)||Object.hasOwn(input,'samplePolicyVersion'))return null;
- // A fresh ordinary worker may only continue its own live run, using the actual saved prior native receipts. An old interrupted ticket is not reopened here.
+ // Ordinary fresh current run and narrow actual reclaim evidence are separate paths.
+ // Historical replay and the #483 resumed witness cannot use the reclaim lane.
+ const reclaimed=Object.hasOwn(input,'normalReclaimEvidence');
+ if(reclaimed&&(proven||!reclaimFreshAssignment(input,a,dispatch)))return null;
  const ordinaryEvents=new Set(['proposed','ready','issued','worker_claimed','worker_claim_refreshed','allocation_classified','editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready']);
+ if(reclaimed)ordinaryEvents.add('worker_reclaimed');
  if(dispatch)for(const event of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])ordinaryEvents.add(event);
  if(t.history.some((h:any)=>!ordinaryEvents.has(h.event)))return null;
  const claimEvents=t.history.filter((h:any)=>h?.event==='worker_claimed');
  const claimEvent=claimEvents.at(-1);
- if(claimEvents.length!==1+(proven?.priorClaimCount??0)||claimEvent?.actor!==a.actor||typeof claimEvent?.detail!=='string'||!claimEvent.detail.includes('run '+v.workerRun+';')||
-    t.history.some((h:any)=>typeof h.event==='string'&&/worker_reclaimed|recovery_|refused|review_required/i.test(h.event)))return null;
+ if(!reclaimed&&(claimEvents.length!==1+(proven?.priorClaimCount??0)||claimEvent?.actor!==a.actor||typeof claimEvent?.detail!=='string'||!claimEvent.detail.includes('run '+v.workerRun+';')||
+    t.history.some((h:any)=>typeof h.event==='string'&&/worker_reclaimed|recovery_|refused|review_required/i.test(h.event))))return null;
  const prior=input.normalPriorAttempts;
  if(!Array.isArray(prior)||prior.length>64)return null;
  const priorFull=new Set<string>(),priorExcerpt=new Set<string>();
@@ -220,7 +335,7 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
       priorFull.has(x.fullSha)||priorExcerpt.has(x.excerptSha))return null;
    priorFull.add(x.fullSha);priorExcerpt.add(x.excerptSha);
  }
- const priorMissEvents=t.history.filter((h:any)=>h.actor===a.actor&&['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready'].includes(h.event));
+ const priorMissEvents=t.history.filter((h:any)=>(reclaimed||h.actor===a.actor)&&['editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready'].includes(h.event));
  if(priorMissEvents.length>prior.length||!dispatch&&t.history.some((h:any)=>/editorial.*pass|clef.*pass/i.test(h.event)))return null;
  const ordinary=editingSample(input,false,CLEF_SAMPLE_POLICY_V1,proven?.now),full=editingSample(input,false,CLEF_SAMPLE_POLICY_V3,proven?.now);
  if(!ordinary||!hex(ordinary.fullSha)||!hex(ordinary.excerptSha)||p===CLEF_SAMPLE_POLICY_V3&&!full)return null;

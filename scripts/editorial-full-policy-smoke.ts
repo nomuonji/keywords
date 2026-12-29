@@ -212,3 +212,109 @@ assert.equal((runDraftWorklist('sample',{...input,normalPriorAttempts:[{fullSha:
 assert.equal((runDraftWorklist('sample',{...input,currentTask:{...task,history:[...task.history,{event:'safety_refused',actor:'worker',at}]}}) as any).state,'needs_rewrite_or_review');
 assert.equal((runDraftWorklist('dispatch',{siteId:version.siteId,active:[{...oldRow,fullSha:'c'.repeat(64)}],current:[{...recordInput,state:'awaiting_release',review:rec.review}]}) as any).counts.passedAwaitingRelease,0);
 console.log('ordinary full article policy smoke passed (no provider or persistent writes)');
+
+
+// Existing server stale/unleased in_progress reclaim can start a genuine new
+// native review without reusing an old result. All connector objects are fixtures.
+{
+ const tm=(offset:number)=>new Date(now+offset).toISOString(),oldRun='old-fixture-run',nextRun='new-fixture-run',oldActor='old-worker',newActor='new-worker';
+ const createdAt=tm(-1500000),oldClaimedAt=tm(-1400000),oldExpiry=tm(-500000),started=tm(-2000),newExpiry=tm(-2000+900000);
+ const previousTask:any={...task,articleIds:[],taskType:'revise',createdAt,updatedAt:oldClaimedAt,revision:2,
+  gitOperationCheckpointRequired:true,deliveryHandoff:{...task.deliveryHandoff,updatedAt:null,lastError:'',validationSummary:''},
+  history:[{event:'ready',actor:'planner',at:createdAt,detail:'Fixture initial task only'},{event:'worker_claimed',actor:oldActor,at:oldClaimedAt,detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires '+oldExpiry+'.'}],
+  executionClaim:{actor:oldActor,runId:oldRun,claimedAt:oldClaimedAt,heartbeatAt:oldClaimedAt,expiresAt:oldExpiry}};
+ const claimArgs={id:task.id,expectedRevision:2,actor:newActor,runId:nextRun,leaseMinutes:15};
+ const initialClaim={...previousTask,revision:3,updatedAt:started,recoveryRequired:false,auditRunId:'fixture-audit-id',
+  executionClaim:{actor:newActor,runId:nextRun,claimedAt:started,heartbeatAt:started,expiresAt:newExpiry},
+  history:[...previousTask.history,{event:'worker_reclaimed',actor:newActor,at:started,detail:'Reclaimed stale/unleased in_progress work with run '+nextRun+'; previous claim '+oldRun+'. '}]};
+ const env=(request:any,response:any,receivedAt:string)=>({request,rawResponse:{isError:false,content:[{type:'text',text:JSON.stringify(response)}],structuredContent:structuredClone(response)},receivedAt});
+ const prior={fullSha:sample.fullSha,excerptSha:sample.excerptSha,request:sample.request,response:answer(sample.request,.21)};
+ const e:any={before:env({id:task.id},previousTask,tm(-3000)),claim:env(claimArgs,initialClaim,tm(-1000)),priorAttemptsComplete:true,priorAttempts:[prior]};
+ const newVersion={...version,revision:'d'.repeat(40),workerRun:nextRun};
+ const next:any={...input,version:newVersion,finalHtml:html(url,body.replaceAll('material test','new proven')),currentTask:initialClaim,expectedTaskRevision:3,workerActor:newActor,normalPriorAttempts:[prior],normalReclaimEvidence:e};
+ const sampled:any=runDraftWorklist('sample',next);assert.ok(sampled.request);assert.equal(sampled.candidateSamplePolicyVersion,CLEF_SAMPLE_POLICY_V3);assert.notEqual(sampled.fullSha,prior.fullSha);
+ const actualNew={...next,candidateSamplePolicyVersion:sampled.candidateSamplePolicyVersion,request:sampled.request,response:answer(sampled.request,.14)};
+ const recorded:any=runDraftWorklist('record',actualNew);assert.equal(recorded.state,'editorial_pass_pending_release');
+ const dispatch:any=runDraftWorklist('dispatch',{siteId:version.siteId,active:[oldRow],current:[{...actualNew,state:'awaiting_release',review:recorded.review}]});
+ assert.equal(dispatch.counts.passedAwaitingRelease,1);
+ // Old native request/result cannot be paired with a new candidate; cached
+ // unknowns, threshold misses, and old body have no pass.
+ assert.equal((runDraftWorklist('record',{...actualNew,request:prior.request,response:prior.response}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('record',{...actualNew,response:{...actualNew.response,cached:true}}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('record',{...actualNew,response:answer(sampled.request,.16)}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('sample',{...next,finalHtml:markup}) as any).request,undefined);
+ const noProof={...next};delete noProof.normalReclaimEvidence;
+ assert.equal((runDraftWorklist('sample',noProof) as any).request,undefined);
+ const sync=(x:any)=>x.rawResponse.content[0].text=JSON.stringify(x.rawResponse.structuredContent);
+ const oldMut=(x:any,change:(t:any)=>void)=>{change(x.normalReclaimEvidence.before.rawResponse.structuredContent);sync(x.normalReclaimEvidence.before);};
+ const claimMut=(x:any,change:(t:any)=>void)=>{change(x.normalReclaimEvidence.claim.rawResponse.structuredContent);sync(x.normalReclaimEvidence.claim);};
+ const coherent=(x:any,change:(t:any)=>void)=>{
+  oldMut(x,change);claimMut(x,change);change(x.currentTask);
+ };
+ const bad= [
+  (x:any)=>coherent(x,t=>t.taskType='technical'),
+  (x:any)=>coherent(x,t=>t.articleIds=null),
+  (x:any)=>coherent(x,t=>t.articleIds=['one','two']),
+  (x:any)=>coherent(x,t=>t.articleIds=['bad/id']),
+  (x:any)=>coherent(x,t=>t.history[1].detail='Claimed execution with ephemeral run '+oldRun+'; lease expires nonsense'),
+  (x:any)=>coherent(x,t=>t.history[1].detail='Claimed execution with ephemeral run '+oldRun+'; lease expires '+tm(-100)+'.'),
+  (x:any)=>x.currentTask.executionClaim.expiresAt=tm(365*86400000),
+  (x:any)=>x.currentTask.executionClaim.heartbeatAt=tm(-1500),
+  (x:any)=>{x.currentTask.executionClaim.heartbeatAt=tm(-1500);x.currentTask.executionClaim.expiresAt=tm(-1500+900000);x.currentTask.updatedAt=tm(-1500);},
+  (x:any)=>{x.currentTask.revision=4;x.expectedTaskRevision=4;x.currentTask.executionClaim.expiresAt=tm(365*86400000);},
+  (x:any)=>{x.currentTask.revision=4;x.expectedTaskRevision=4;x.currentTask.executionClaim.heartbeatAt=tm(-1000);x.currentTask.executionClaim.expiresAt=tm(-1000+900000);},
+  (x:any)=>{x.currentTask.updatedAt=tm(-1000);},
+  (x:any)=>x.normalReclaimEvidence.priorAttemptsComplete=false,
+  (x:any)=>{x.normalReclaimEvidence.priorAttempts=[];x.normalPriorAttempts=[];},
+  (x:any)=>x.normalPriorAttempts=[],
+  (x:any)=>{x.normalReclaimEvidence.priorAttempts[0].response={...prior.response,cached:true};x.normalPriorAttempts=x.normalReclaimEvidence.priorAttempts;},
+  (x:any)=>{x.normalReclaimEvidence.priorAttempts[0].response=answer(prior.request,.1);x.normalPriorAttempts=x.normalReclaimEvidence.priorAttempts;},
+  (x:any)=>oldMut(x,t=>t.executionClaim.expiresAt=tm(500000)),
+  (x:any)=>oldMut(x,t=>t.executionClaim.runId=nextRun),
+  (x:any)=>oldMut(x,t=>t.gitOperationCheckpoint={phase:'started'}),
+  (x:any)=>oldMut(x,t=>t.deliveryHandoff.state='pr_open'),
+  (x:any)=>oldMut(x,t=>t.deliveryHandoff.lastError='uncertain'),
+  (x:any)=>oldMut(x,t=>t.history.push({event:'worker_refused',at:oldClaimedAt,actor:oldActor,detail:'refusal'})),
+  (x:any)=>oldMut(x,t=>t.history.push({event:'draft_editorial_pass_pending_release',at:oldClaimedAt,actor:oldActor,detail:'old pass'})),
+  (x:any)=>oldMut(x,t=>t.history.push({event:'unknown_previous_operation',at:oldClaimedAt,actor:oldActor,detail:'unknown'})),
+  (x:any)=>claimMut(x,t=>t.recoveryRequired=true),
+  (x:any)=>claimMut(x,t=>t.history.at(-1).event='worker_reclaimed_checkpoint_review_required'),
+  (x:any)=>claimMut(x,t=>t.history.at(-1).detail='Unrelated old run '+nextRun),
+  (x:any)=>claimMut(x,t=>t.revision=4),
+  (x:any)=>x.normalReclaimEvidence.claim.request.expectedRevision=1,
+  (x:any)=>x.normalReclaimEvidence.claim.request.actor='other',
+  (x:any)=>x.normalReclaimEvidence.claim.rawResponse.content[0].text='{}',
+  (x:any)=>x.normalReclaimEvidence.claim.receivedAt=tm(-3001),
+  (x:any)=>x.currentTask.executionClaim.expiresAt=tm(-1),
+  (x:any)=>x.currentTask.executionClaim.runId='other',
+  (x:any)=>x.currentTask.targetUrls=[url,origin+'/articles/other/'],
+  (x:any)=>x.currentTask.history.push({event:'worker_reclaimed',actor:newActor,at:started,detail:'duplicate'}),
+  (x:any)=>x.expectedTaskRevision=2,
+ ];
+ for(const mutate of bad){const x=structuredClone(next);mutate(x);assert.equal((runDraftWorklist('sample',x) as any).request,undefined,mutate.toString());}
+ // New same-run retries carry the old failed hash and fresh current journal;
+ // a new attempt cannot repeat either one. Ordinary pass bookkeeping after
+ // native recording does not make an old receipt usable by another lease.
+ const miss={fullSha:sampled.fullSha,excerptSha:sampled.excerptSha,request:sampled.request,response:answer(sampled.request,.2)};
+ const retryAt=tm(-500),retryTask={...initialClaim,revision:4,updatedAt:retryAt,executionClaim:{...initialClaim.executionClaim,heartbeatAt:retryAt,expiresAt:tm(-500+900000)},
+  history:[...initialClaim.history,{event:'editorial_review_unmet',actor:newActor,at:retryAt,detail:'New actual miss'}]};
+ const retry={...next,currentTask:retryTask,expectedTaskRevision:4,normalPriorAttempts:[prior,miss],version:{...newVersion,revision:'e'.repeat(40)},finalHtml:html(url,body.replaceAll('material test','third distinct'))};
+ assert.ok((runDraftWorklist('sample',retry) as any).request);
+ const heartbeat={...next,currentTask:{...initialClaim,revision:4,updatedAt:retryAt,executionClaim:{...initialClaim.executionClaim,heartbeatAt:retryAt,expiresAt:tm(-500+900000)}},expectedTaskRevision:4};
+ assert.ok((runDraftWorklist('sample',heartbeat) as any).request); // existing same-duration heartbeat, no history entry
+ const refresh={...heartbeat,currentTask:{...heartbeat.currentTask,history:[...initialClaim.history,{event:'worker_claim_refreshed',actor:newActor,at:retryAt,detail:'Claimed execution with ephemeral run '+nextRun+'; lease expires '+tm(-500+900000)+'.'}]}};
+ assert.ok((runDraftWorklist('sample',refresh) as any).request);
+ const wrongRefresh=structuredClone(refresh);wrongRefresh.currentTask.history.at(-1).detail='Claimed execution with ephemeral run unrelated-run; lease expires '+tm(-500+900000)+'.';assert.equal((runDraftWorklist('sample',wrongRefresh) as any).request,undefined);
+ assert.equal((runDraftWorklist('sample',{...retry,normalPriorAttempts:[prior]}) as any).request,undefined);
+ assert.equal((runDraftWorklist('sample',{...retry,finalHtml:next.finalHtml}) as any).request,undefined);
+ // Truly unleased/unstarted records with no observed old claim may use the
+ // existing server's explicit previous-claim-none response, never infer it
+ // from a missing or unknown executionClaim field.
+ const unleased={...previousTask,executionClaim:null,history:[previousTask.history[0]]};
+ const unleasedClaim={...initialClaim,history:[...unleased.history,{...initialClaim.history.at(-1),detail:'Reclaimed stale/unleased in_progress work with run '+nextRun+'; previous claim none. '}]};
+ const u={...next,currentTask:unleasedClaim,normalPriorAttempts:[],normalReclaimEvidence:{...e,before:env({id:task.id},unleased,tm(-3000)),claim:env(claimArgs,unleasedClaim,tm(-1000)),priorAttempts:[]}};
+ assert.ok((runDraftWorklist('sample',u) as any).request);
+ const missing=structuredClone(u);delete missing.normalReclaimEvidence.before.rawResponse.structuredContent.executionClaim;sync(missing.normalReclaimEvidence.before);
+ assert.equal((runDraftWorklist('sample',missing) as any).request,undefined);
+ console.log('ordinary fresh reclaim: exact old/new CAS, protected old attempts, distinct new V3 sample/record/dispatch, rejection/ownership guards and explicit unleased proof');
+}
