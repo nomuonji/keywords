@@ -1994,5 +1994,16 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     profile.replace('/guides/airport-jobs','/guides/unproven-guide'),
   ])assert.equal(prove(html),null);
   for(const url of [u+'/',u+'?from=test',u+'#neighbors',u.replace(o,'https://job-world.pages.dev'),o+'/guides/airport-jobs',o+'/jobs/not-in-exact-roster'])assert.equal(requiredPublicExtractorVersion(url),undefined);
+  const at='2026-12-28T00:00:00.000Z',now=Date.parse('2026-12-28T04:00:00Z'),key=canonicalKey(u);
+  for(const valueRisk of [.12,.24]){
+    const e=prepareEditorialQueueEvidence({
+      status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
+      queue:[{url:u,observedAt:at,excerptSha:full.excerptSha,valueRisk,claimRisk:.1}],
+      visits:[{key,at,scoredAt:at,fullSha:full.fullSha,excerptSha:full.excerptSha,valueRisk,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC}]
+    },new Set([key]),new Set(),undefined,{heldLookupComplete:true,releaseLookupComplete:true},true,canonicalKey);
+    const prior=JSON.stringify(e);
+    assert.deepEqual(readEditorialRepairRouting(e,canonicalKey,now).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+    assert.equal(JSON.stringify(e),prior);
+  }
   console.log('Job World exact profile: current-job reading, navigation-only exclusion, optional guide, malformed or unknown proof fails closed');
 }
