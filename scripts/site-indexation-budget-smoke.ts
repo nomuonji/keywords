@@ -23,12 +23,12 @@ assert.deepEqual(hours.map(hour => Math.floor(hour / 6)), [0, 1, 2, 3], 'each ex
 // Preserve separation from the actual nominal daily measurement schedule.
 const measurement = readFileSync('.github/workflows/site-measurement.yml', 'utf8').match(/- cron: '(\d+) (\d+) \* \* \*'/);
 assert.ok(measurement, 'daily measurement cron must be known');
-assert.deepEqual([Number(measurement[1]), Number(measurement[2])], [23, 15]);
+assert.deepEqual([Number(measurement[1]), Number(measurement[2])], [23, 11]);
 const measurementMinutes = Number(measurement[2]) * 60 + Number(measurement[1]);
 assert.ok(hours.every(hour => {
   const gap = Math.abs(hour * 60 + 17 - measurementMinutes);
   return Math.min(gap, 1440 - gap) >= 114;
-}), 'retain existing minimum 114-minute separation from 00:23 JST measurement');
+}), 'retain existing minimum 114-minute separation from 20:23 JST measurement');
 
 // The scheduler YAML itself must not trigger an extra inspection; genuine code
 // changes on main still request normal reconciliation, and dispatch is unchanged.
