@@ -880,6 +880,10 @@ function claimLeaseState(entry:CheckedTask,row:OwnershipRow,asOf:number):ClaimLe
 function strictUnstartedExpiredLookup(entry:CheckedTask,row:OwnershipRow,allRows:readonly OwnershipRow[],asOf:number,
   manualKeys:ReadonlySet<string>):boolean{
   const {task:t,rawFields,evidence}=entry,c=t.executionClaim,h=t.deliveryHandoff,v=t.deploymentVerification;
+  const link=(l:unknown):boolean=>{
+    if(typeof l!=='string'||l.trim()!==l||!/^https?:\/\//i.test(l))return false;
+    try{const u=new URL(l);return u.protocol==='http:'||u.protocol==='https:';}catch{return false;}
+  };
   // Only a narrow lookup pointer for a positively typed original, unrefreshed
   // claim. Prior editorial attempts, unknown history, other owner identities,
   // manual holds and any unproven delivery remain outside this pointer.
@@ -894,11 +898,12 @@ function strictUnstartedExpiredLookup(entry:CheckedTask,row:OwnershipRow,allRows
     !correctionExactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
     v.status!=='pending'||v.deployedCommitSha!==null||v.checkedAt!==null||
     typeof v.detail!=='string'||!row.targetUrls.includes(v.productionUrl)||
-    !Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.length||
+    !Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.length||t.acceptanceChecks.length>20||row.targetUrls.length>20||
     row.targetUrls.some(u=>!t.acceptanceChecks.some((a:any)=>a?.url===u))||
     t.acceptanceChecks.some((a:any)=>!correctionExactKeys(a,['url','containsText','internalLinks'])||
-      !row.targetUrls.includes(a.url)||typeof a.containsText!=='string'||!Array.isArray(a.internalLinks)||
-      a.internalLinks.some((l:unknown)=>typeof l!=='string'||!l.trim())||!a.containsText.trim()&&!a.internalLinks.length))return false;
+      !row.targetUrls.includes(a.url)||typeof a.containsText!=='string'||a.containsText.trim()!==a.containsText||
+      a.containsText.length<8||a.containsText.length>300||!Array.isArray(a.internalLinks)||a.internalLinks.length>10||
+      a.internalLinks.some((l:unknown)=>!link(l))))return false;
   const keys=row.targetUrls.map(canonicalKey);
   if(keys.some(k=>!k||!evidence.blocked.has(k)||evidence.manual.has(k)||manualKeys.has(k))||
     allRows.some(r=>r.taskId!==row.taskId&&r.targetUrls.some(u=>keys.includes(canonicalKey(u)))))return false;
@@ -909,12 +914,23 @@ function strictUnstartedExpiredLookup(entry:CheckedTask,row:OwnershipRow,allRows
     c.claimedAt!==c.heartbeatAt||history[1].detail!=='Claimed execution with ephemeral run '+c.runId+'; lease expires '+c.expiresAt+'.')return false;
   return true;
 }
+// Firestore readTime may carry up to nanosecond precision. Date.parse
+// tolerates impossible calendar dates, non-UTC offsets and excess precision;
+// keep that existing route behavior untouched, but never use it as a
+// positive lease diagnostic. Validate the calendar at exact milliseconds.
+function strictLeaseReadTime(s:string):number|null{
+  const match=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(s);
+  if(!match||match[1].startsWith('0000-'))return null;
+  const normalized=match[1]+'.'+(match[2]??'').padEnd(3,'0').slice(0,3)+'Z';
+  const at=Date.parse(normalized);
+  return Number.isFinite(at)&&new Date(at).toISOString()===normalized&&Date.parse(s)===at?at:null;
+}
 function ownershipClaimLeaseDiagnostic(checked:readonly CheckedTask[],snapshot:TaskOwnershipSnapshot,evidenceTime:number,
   manualKeys:ReadonlySet<string>):ClaimLeaseDiagnostic|undefined{
-  const asOf=Date.parse(snapshot.taskReadTime);
+  const asOf=strictLeaseReadTime(snapshot.taskReadTime);
   // No positive diagnostic on identity-only, foreign, incomplete or
   // future-skewed snapshots; an absent diagnostic isn't a no-lease report.
-  if(!Number.isFinite(asOf)||asOf!==evidenceTime||snapshot.rows.length!==checked.length||
+  if(asOf===null||asOf!==evidenceTime||snapshot.rows.length!==checked.length||
     snapshot.rows.some(r=>r.targetScope!=='same_origin'))return;
   const byId=new Map(checked.map(c=>[c.name.slice(c.name.lastIndexOf('/')+1),c]));
   if(byId.size!==checked.length||snapshot.rows.some(r=>!byId.has(r.taskId)))return;

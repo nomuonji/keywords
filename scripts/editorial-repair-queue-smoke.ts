@@ -1128,7 +1128,7 @@ for(const bad of [
   if(!opts.noAlias)assert.deepEqual(key,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
   const list=tasks.map(t=>({document:{name:parent+t.id,fields:projectFields(t,key)},readTime:opts.badReadTime??at}));
   return opts.transform?opts.transform(list):list;
- },now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return opts.aliasTarget??null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
+ },opts.now??now,repo,opts.noAlias?undefined:async()=>{aliasCalls++;return opts.aliasTarget??null;},opts.throwProof?()=>{throw Error('secret exception fixture');}:opts.noProof?()=>false:proof);
  const publicTarget=(slug:string)=>origin+'/library/'+slug+'/';
  const currentRaw:EditorialTriage={status:'sampled',capturedAt:capture,cursor:null,inventoryCount:2,attempted:0,scored:0,
   queue:['held','fresh'].map(s=>({url:publicTarget(s),observedAt:observed,excerptSha:'a'.repeat(64),valueRisk:.25,claimRisk:.1})),
@@ -1336,6 +1336,27 @@ for(const bad of [
  const nanosReadAt=at.replace(/Z$/,'123Z');
  const nanos=await loader([boundaryLease],currentRaw,{badReadTime:nanosReadAt});
  assert.equal(leaseDiag(nanos)?.asOf,nanosReadAt);assert.equal(leaseDiag(nanos)?.expiredAtRead,1);
+ // The legacy scope gate accepts Date.parse's broad timestamp spellings.
+ // Optional diagnostics require a real UTC Firestore timestamp, not a
+ // normalized impossible date or excess fractional precision.
+ for(const invalidReadTime of [at.replace(/Z$/,'1234567Z'),at.replace(/Z$/,'+00:00'),at.replace(/Z$/,'z')]){
+   const invalid=await loader([oldLease],currentRaw,{badReadTime:invalidReadTime});
+   const legacyInvalid=await loader([oldLease],currentRaw,{badReadTime:invalidReadTime,noAlias:true});
+   assert.equal(invalid.status,legacyInvalid.status);assert.deepEqual(invalid.activeReviewQueue,legacyInvalid.activeReviewQueue);
+   assert.equal(leaseDiag(invalid),undefined);
+ }
+ const march=Date.parse('2026-03-02T00:00:00.000Z'),marchCapture=iso(march-500),marchObserved=iso(march-86400000);
+ const marchRaw:EditorialTriage={...currentRaw,capturedAt:marchCapture,queue:currentRaw.queue.map(q=>({...q,observedAt:marchObserved})),
+   visits:currentRaw.visits!.map(v=>({...v,at:marchObserved,scoredAt:marchObserved,routingObservation:{...v.routingObservation!,inventorySeenAt:marchCapture}})),
+   queueRouting:{...currentRaw.queueRouting!,capturedAt:marchCapture}};
+ const marchLease=createLeaseTask('lease-march',march-61*60_000);
+ const rollover=await loader([marchLease],marchRaw,{now:march,badReadTime:'2026-02-30T00:00:00.000Z'});
+ assert.equal(rollover.status,'site_tasks_verified');assert.ok(get(rollover));assert.equal(leaseDiag(rollover),undefined);
+ for(const valid of ['2026-03-02T00:00:00Z','2026-03-02T00:00:00.0Z','2026-03-02T00:00:00.000000000Z']){
+   const normal=await loader([marchLease],marchRaw,{now:march,badReadTime:valid});
+   assert.equal(leaseDiag(normal)?.asOf,valid);assert.equal(leaseDiag(normal)?.expiredAtRead,1);
+ }
+
  // A future-skewed allowed readTime is not a positive lease diagnostic.
  const future=await loader([activeLease],currentRaw,{badReadTime:iso(Date.now()+900)});
  assert.equal(leaseDiag(future),undefined);
@@ -1357,6 +1378,13 @@ for(const bad of [
    {...oldLease,history:[...oldLease.history,{event:'git_operation_started',at:iso(now-1000),actor:'worker',detail:'uncertain write'}]},
    {...oldLease,articleIds:['registered-other']},
    {...oldLease,acceptanceChecks:[]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'',internalLinks:['not-a-url']}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'x'}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:'x'.repeat(301)}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],containsText:' padded exact criterion '}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],internalLinks:['not-a-url']}]},
+   {...oldLease,acceptanceChecks:[{...oldLease.acceptanceChecks[0],internalLinks:Array(11).fill('https://example.org/')}]},
+   {...oldLease,acceptanceChecks:Array(21).fill(oldLease.acceptanceChecks[0])},
    {...oldLease,deliveryHandoff:{...handoffNone,branch:'seo/unknown'}},
    {...oldLease,deploymentVerification:{...oldLease.deploymentVerification,checkedAt:at}},
    {...oldLease,executionClaim:{...baseClaim,claimedAt:iso(now-62*60_000)}}
