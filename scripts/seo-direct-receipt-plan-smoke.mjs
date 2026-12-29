@@ -168,3 +168,6 @@ console.log('offline fresh delivery diagnosis: 3 historical literal aliases pass
  assert.doesNotMatch(JSON.stringify(a),/"(?:claimRunId|expectedRevision|gitOperationCheckpoint|deliveryHandoff|resultCommitSha|status=completed)"/);
  console.log('offline fresh intake grouping: 2/4 + 3/4 waiting-pattern fixtures, 10 candidate cost-bound groups, shared/deferred/owned/unknown/old-task guards; proposal only');
 }
+
+// Exact separate same-task technical proof, never a fresh intake.
+await import('./seo-unstarted-technical-reclaim-smoke.mjs');
