@@ -82,7 +82,7 @@ function patchHtml(s){return rep(rep(s,oldBody,newBody),'href="'+oldUrl+'" rel="
 const pathOK=p=>str(p)&&!p.startsWith('/')&&!p.includes('\\')&&!p.includes('\0')&&!p.split('/').some(x=>!x||x==='.'||x==='..');
 const conflict=(a,b)=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
 const targetKey=u=>{try{const x=new URL(u);if(x.href!==u||x.origin!==origin||x.protocol!=='https:'||x.username||x.password||x.search||x.hash||x.pathname.includes('%'))return null;return x.pathname.replace(/\/+$/,'')||'/';}catch{return null;}};
-const noRefusal=t=>!hasRecordedSeoTaskRefusal(t)&&Array.isArray(t?.history)&&!t.history.some(h=>!str(h?.event)||!str(h?.actor)||!str(h?.detail)||/refus|denied|reject|review_required|recovery_|editorial_|clef_/i.test(h.event));
+const noRefusal=t=>!hasRecordedSeoTaskRefusal(t)&&Array.isArray(t?.history)&&!t.history.some(h=>!str(h?.event)||!str(h?.actor)||typeof h?.detail!=='string'||!h.detail.trim()||/refus|denied|reject|review_required|recovery_|editorial_|clef_/i.test(h.event));
 function raw(e,request,at,maxAge=15*60000){
  ok(exact(e,['request','rawResponse','receivedAt'])&&eq(e.request,request)&&ms(e.receivedAt)<=at&&at-ms(e.receivedAt)<=maxAge,'actual current recorded request and timestamp');
  const r=e.rawResponse;
@@ -104,8 +104,8 @@ const lease=(c,at,active)=>c&&str(c.actor)&&str(c.runId)&&ms(c.claimedAt)<=ms(c.
  ms(c.expiresAt)-ms(c.heartbeatAt)>=15*60000&&ms(c.expiresAt)-ms(c.heartbeatAt)<=180*60000;
 function stale(t,at){
  ok(t?.siteId===site&&t.repo===repo&&str(t.id)&&t.taskType==='revise'&&t.status==='in_progress'&&t.revision===2&&eq(t.targetUrls,targets)&&eq(t.articleIds,[])&&empty(t)&&noRefusal(t),'exact existing unstarted task');
- ok(t.history.length===2&&t.history[0].event==='ready'&&t.history[0].at===t.createdAt&&t.history[1].event==='worker_claimed'&&t.history[1].actor===t.executionClaim.actor&&t.history[1].at===t.updatedAt&&t.updatedAt===t.executionClaim.claimedAt&&ms(t.createdAt)<ms(t.updatedAt)&&lease(t.executionClaim,at,false),'only one expired claim, never a prior write, review or reclaim');
- ok(t.history[1].detail.includes(t.executionClaim.runId)&&t.history[1].detail.includes(t.executionClaim.expiresAt),'original claim detail');
+ ok(t.history.length===2&&t.history[0].event==='ready'&&t.history[0].actor===t.createdBy&&t.history[0].at===t.createdAt&&t.history[1].event==='worker_claimed'&&t.history[1].actor===t.executionClaim.actor&&t.history[1].at===t.updatedAt&&t.updatedAt===t.executionClaim.claimedAt&&ms(t.createdAt)<ms(t.updatedAt)&&lease(t.executionClaim,at,false),'only one expired claim, never a prior write, review or reclaim');
+ ok(t.history[0].detail==='Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.'&&t.history[1].detail==='Claimed execution with ephemeral run '+t.executionClaim.runId+'; lease expires '+t.executionClaim.expiresAt+'.','exact original server claim history detail');
  ok(eq(t.acceptanceChecks,[{url:targets[0],containsText:newAction,internalLinks:[]}])&&Array.isArray(t.evidence)&&t.evidence.some(x=>typeof x==='string'&&x.includes(newUrl))&&t.evidence.some(x=>typeof x==='string'&&x.includes(path)),'original acceptance and factual source');
 }
 function ownerScope(t,e,at){
@@ -146,16 +146,18 @@ function canonical(html,url,expectedRobots='index,follow'){
  const attr=(n,k)=>n.attrs?.find(a=>a.name===k)?.value;
  const canon=nodes.filter(n=>n.tagName==='link'&&(attr(n,'rel')??'').toLowerCase().split(/\s+/).includes('canonical'));
  if(canon.length!==1||canon[0].parentNode!==head[0]||attr(canon[0],'href')!==url||nodes.some(n=>n.tagName==='base'))return false;
- const robots=nodes.filter(n=>n.tagName==='meta'&&['robots','googlebot','bingbot'].includes((attr(n,'name')??'').trim().toLowerCase()));
+ const metas=nodes.filter(n=>n.tagName==='meta');
+ if(metas.some(n=>attr(n,'http-equiv')!==undefined||(attr(n,'name')!==undefined&&!['viewport','description','robots'].includes(attr(n,'name').trim().toLowerCase()))))return false;
+ const robots=metas.filter(n=>(attr(n,'name')??'').trim().toLowerCase()==='robots');
  return robots.length===1&&robots[0].parentNode===head[0]&&(attr(robots[0],'name')??'').toLowerCase()==='robots'&&(attr(robots[0],'content')??'').trim().toLowerCase()===expectedRobots;
 }
-function verifyGitReadbacks(s,t,at,otherProof){
+function verifyGitReadbacks(s,t,at,otherProof,resourceBlobSha){
  const g=s.gitReadback,b='https://api.github.com/repos/'+repo;
  const get=(e,url)=>JSON.parse(github(e,{url},at).content);
  const m=get(g.main,b+'/branches/main');
  ok(m.name==='main'&&m.commit?.sha===s.baseSha&&hex(m.commit.commit?.tree?.sha),'exact current default branch head/tree');
  const tr=get(g.tree,b+'/git/trees/'+m.commit.commit.tree.sha+'?recursive=1');
- ok(tr.sha===m.commit.commit.tree.sha&&tr.truncated===false&&Array.isArray(tr.tree)&&tr.tree.filter(x=>x.path===path&&x.type==='blob'&&x.sha===g.sourceBlobSha).length===1&&tr.tree.filter(x=>x.path===path).length===1&&tr.tree.filter(x=>x.path===otherPath&&x.type==='blob'&&x.sha===otherProof.blobSha).length===1&&tr.tree.filter(x=>x.path===otherPath).length===1,'exact complete current tree and both protected source blobs');
+ ok(tr.sha===m.commit.commit.tree.sha&&tr.truncated===false&&Array.isArray(tr.tree)&&tr.tree.filter(x=>x.path===path&&x.type==='blob'&&x.sha===g.sourceBlobSha).length===1&&tr.tree.filter(x=>x.path===path).length===1&&tr.tree.filter(x=>x.path===otherPath&&x.type==='blob'&&x.sha===otherProof.blobSha).length===1&&tr.tree.filter(x=>x.path===otherPath).length===1&&tr.tree.filter(x=>x.path==='data/resources.mjs'&&x.type==='blob'&&x.sha===resourceBlobSha).length===1&&tr.tree.filter(x=>x.path==='data/resources.mjs').length===1,'exact complete current tree, provider and both protected source blobs');
  const missing=g.branch,r=missing?.rawResponse,err=r?.structuredContent;
  ok(exact(missing,['request','rawResponse','receivedAt'])&&eq(missing.request,{url:b+'/git/ref/heads/seo/'+t.id})&&ms(missing.receivedAt)<=at&&at-ms(missing.receivedAt)<=15*60000&&r?.isError===true&&err?.error_code==='NOT_FOUND'&&err.error_data?.status==='404'&&err.error_data?.message==='Not Found'&&r.content?.length===1&&r.content[0].type==='text'&&r.content[0].text===err.error,'actual exact Task-bound ref not found, not generic denial');
  const prs=get(g.taskPrs,b+'/pulls?state=all&head='+encodeURIComponent('nomuonji:seo/'+t.id)+'&per_page=100'),open=get(g.openPrs,b+'/pulls?state=open&per_page=100');
@@ -167,7 +169,7 @@ function sourceAndBuild(e,t,at){
  const f=(p,ref)=>({repository_full_name:repo,path:p,ref});
  const old=github(s.original,f(path,s.creationBaseSha),at),cur=github(s.current,f(path,s.baseSha),at),resources=github(s.resources,f('data/resources.mjs',s.baseSha),at);
  ok(old.encoding==='utf-8'&&cur.encoding==='utf-8'&&old.sha===cur.sha&&old.content===cur.content&&blob(cur.content)===cur.sha&&resources.encoding==='utf-8'&&blob(resources.content)===resources.sha&&unique(resources.content,'["aozora","青空文庫","青空文庫","'+oldUrl+'"'),'actual unchanged original source blob and provider exactly');
- verifyGitReadbacks(s,t,at,e.otherOwnerPathProof);
+ verifyGitReadbacks(s,t,at,e.otherOwnerPathProof,resources.sha);
  const candidate=expectedCandidate(cur.content);ok(s.candidateBytes===candidate&&s.candidateBlobSha===blob(candidate)&&s.candidateBlobSha!==cur.sha,'only exact link-only source transformation');
  // Current main tree/branch/PR observations are trusted caller's actual readbacks,
  // never a claim of permission inferred from this calculator. No branch creation.
@@ -192,9 +194,21 @@ function sourceAndBuild(e,t,at){
   paths.add(r.path);reportMap.set(r.canonical,r);
  }
  ok(b.completeDirectoryWalk===true&&Array.isArray(b.files)&&b.files.length===215,'actual complete 215 output-file walk');
+ const checksumCmd='set -o pipefail; LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum';
+ const beforeRoot=b.baselineOutputRoot,afterRoot=b.isolatedBuildRoot+'/dist';
+ ok(str(beforeRoot)&&beforeRoot.startsWith(b.isolatedBuildRoot.slice(0,b.isolatedBuildRoot.lastIndexOf('/')+1))&&beforeRoot!==afterRoot&&beforeRoot!==b.isolatedBuildRoot&&!beforeRoot.includes('\0')&&!beforeRoot.includes('/../'),'distinct isolated actual baseline output root');
+ function checksum(receipt,workdir){
+  ok(exact(receipt,['request','rawResponse','receivedAt'])&&eq(receipt.request,{cmd:checksumCmd,workdir})&&ms(receipt.receivedAt)<=at&&at-ms(receipt.receivedAt)<=15*60000&&receipt.rawResponse?.exit_code===0&&typeof receipt.rawResponse.output==='string','actual normal output checksum walk receipt');
+  const entries=receipt.rawResponse.output.trimEnd().split('\n').map(line=>/^([a-f0-9]{64})  \.\/(.+)$/.exec(line));
+  ok(entries.length===215&&entries.every(m=>m&&pathOK(m[2]))&&new Set(entries.map(m=>m[2])).size===215,'complete exact actual checksums for every file');
+  return new Map(entries.map(m=>[m[2],m[1]]));
+ }
+ const beforeChecks=checksum(b.beforeChecksums,beforeRoot),afterChecks=checksum(b.afterChecksums,afterRoot);
+ ok(ms(b.baselineBuild.receivedAt)<=ms(b.beforeChecksums.receivedAt)&&ms(b.candidateBuild.receivedAt)<=ms(b.afterChecksums.receivedAt),'actual filesystem readbacks after corresponding normal build');
+
  const fileMap=new Map(),changedFiles=[];
  for(const f of b.files){
-  ok(pathOK(f.path)&&!fileMap.has(f.path)&&hex(f.beforeSha,64)&&hex(f.afterSha,64),'complete unique file byte-hash manifest');
+  ok(pathOK(f.path)&&!fileMap.has(f.path)&&hex(f.beforeSha,64)&&hex(f.afterSha,64)&&beforeChecks.get(f.path)===f.beforeSha&&afterChecks.get(f.path)===f.afterSha,'complete unique actual file byte-hash manifest');
   fileMap.set(f.path,f);if(f.beforeSha!==f.afterSha)changedFiles.push(f.path);
  }
  ok(eq([...changedFiles].sort(),['index.html','people/rui/index.html'])&&fileMap.get('sitemap.xml')?.beforeSha===hash(b.beforeSitemap)&&fileMap.get('sitemap.xml')?.afterSha===hash(b.afterSitemap),'only actual two target files differ and exact sitemap bytes bind');
@@ -236,8 +250,8 @@ function claimReceipt(e,t,at){
  const r=e.claim?.request,c=raw(e.claim,r,at,180*60000),n=c.executionClaim,when=ms(e.claim.receivedAt);
  ok(exact(r,['id','expectedRevision','actor','runId','leaseMinutes'])&&r.id===t.id&&r.expectedRevision===t.revision&&r.actor===e.actualAuthorizedRunner&&str(r.runId)&&r.runId!==t.executionClaim.runId&&Number.isInteger(r.leaseMinutes)&&r.leaseMinutes>=15&&r.leaseMinutes<=180,'actual normal new distinct run CAS request');
  ok(c.revision===t.revision+1&&c.status==='in_progress'&&empty(c)&&c.recoveryRequired===false&&lease(n,at,true)&&n.actor===r.actor&&n.runId===r.runId&&n.claimedAt===c.updatedAt&&n.expiresAt&&ms(n.expiresAt)-ms(n.claimedAt)===r.leaseMinutes*60000&&ms(e.task.receivedAt)<=ms(n.claimedAt)&&ms(n.claimedAt)<=when&&noRefusal(c),'actual successful normal reclaim');
- ok(eq(except(t,['revision','updatedAt','executionClaim','history']),except(c,['revision','updatedAt','executionClaim','history']))&&eq(c.history.slice(0,-1),t.history)&&c.history.length===3&&c.history[2].event==='worker_reclaimed'&&c.history[2].actor===n.actor&&c.history[2].at===n.claimedAt&&c.history[2].detail.includes(r.runId)&&c.history[2].detail.includes(t.executionClaim.runId),'immutable stale Task identity and exact reclaimed history');
- const proofTimes=[e.task,e.scope,e.otherTask,...e.optimization,e.source.original,e.source.current,e.source.resources,e.source.gitReadback,...['main','tree','branch','taskPrs','openPrs'].map(k=>e.source.gitReadback[k]),...e.publicArtifacts,e.primarySource,e.build.baselineBuild,e.build.candidateBuild,e.build.candidateTest];
+ ok(eq(except(t,['revision','updatedAt','executionClaim','history']),except(c,['revision','updatedAt','executionClaim','history']))&&eq(c.history.slice(0,-1),t.history)&&c.history.length===3&&c.history[2].event==='worker_reclaimed'&&c.history[2].actor===n.actor&&c.history[2].at===n.claimedAt&&c.history[2].detail==='Reclaimed stale/unleased in_progress work with run '+r.runId+'; previous claim '+t.executionClaim.runId+'. ','immutable stale Task identity and exact reclaimed history');
+ const proofTimes=[e.task,e.scope,e.otherTask,...e.optimization,e.source.original,e.source.current,e.source.resources,e.source.gitReadback,...['main','tree','branch','taskPrs','openPrs'].map(k=>e.source.gitReadback[k]),...e.publicArtifacts,e.primarySource,e.build.baselineBuild,e.build.candidateBuild,e.build.candidateTest,e.build.beforeChecksums,e.build.afterChecksums];
  ok(proofTimes.every(p=>ms(p.receivedAt)<=ms(n.claimedAt)&&ms(n.claimedAt)-ms(p.receivedAt)<=15*60000),'all current preflight observations acquired before actual new claim');
  return c;
 }

@@ -11,10 +11,10 @@ const raw=(request,z,offset=-5000)=>({request,rawResponse:{isError:false,structu
 const git=(request,z)=>({request,rawResponse:{isError:false,structuredContent:z,content:[{type:'text',text:'Action completed.'}]},receivedAt:dt(-5000)});
 const hash=x=>createHash('sha256').update(x).digest('hex'),blob=x=>createHash('sha1').update('blob '+Buffer.byteLength(x)+'\0').update(x).digest('hex');
 const handoff={state:'none',branch:null,baseSha:null,headSha:null,prNumber:null,prUrl:null,handedOffAt:null,updatedAt:null,validationSummary:'',lastError:''};
-const task={id:taskId,siteId:S,repo:R,status:'in_progress',taskType:'revise',revision:2,targetUrls:T,articleIds:[],createdAt:dt(-86401000),updatedAt:old,
+const task={id:taskId,siteId:S,repo:R,status:'in_progress',taskType:'revise',revision:2,targetUrls:T,articleIds:[],createdBy:'scheduler',createdAt:dt(-86401000),updatedAt:old,
  gitOperationCheckpointRequired:true,gitOperationCheckpoint:null,completedAt:null,resultCommitSha:null,deliveryHandoff:handoff,
  deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null,productionUrl:T[0]},executionClaim:{actor:'previous-worker',runId:'old-run-01',claimedAt:old,heartbeatAt:old,expiresAt:expiry},
- acceptanceChecks:[{url:T[0],containsText:newA,internalLinks:[]}],evidence:[C+' '+P,deep],history:[{event:'ready',actor:'scheduler',at:dt(-86401000),detail:'ready'},{event:'worker_claimed',actor:'previous-worker',at:old,detail:'old-run-01 '+expiry}]};
+ acceptanceChecks:[{url:T[0],containsText:newA,internalLinks:[]}],evidence:[C+' '+P,deep],history:[{event:'ready',actor:'scheduler',at:dt(-86401000),detail:'Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.'},{event:'worker_claimed',actor:'previous-worker',at:old,detail:'Claimed execution with ephemeral run old-run-01; lease expires '+expiry+'.'}]};
 const own={taskId,status:'in_progress',targetUrls:T,articleIds:[],targetScope:'same_origin',recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,checkpoint:{state:'none'},claimState:'present',handoffState:'none',heldTargets:true,protectedScope:true};
 const other={...own,taskId:otherId,targetUrls:[O+'/people/tatsu/',O+'/people/sumi/']};
 const completed=n=>({...own,taskId:'synthetic-completed-'+n,targetUrls:[O+'/categories/test'+n+'/'],status:'completed',checkpoint:{state:'recorded',phase:'handed_off',paths:['scripts/cast'+n+'.mjs']},claimState:'none',handoffState:'merged',heldTargets:false});
@@ -40,13 +40,15 @@ const files=pages.map(p=>({path:new URL(p.url).pathname.slice(1)+'index.html',be
 const buildRoot='/tmp/synthetic-isolated-fixture',exec=(command,sourceBlobSha,output)=>({request:{cmd:'test "$(git rev-parse HEAD)" = '+B+' && test "$(git hash-object scripts/outings.mjs)" = '+sourceBlobSha+' && test "$(git diff --name-only)" = "'+(sourceBlobSha===blob(src)?'':P)+'" && SITE_URL='+O+' GA4_MEASUREMENT_ID=G-6Q1M5RRJKK '+command,workdir:buildRoot},rawResponse:{exit_code:0,output},receivedAt:dt(-5000)});
 const gb='https://api.github.com/repos/'+R,treeSha='3'.repeat(40);
 const jsonGit=(url,z)=>git({url},{content:JSON.stringify(z)});
-const gr={main:jsonGit(gb+'/branches/main',{name:'main',commit:{sha:B,commit:{tree:{sha:treeSha}}}}),tree:jsonGit(gb+'/git/trees/'+treeSha+'?recursive=1',{sha:treeSha,truncated:false,tree:[{path:P,type:'blob',sha:blob(src)},{path:'scripts/cast.mjs',type:'blob',sha:otherOwnerPathProof.blobSha}]}),
+const gr={main:jsonGit(gb+'/branches/main',{name:'main',commit:{sha:B,commit:{tree:{sha:treeSha}}}}),tree:jsonGit(gb+'/git/trees/'+treeSha+'?recursive=1',{sha:treeSha,truncated:false,tree:[{path:P,type:'blob',sha:blob(src)},{path:'scripts/cast.mjs',type:'blob',sha:otherOwnerPathProof.blobSha},{path:'data/resources.mjs',type:'blob',sha:blob(resources)}]}),
  branch:{request:{url:gb+'/git/ref/heads/seo/'+taskId},rawResponse:{isError:true,structuredContent:{error:'GitHub API error 404',error_code:'NOT_FOUND',error_data:{status:'404',message:'Not Found'}},content:[{type:'text',text:'GitHub API error 404'}]},receivedAt:dt(-5000)},
  taskPrs:jsonGit(gb+'/pulls?state=all&head='+encodeURIComponent('nomuonji:seo/'+taskId)+'&per_page=100',[]),openPrs:jsonGit(gb+'/pulls?state=open&per_page=100',[])};
+const checksumCmd='set -o pipefail; LC_ALL=C find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum',baselineOutputRoot='/tmp/synthetic-baseline';
+const checks=(which,workdir)=>({request:{cmd:checksumCmd,workdir},rawResponse:{exit_code:0,output:files.map(f=>f[which]+'  ./'+f.path).join('\n')+'\n'},receivedAt:dt(-5000)});
 const evidence={otherOwnerPathProof,task:raw({id:taskId},task),scope:raw({siteId:S,editorialWorklist:true},d),otherTask:raw({id:otherId},otherTask),
  optimization:T.map(u=>raw({siteId:S,targetUrl:u,metricLimit:1,eventLimit:1},opt(u))),
  source:{baseSha:B,creationBaseSha:C,original:git(f(P,C),gitFile(src)),current:git(f(P,B),gitFile(src)),resources:git(f('data/resources.mjs',B),gitFile(resources)),candidateBytes:cand,candidateBlobSha:blob(cand),gitReadback:{...gr,repository:R,defaultBranch:'main',taskBranch:'seo/'+taskId,baseSha:B,sourcePath:P,sourceBlobSha:blob(src),completeCurrentTree:true,exactTaskBranchNotFound:true,allStateExactTaskPrCount:0,noOtherConflictingRefOrPr:true,receivedAt:dt(-5000)}},
- build:{pages,files,isolatedBuildRoot:buildRoot,completeDirectoryWalk:true,changedSourcePaths:[P],independentQaConfirmed:true,baseSha:B,candidateBlobSha:blob(cand),beforeReport:report,afterReport:report,beforeSitemap:sitemap,afterSitemap:sitemap,baselineBuild:exec('npm run build',blob(src),'Generated 25 hobbies 13 categories 14 guides'),candidateBuild:exec('npm run build',blob(cand),'Generated 25 hobbies 13 categories 14 guides'),candidateTest:exec('npm test',blob(cand),'pass 48 fail 0 Verified 122 pages, 25 indexable')},
+ build:{pages,files,isolatedBuildRoot:buildRoot,baselineOutputRoot,beforeChecksums:checks('beforeSha',baselineOutputRoot),afterChecksums:checks('afterSha',buildRoot+'/dist'),completeDirectoryWalk:true,changedSourcePaths:[P],independentQaConfirmed:true,baseSha:B,candidateBlobSha:blob(cand),beforeReport:report,afterReport:report,beforeSitemap:sitemap,afterSitemap:sitemap,baselineBuild:exec('npm run build',blob(src),'Generated 25 hobbies 13 categories 14 guides'),candidateBuild:exec('npm run build',blob(cand),'Generated 25 hobbies 13 categories 14 guides'),candidateTest:exec('npm test',blob(cand),'pass 48 fail 0 Verified 122 pages, 25 indexable')},
  publicArtifacts:pages.slice(0,2).map(p=>({url:p.url,status:200,contentType:'text/html; charset=utf-8',xRobots:null,rawHtml:p.beforeHtml,rawSha:p.beforeSha,receivedAt:dt(-5000)})),
  primarySource:{url:deep,status:200,firstSection:'第一夜',author:'夏目漱石',title:'夢十夜',receivedAt:dt(-5000)},actualAuthorizedRunner:'new-worker',noPriorDenialOrUncertainWrite:true};
 const checkPre=pre(evidence);assert.equal(checkPre.state,'technical_reclaim_preflight_ok',JSON.stringify(checkPre));
@@ -62,12 +64,22 @@ reject(e=>{e.otherTask.rawResponse.structuredContent.evidence=['unknown'];refres
 reject(e=>{e.optimization[1].rawResponse.structuredContent.cooldownUntil=dt(3600000);refresh(e.optimization[1]);});
 reject(e=>{e.optimization[1].rawResponse.structuredContent.targetUrl=T[1]+'?alias=1';refresh(e.optimization[1]);});
 reject(e=>e.source.gitReadback.exactTaskBranchNotFound=false);reject(e=>e.source.gitReadback.branch.rawResponse.structuredContent.error_data.status='403');reject(e=>e.source.gitReadback.openPrs.rawResponse.structuredContent.content='[{}]');reject(e=>e.source.gitReadback.tree.rawResponse.structuredContent.content=JSON.stringify({sha:treeSha,truncated:true,tree:[]}));reject(e=>e.source.gitReadback.taskBranch='seo/other');
-reject(e=>e.source.candidateBytes+='anything');reject(e=>e.build.pages[3].afterSha=hash('changed'));
+reject(e=>e.source.candidateBytes+='anything');reject(e=>{e.source.resources.rawResponse.structuredContent.content+='not actual';e.source.resources.rawResponse.structuredContent.sha=blob(e.source.resources.rawResponse.structuredContent.content);});reject(e=>{e.task.rawResponse.structuredContent.history[1].detail='Never '+e.task.rawResponse.structuredContent.history[1].detail;refresh(e.task);});reject(e=>{e.build.files[122].path='assets/invented';});reject(e=>e.build.pages[3].afterSha=hash('changed'));
 reject(e=>e.build.pages[8].afterHtml=e.build.pages[8].afterHtml.replace('index,follow','noindex,follow'));reject(e=>e.build.afterSitemap=e.build.afterSitemap+'x');reject(e=>{delete e.build.pages[8].beforeHtml;});reject(e=>{e.build.pages[8].beforeHtml+='changed';e.build.pages[8].beforeSha=hash(e.build.pages[8].beforeHtml);});reject(e=>{e.build.beforeReport=e.build.afterReport='[]';});reject(e=>{e.build.candidateBuild.rawResponse.exit_code=1;});reject(e=>{e.build.candidateBuild.request.cmd='npm run build';});reject(e=>{e.build.candidateBuild.request.workdir='/tmp/other';});reject(e=>{e.publicArtifacts[0].rawHtml=e.publicArtifacts[0].rawHtml.replace('<title>Fixture','<title>Unrelated');e.publicArtifacts[0].rawSha=hash(e.publicArtifacts[0].rawHtml);});
 reject(e=>{e.publicArtifacts[1].rawHtml=e.publicArtifacts[1].rawHtml.replace('content="index,follow"','content="noindex"');e.publicArtifacts[1].rawSha=hash(e.publicArtifacts[1].rawHtml);});
-reject(e=>e.publicArtifacts[0].xRobots='noindex');reject(e=>e.primarySource.firstSection='第二夜');
+reject(e=>e.publicArtifacts[0].xRobots='noindex');reject(e=>{const p=e.publicArtifacts[0];p.rawHtml=p.rawHtml.replace('</head>','<meta name="googlebot-news" content="noindex"></head>');p.rawSha=hash(p.rawHtml);});reject(e=>{const p=e.publicArtifacts[0];p.rawHtml=p.rawHtml.replace('</head>','<meta http-equiv="X-Robots-Tag" content="noindex"></head>');p.rawSha=hash(p.rawHtml);});reject(e=>e.primarySource.firstSection='第二夜');
 reject(e=>e.task.receivedAt=dt(-900001));reject(e=>e.task.rawResponse.content[0].text='{}');
-const current={...task,revision:3,updatedAt:dt(-3500),recoveryRequired:false,executionClaim:{actor:'new-worker',runId:'new-run-01',claimedAt:dt(-3500),heartbeatAt:dt(-3500),expiresAt:dt(120*60000-3500)},history:[...task.history,{event:'worker_reclaimed',actor:'new-worker',at:dt(-3500),detail:'new-run-01 old-run-01'}]};
+const consistentCrawlerMutation=(e,meta)=>{
+ const p=e.build.pages[0],pub=e.publicArtifacts[0],file=e.build.files.find(f=>f.path==='people/rui/index.html');
+ p.beforeHtml=p.beforeHtml.replace('</head>',meta+'</head>');p.afterHtml=p.afterHtml.replace('</head>',meta+'</head>');
+ pub.rawHtml=p.beforeHtml;pub.rawSha=p.beforeSha=hash(p.beforeHtml);p.afterSha=hash(p.afterHtml);
+ file.beforeSha=p.beforeSha;file.afterSha=p.afterSha;
+ for(const [receipt,k] of [[e.build.beforeChecksums,'beforeSha'],[e.build.afterChecksums,'afterSha']])receipt.rawResponse.output=e.build.files.map(f=>f[k]+'  ./'+f.path).join('\n')+'\n';
+};
+for(const meta of ['<meta name="googlebot-news" content="noindex">','<meta http-equiv="X-Robots-Tag" content="noindex">','<meta name="unknowncrawler" content="none">']){
+ const e=structuredClone(evidence);consistentCrawlerMutation(e,meta);const q=pre(e);assert.equal(q.state,'blocked');assert.match(q.reason,/actual full DOM canonical and indexing unchanged/);
+}
+const current={...task,revision:3,updatedAt:dt(-3500),recoveryRequired:false,executionClaim:{actor:'new-worker',runId:'new-run-01',claimedAt:dt(-3500),heartbeatAt:dt(-3500),expiresAt:dt(120*60000-3500)},history:[...task.history,{event:'worker_reclaimed',actor:'new-worker',at:dt(-3500),detail:'Reclaimed stale/unleased in_progress work with run new-run-01; previous claim old-run-01. '}]};
 evidence.claim=raw({id:taskId,expectedRevision:2,actor:'new-worker',runId:'new-run-01',leaseMinutes:120},current,-3000);
 const baseObserved={note:'synthetic',noPriorDenialOrUncertainWrite:true},startedObs={...baseObserved,baseSha:B,paths:[P],transport:'prepared',verifiedCandidateBlobSha:blob(cand)};
 const input={evidence,task:current,claimRunId:'new-run-01',stage:'started',observed:startedObs};
@@ -76,7 +88,7 @@ assert.throws(()=>stage({...input,observed:{...startedObs,authorizedFreshDirectT
 assert.throws(()=>stage({...input,claimRunId:'old-run-01'}));
 assert.throws(()=>stage({...input,stage:'handoff_intent'}));
 const tampered=structuredClone(evidence);tampered.claim.rawResponse.structuredContent.targetUrls=[T[0]];refresh(tampered.claim);
-assert.throws(()=>stage({...input,evidence:tampered}));
+assert.throws(()=>stage({...input,evidence:tampered}));const wrongHistory=structuredClone(evidence);wrongHistory.claim.rawResponse.structuredContent.history[2].detail='Never reclaimed new-run-01 old-run-01';refresh(wrongHistory.claim);assert.throws(()=>stage({...input,evidence:wrongHistory}));
 const sleep=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
 function applied(before,request){
  sleep(3);const at=new Date().toISOString(),ttl=Date.parse(before.executionClaim.expiresAt)-Date.parse(before.executionClaim.heartbeatAt);
