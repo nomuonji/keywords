@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 export type PagesProject = {
   name: string;
   subdomain?: string;
@@ -205,7 +206,9 @@ export function aliasEnrichmentStillCurrent(initial:PublicationAttemptIdentity &
     &&initial.id===current.id&&initial.revision===current.revision&&initial.siteId===current.siteId
     &&initial.repo===current.repo&&initial.resultCommitSha===current.resultCommitSha
     &&JSON.stringify(initial.targetUrls)===JSON.stringify(current.targetUrls)
-    &&JSON.stringify(initial.deploymentVerification)===JSON.stringify(current.deploymentVerification);
+    // Firestore map field order is not stable between reads. Preserve exact
+    // semantic equality, including every field/value/type and array order.
+    &&isDeepStrictEqual(initial.deploymentVerification,current.deploymentVerification);
 }
 
 /** A paused or rebound site is not an eligible scheduled publication target.
