@@ -1200,6 +1200,45 @@ for(const bad of [
    deploymentVerification:{status:'verified',productionUrl:publicTarget('held'),deployedCommitSha:'c'.repeat(40),checkedAt:at,detail:'done'},
    history:[...history,{event:'worker_claimed',at:iso(now-1500),actor:'worker',detail:'claim'},{event:'delivery_merged',at:doneAt,actor:'worker',detail:'done'}]};
  assert.equal(get(await loader([done],currentRaw))?.rows[0].priorOperationUnresolved,false);
+ // A production old checkpoint used the valid explicit offset
+ // 2026-10-25T18:48:43+09:00 (writer datetime offset:true). Its CP
+ // had all nine expected keys and a single safe recorded source path.
+ // Reproduce that exact timestamp/shape with synthetic identities. It is
+ // still protected historical path evidence, not a completion receipt.
+ const offsetClock=(isoText:string,minutes:number)=>{
+   const total=Math.abs(minutes),sign=minutes<0?'-':'+',hh=String(Math.floor(total/60)).padStart(2,'0'),mm=String(total%60).padStart(2,'0');
+   return new Date(Date.parse(isoText)+minutes*60_000).toISOString().replace(/Z$/,sign+hh+':'+mm);
+ };
+ const whiteOakOffset='2026-10-25T18:48:43+09:00';
+ const whiteOakId='legacy-offset-white-oak';
+ const whiteOakCP={...doneCP,branch:'seo/'+whiteOakId,paths:['src/content/distilleries/white-oak.json'],updatedAt:whiteOakOffset};
+ const whiteOak={...done,id:whiteOakId,targetUrls:[publicTarget('white-oak')],gitOperationCheckpoint:whiteOakCP,
+   deliveryHandoff:{...merged,branch:whiteOakCP.branch},deploymentVerification:{...done.deploymentVerification,productionUrl:publicTarget('white-oak')}};
+ const beforeOffsetReads=readCalls,beforeOffsetAliases=aliasCalls,oldWhiteOak=JSON.stringify(whiteOak);
+ const keptOffset=await loader([whiteOak],currentRaw);assert.equal(keptOffset.status,'site_tasks_verified');
+ assert.equal(readCalls,beforeOffsetReads+1);assert.equal(aliasCalls,beforeOffsetAliases);assert.equal(JSON.stringify(whiteOak),oldWhiteOak);
+ const offsetRow=get(keptOffset)?.rows[0];assert.ok(offsetRow);assert.deepEqual(offsetRow.checkpoint,{state:'recorded',phase:'handed_off',paths:['src/content/distilleries/white-oak.json']});
+ assert.equal(offsetRow.priorOperationUnresolved,true);assert.equal(offsetRow.protectedScope,true);assert.equal(offsetRow.requiresPathProof,true);
+ assert.equal((keptOffset as any).sameTaskReclaimHints,undefined);assert.equal((keptOffset as any).claimLeaseDiagnostic?.total,0);assert.equal((keptOffset as any).claimLeaseDiagnostic?.unstartedExpiredLookup?.count,0);
+ // Preserve the old strict UTC completion test: replacing ONLY its
+ // checkpoint date with an offset-equivalent timestamp must not close it.
+ const sameInstant={...done,gitOperationCheckpoint:{...doneCP,updatedAt:offsetClock(doneCP.updatedAt,540)}};
+ const sameInstantResult=await loader([sameInstant],currentRaw);const sameInstantRow=get(sameInstantResult)?.rows[0];assert.ok(sameInstantRow);
+ assert.equal(Date.parse(sameInstant.gitOperationCheckpoint.updatedAt),Date.parse(doneCP.updatedAt));assert.equal(sameInstantRow.checkpoint.state,'recorded');
+ assert.equal(sameInstantRow.priorOperationUnresolved,true);assert.equal(sameInstantRow.protectedScope,true);assert.equal(sameInstantRow.requiresPathProof,true);
+ const normalDone=await loader([done],currentRaw);assert.equal(get(normalDone)?.rows[0].priorOperationUnresolved,false);
+ assert.deepEqual(sameInstantResult.activeReviewQueue,normalDone.activeReviewQueue);assert.deepEqual(sameInstantResult.scopedRepairQueue,normalDone.scopedRepairQueue);
+ for(const stamp of [whiteOakOffset,'2026-10-25T04:18:43-05:30','2026-10-25T09:48:43+00:00','2026-10-25T18:48:43.123456789+09:00']){
+   const r=await loader([{...whiteOak,gitOperationCheckpoint:{...whiteOakCP,updatedAt:stamp}}],currentRaw);
+   const row=get(r)?.rows[0];assert.ok(row,stamp);assert.equal(row.checkpoint.state,'recorded');assert.equal(row.protectedScope,true);assert.equal(row.priorOperationUnresolved,true);
+ }
+ const cpOffsetFuture=offsetClock(iso(now+1000),540),cpOffsetSubMsFuture=offsetClock(iso(now),540).replace('+09:00','999+09:00');
+ for(const stamp of ['2026-02-30T01:02:03+09:00','2026-10-25T24:00:00+09:00','2026-10-25T18:48:60+09:00','2026-10-25T18:48:43+24:00','2026-10-25T18:48:43+09:60','2026-10-25T18:48:43+0900','2026-10-25T18:48:43-00:00','2026-10-25T18:48:43.1234567890+09:00',cpOffsetFuture,cpOffsetSubMsFuture]){
+   const r=await loader([{...whiteOak,gitOperationCheckpoint:{...whiteOakCP,updatedAt:stamp}}],currentRaw);
+   assert.equal(get(r),null,stamp);assert.deepEqual((r as any).taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_checkpoint_shape'});
+ }
+ for(const checkpoint of [{...whiteOakCP,baseSha:'abc1234'},{...whiteOakCP,headSha:'abcd123'},{...whiteOakCP,branch:'seo/different'},{...whiteOakCP,paths:['../blocked']}])assert.equal(get(await loader([{...whiteOak,gitOperationCheckpoint:checkpoint}],currentRaw)),null);
+ console.log('Ownership checkpoint date: actual legacy explicit offset retained as protected path, strict UTC completion unchanged, equivalent offset completion blocked, malformed/future/short-SHA rejected; single query');
  const later={...done,history:[...done.history,{event:'git_operation_started',at,actor:'worker',detail:'new write'}]};
  assert.equal(get(await loader([later],currentRaw))?.rows[0].priorOperationUnresolved,true);
  assert.equal(get(await loader([later],currentRaw))?.rows[0].requiresPathProof,true);

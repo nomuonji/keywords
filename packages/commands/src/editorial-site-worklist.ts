@@ -730,6 +730,27 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   const sha=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{40}$/.test(v);
   const date=(v:unknown):v is string=>typeof v==='string'&&Date.parse(v)<=now&&
     (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(v)&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z')||canonicalObservationDate(v));
+  // The persisted checkpoint writer has always accepted offset-aware ISO
+  // timestamps. An otherwise exact old checkpoint with a valid explicit
+  // RFC3339 offset may retain its declared paths (not a proof of completed
+  // delivery). No raw timestamps are rewritten or silently rounded.
+  const checkpointDate=(v:unknown):boolean=>{
+    if(date(v))return true;
+    if(typeof v!=='string')return false;
+    const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?([+-])(\d{2}):(\d{2})$/.exec(v);
+    if(!m)return false;
+    const [,wall,fraction='',sign,hours,minutes]=m,hh=Number(hours),mm=Number(minutes);
+    // RFC3339 time-hour/minute bounds; -00:00 is the explicit unknown
+    // local offset convention, not positive evidence of a known offset.
+    if(hh>23||mm>59||sign==='-'&&hh===0&&mm===0)return false;
+    const local=wall+'.'+fraction.padEnd(3,'0').slice(0,3)+'Z';
+    const wallMs=Date.parse(local);
+    if(!Number.isFinite(wallMs)||new Date(wallMs).toISOString()!==local)return false; // no calendar/24h rollover
+    const instant=wallMs-(sign==='+'?1:-1)*(hh*60+mm)*60_000;
+    // Reject sub-millisecond future values at the last witnessed instant;
+    // the source's fractional precision and offset are kept as supplied.
+    return Date.parse(v)===instant&&instant<=now&&!(instant===now&&/[1-9]/.test(fraction.slice(3)));
+  };
   // Only explicitly typed, non-operation history can be treated as non-writing.
   // Unknown events/fields are legacy uncertainty, not absence of a prior write.
   const noWriteEvents=new Set(['ready','worker_claimed','cancelled_wrong_target','superseded_duplicate']);
@@ -781,7 +802,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         typeof cp.runId!=='string'||!cp.runId.trim()||!['prepared','verified_branch'].includes(cp.transport)||
         cp.branch!=='seo/'+taskId||!sha(cp.baseSha)||!(cp.headSha===null||sha(cp.headSha))||
         (cp.phase==='handoff_intent'||cp.phase==='handed_off')&&!sha(cp.headSha)||
-        typeof cp.detail!=='string'||!date(cp.updatedAt))return invalidOwnershipRow('ordinary_checkpoint_shape');
+        typeof cp.detail!=='string'||!checkpointDate(cp.updatedAt))return invalidOwnershipRow('ordinary_checkpoint_shape');
       checkpoint={state:'recorded',phase:cp.phase,paths:[...cp.paths]};
     }
     let claimState:OwnershipRow['claimState']='unknown';
@@ -817,7 +838,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // any new claim permission is exported.
     const h=t.deliveryHandoff,v=t.deploymentVerification;
     const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
-      !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&
+      !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
       date(h.updatedAt)&&date(h.handedOffAt)&&Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
       present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
