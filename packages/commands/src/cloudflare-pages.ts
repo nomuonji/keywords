@@ -110,7 +110,9 @@ async function cloudflare<T>(path: string, init: RequestInit = {}): Promise<Clou
       ...(init.headers ?? {})
     }
   });
+  if(init.signal?.aborted){try{void response.body?.cancel().catch(()=>{});}catch{}init.signal.throwIfAborted();}
   const body = await response.json().catch(() => null) as CloudflareEnvelope<T> | null;
+  init.signal?.throwIfAborted();
   if (!response.ok || body?.success === false) {
     const detail = body?.errors?.map(item => item.message || String(item.code ?? '')).filter(Boolean).join('; ');
     throw new Error(`Cloudflare API request failed (${response.status})${detail ? `: ${detail}` : ''}`);
