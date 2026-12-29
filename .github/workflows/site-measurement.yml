@@ -35,10 +35,10 @@ on:
       - 'packages/commands/src/seo-planning-digest-refresh.ts'
       - 'scripts/site-measurement-batch.ts'
   schedule:
-    # Once per day, off the top of the hour: 15:23 UTC = 00:23 JST.
-    # Leave two more hours before the unchanged UTC editorial allocation boundary.
+    # Once per day, off the top of the hour: 11:23 UTC = 20:23 JST.
+    # Leave 757 minutes before the unchanged UTC editorial allocation boundary.
     # GitHub may still postpone or omit a scheduled event.
-    - cron: '23 15 * * *'
+    - cron: '23 11 * * *'
 permissions:
   contents: read
   id-token: write # short-lived GitHub OIDC; only the trusted main workflow can invoke fixed Portal triage

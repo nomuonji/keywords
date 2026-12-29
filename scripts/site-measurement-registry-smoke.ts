@@ -50,7 +50,7 @@ console.log('site measurement registry smoke passed: dynamic sites, preserved bi
 const workflow=readFileSync(new URL('../.github/workflows/site-measurement.yml',import.meta.url),'utf8');
 const cronLines=workflow.match(/^\s*- cron: '[^'\n]+'$/gm)??[];
 assert.equal(cronLines.length,1);
-assert.equal(cronLines[0].trim(),"- cron: '23 15 * * *'");
+assert.equal(cronLines[0].trim(),"- cron: '23 11 * * *'");
 const scheduled=workflow.match(/^  schedule:\n([\s\S]*?)(?=^\S)/m);
 assert.ok(scheduled?.[1].includes(cronLines[0].trim()));
 const editorial=workflow.match(/^      - name: Prepare public editorial review queue across active sites\n([\s\S]*?)(?=^      - name:)/m);
@@ -99,6 +99,19 @@ assert.match(batch,/if\(process\.env\.GITHUB_EVENT_NAME==='workflow_dispatch'&&e
 
 assert.match(editorial[1],/^        run: npx tsx scripts\/editorial-public-triage-batch\.ts$/m);
 assert.match(workflow,/^concurrency:\n  group: site-measurement\n  cancel-in-progress: false$/m);
-const cronMinute=15*60+23;
-assert.equal(24*60-cronMinute,517); // 120 additional minutes before UTC rollover
-console.log('site measurement schedule smoke passed: one daily off-hour trigger, two-hour additional UTC allocation margin and owner-only explicit advancement, unchanged daily admission');
+const cronMatch=cronLines[0].match(/- cron: '(\d+) (\d+) \* \* \*'/);
+assert.ok(cronMatch);
+const cronMinute=Number(cronMatch[2])*60+Number(cronMatch[1]);
+assert.equal(24*60-cronMinute,757); // 240 minutes more than the 15:23 slot
+// The actual Dec 28 event arrived after 531m10s. Model that observed delay
+// against each nominal slot; this does not predict future GitHub delivery.
+const observedDelay=Date.parse('2026-12-29T00:14:10Z')-Date.parse('2026-12-28T15:23:00Z');
+assert.equal(observedDelay,531*60_000+10_000);
+assert.equal((24*60-cronMinute)*60_000-observedDelay,(225*60+50)*1000);
+for(const resetHourUTC of [7,8]){ // Pacific daylight/standard midnight
+  assert.ok(cronMinute-resetHourUTC*60>=3*60,'leave time after the approximate Firestore free reset');
+}
+const controller=readFileSync(new URL('../.github/workflows/seo-delivery-controller.yml',import.meta.url),'utf8');
+assert.match(controller,/^    - cron: '17 \*\/2 \* \* \*'$/m);
+assert.equal((cronMinute-17)%120,66); // after prior sweep; 54 min before next
+console.log('site measurement schedule smoke passed: one daily off-hour trigger, 757-minute UTC lead, existing quota, dispatch and concurrency guards');
