@@ -1035,9 +1035,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
           if(checked.length!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
           else try{
             const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime);
-            if(built&&'version' in built)ownership=built;
-            else if(built?.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
-            else ownershipDiagnostic={reason:built?.reason??'row_invalid',validatedDocCount};
+            if(built===null)ownershipDiagnostic={reason:'row_invalid',validatedDocCount};
+            else if('version' in built)ownership=built;
+            else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
+            else ownershipDiagnostic={reason:built.reason,validatedDocCount};
           }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
         }
       }else if(resolveLiveAlias)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
