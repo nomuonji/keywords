@@ -374,6 +374,33 @@ async function queryByField(collection: string, fieldPath: string, expected: unk
   return queryByEqualities(collection, [[fieldPath, expected]], limit);
 }
 
+// REST RunQuery can finish with a control row, optionally carrying readTime.
+// This guard requests neither an offset, transaction nor explain metrics.
+// Accept only complete, typed document/progress responses for this query.
+function strictPendingOptimizationDocuments(result: unknown): any[] {
+  const invalid = () => { throw new Error('Invalid pending optimization query response'); };
+  if (!Array.isArray(result) || !result.length) return invalid();
+  const documents: any[] = [];
+  let hasReadTime = false;
+  for (let index = 0; index < result.length; index++) {
+    const row = result[index];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        Object.keys(row).some(key => !['document', 'readTime', 'skippedResults', 'done'].includes(key))) return invalid();
+    if ('done' in row && (row.done !== true || index !== result.length - 1)) return invalid();
+    if ('skippedResults' in row && row.skippedResults !== 0) return invalid();
+    const validTime = 'readTime' in row && isoTime.safeParse(row.readTime).success && Number.isFinite(Date.parse(row.readTime));
+    if ('readTime' in row && !validTime) return invalid();
+    hasReadTime ||= validTime;
+    if ('document' in row) {
+      if (!row.document || typeof row.document !== 'object' || Array.isArray(row.document) || !validTime) return invalid();
+      documents.push(row.document);
+    } else if (!validTime && row.done !== true) return invalid();
+  }
+  // An empty answer still requires the documented readTime witness.
+  if (!hasReadTime) return invalid();
+  return documents;
+}
+
 async function queryByEqualities(collection: string, matches: Array<[string, unknown]>, limit = 500, strictResult = false) {
   const filters = matches.map(([fieldPath, expected]) => ({
     fieldFilter: { field: { fieldPath }, op: 'EQUAL', value: field(expected) }
@@ -386,13 +413,7 @@ async function queryByEqualities(collection: string, matches: Array<[string, unk
     where: filters.length === 1 ? filters[0] : { compositeFilter: { op: 'AND', filters } },
     limit: Math.max(1, Math.min(limit, 1000))
   } }) });
-  if (strictResult) {
-    try {
-      if (Array.isArray(result) && result.at(-1)?.done === false) throw new Error('Incomplete query response');
-      return extractVerifiedReleaseDocuments(result);
-    }
-    catch { throw new Error('Invalid pending optimization query response'); }
-  }
+  if (strictResult) return strictPendingOptimizationDocuments(result);
   return (Array.isArray(result) ? result : []).flatMap((row: any) => row.document ? [row.document] : []);
 }
 
