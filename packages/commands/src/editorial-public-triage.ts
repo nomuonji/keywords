@@ -1633,15 +1633,17 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const p=synchronized.receipt.payload,candidate=p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3?s.completeArticle:s;
             if(!candidate){stages.push({kind:'local',outcome:{kind:'render_miss',url:u,failure:'extractor_unavailable_or_insufficient_visible_text'}});continue;}
             if(signedReceiptMatchesCurrentSample(synchronized.receipt,{siteId:p.siteId,repository:p.repository,canonicalUrl:u,bodyExtractorVersion:requiredPublicExtractorVersion(u)??null},candidate)){
-              const canonicalPolicy=old&&q?verifiedNativeReceiptPolicy(q,old,at):null;
-              if(canonicalPolicy===p.samplePolicyVersion&&old?.fullSha===p.fullSha&&old.excerptSha===p.excerptSha){
+              const originalQs=rawOldQueue.filter(r=>canonicalKey(r.url)===key),originalVs=rawOldVisits.filter(v=>v.key===key),
+                rawUnique=originalQs.length===1&&originalVs.length===1;
+              const canonicalPolicy=rawUnique?verifiedNativeReceiptPolicy(originalQs[0],originalVs[0],at):null;
+              if(canonicalPolicy===p.samplePolicyVersion&&originalVs[0]?.fullSha===p.fullSha&&originalVs[0].excerptSha===p.excerptSha&&old?.fullSha===p.fullSha&&q?.excerptSha===p.excerptSha){
                 // A pre-existing formal same-version receipt wins. Never
                 // replace or count a second grade for identical native input.
                 changedSignedUrls.add(u);
                 stages.push({kind:'local',outcome:{kind:'reuse',sample:{...s,...candidate},policy:p.samplePolicyVersion}});continue;
               }
               const sameBodyMigration=old?.fullSha===p.fullSha&&old.excerptSha!==p.excerptSha;
-              if(!signedObservationReusable(synchronized,q,old,at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
+              if(!(rawUnique||originalQs.length===0&&originalVs.length===0)||!signedObservationReusable(synchronized,originalQs[0],originalVs[0],at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
                 stages.push({kind:'local',outcome:{kind:'signed_hold',sample:{...s,...candidate}}});continue;
               }
               stages.push({kind:'local',outcome:{kind:'signed_reuse',sample:{...s,...candidate},observation:synchronized}});continue;

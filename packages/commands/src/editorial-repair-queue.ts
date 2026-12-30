@@ -435,7 +435,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       else if(Number.isFinite(released)&&released!>visited)reason='release_after_observation';
       else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&(!e.heldLookupComplete||inventoryStale||newSignedKeys.has(key)))reason='hold_lookup_incomplete';
     }else if(inventoryStale)reason='not_in_observed_inventory';
-    else if(signedAffected.has(q.url))reason='public_text_unverified';
+    else if(signedAffected.has(q.url)&&!(scoped&&identityPolicy!==null&&visited>Date.parse(scoped.observedAt)))reason='public_text_unverified';
     else if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
     else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;
     else if (requiredExtractorVersion&&(q.bodyExtractorVersion!==requiredExtractorVersion||v?.bodyExtractorVersion!==requiredExtractorVersion)) reason = 'public_text_unverified';

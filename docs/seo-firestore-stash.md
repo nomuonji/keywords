@@ -73,7 +73,11 @@ Operator の `seo_editorial_recheck_hints_save` へ渡せる。
 Task/hold/refusal、正規 sitemap、current rendered text、無料 native 予算、同版 receipt
 再利用、digest CAS を省略しない。正式な current body の観測と同版照合ができた
 hint だけ同じ CAS で除去する。別本文・取得失敗・同版未確認は保留し、
-hint のために繰り返し即時再採点しない。正式 Clef 不合格なら通常の改稿に進み、
+hint のために繰り返し即時再採点しない。既存の日次 run は、既に取得した
+digest・完全 sitemap から hint の pending/due 件数だけを同じ portfolio receipt に残す。
+次回の日次ではその件数に基づき既存の bonus cohort を優先できるが、元の
+rotation・最大2 scope/200 docs・最初の site の通常機会は維持する。件数は
+前回の観測であり正式 Clef 合格数や live queue ではない。正式 Clef 不合格なら通常の改稿に進み、
 正式合格なら旧 PR を作り直さない。公開済みの旧 delivery 記録の検証は上記の
 reconciliation と別の完了条件である。
 

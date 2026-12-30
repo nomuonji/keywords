@@ -1,4 +1,5 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
+import { knownSamplePolicy } from './editorial-sample-policy.js';
 
 export const PUBLIC_CLEF_RECEIPT_VERSION='my46-public-clef-receipt-v1';
 export const PUBLIC_CLEF_RECEIPT_ISSUER='my-portal:editorial_quality_check';
@@ -153,22 +154,22 @@ export function signedOverlayState(raw:unknown,keys:PublicClefKeyring|null,now=D
 /** Validate the original historical row identity before an overlay can
  * replace the grade. Both missing is a distinct, writer-proved sitemap lane;
  * a half row or malformed old timestamp cannot masquerade as that lane. */
-export function signedOriginalScope(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string}|undefined):boolean{
+export function signedOriginalScope(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined):boolean{
  if(o.scopeKind==='current_sitemap')return !q&&!visit;
- if(!q||!visit||q.url!==o.receipt.payload.canonicalUrl||!hex(q.excerptSha)||!hex(visit.excerptSha)||!hex(visit.fullSha)||q.excerptSha!==visit.excerptSha)return false;
+ if(!q||!visit||q.url!==o.receipt.payload.canonicalUrl||!hex(q.excerptSha)||!hex(visit.excerptSha)||!hex(visit.fullSha)||q.excerptSha!==visit.excerptSha||knownSamplePolicy(q.samplePolicyVersion)===null||knownSamplePolicy(q.samplePolicyVersion)!==knownSamplePolicy(visit.samplePolicyVersion)||(q.bodyExtractorVersion??null)!==(visit.bodyExtractorVersion??null))return false;
  const qAt=instant(q.observedAt),vAt=instant(visit.at),observed=instant(o.observedAt);
  return Number.isFinite(qAt)&&Number.isFinite(vAt)&&qAt<=vAt&&vAt<=observed;
 }
-export function currentSignedObservation(o:SignedPublicObservation|undefined,q:{url:string;observedAt?:string;excerptSha?:string}|undefined,visit:{at?:string;unavailable?:boolean;excerptSha?:string;fullSha?:string}|undefined,now:number):boolean{
+export function currentSignedObservation(o:SignedPublicObservation|undefined,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;unavailable?:boolean;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,now:number):boolean{
  if(!o||!signedOriginalScope(o,q,visit))return false;
  const observed=instant(o.observedAt);
- return observed<=now&&now-observed<2*86400000;
+ return observed<=now&&now-observed<2*86400000&&now-instant(o.receipt.payload.scoredAt)<=MAX_AGE;
 }
 /** The normal writer has freshly fetched the exact current sample again.
  * Local reuse may renew its observation time without native spend but never
  * override a later raw grade/attempt or an incompatible V3→V1 downgrade. */
-export function signedObservationReusable(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;lastNativeAttempt?:unknown}|undefined,now:number):boolean{
- if(!signedOriginalScope(o,q,visit)||now-instant(o.observedAt)>MAX_AGE||now<instant(o.observedAt))return false;
+export function signedObservationReusable(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string;lastNativeAttempt?:unknown}|undefined,now:number):boolean{
+ if(!signedOriginalScope(o,q,visit)||now-instant(o.observedAt)>MAX_AGE||now-instant(o.receipt.payload.scoredAt)>MAX_AGE||now<instant(o.observedAt))return false;
  if(visit?.lastNativeAttempt!==undefined)return false;
  if(o.receipt.payload.samplePolicyVersion===V1&&(q?.samplePolicyVersion===V3||visit?.samplePolicyVersion===V3))return false;
  return true;
