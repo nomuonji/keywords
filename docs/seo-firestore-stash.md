@@ -60,6 +60,23 @@ merge、元 blob、公開本文 SHA、対応する採点値、デプロイ証拠
 plan はネットワーク検証や書き込みを実行しない。proofs の真偽は入力者が確認する。
 既存 Task の確定には最新の正規 API 読戻しが必要になる。
 
+## 現行公開本文の正式観測を優先する（旧 Task の復元とは別）
+
+旧 Page の本文 SHA / Clef 点数をそのまま公式 digest に書き戻さない。現在の
+品質判断のため、正式 grade が未確認の旧 stash URL はサイトごとに既存 Sites
+Operator の `seo_editorial_recheck_hints_save` へ渡せる。
+`siteId`・`repository`・`origin` は現行の active registry と一致させ、
+`targets` は最大64件の `{url, expectedBodySha?}`。同じ canonical URL を
+重複投入しない。旧 SHA は本文照合にのみ使い、old score を渡さない。
+
+これは既存の daily editorial allocation の選択順だけを変える。既存の
+Task/hold/refusal、正規 sitemap、current rendered text、無料 native 予算、同版 receipt
+再利用、digest CAS を省略しない。正式な current body の観測と同版照合ができた
+hint だけ同じ CAS で除去する。別本文・取得失敗・同版未確認は保留し、
+hint のために繰り返し即時再採点しない。正式 Clef 不合格なら通常の改稿に進み、
+正式合格なら旧 PR を作り直さない。公開済みの旧 delivery 記録の検証は上記の
+reconciliation と別の完了条件である。
+
 ## テスト
 
     node --test scripts/seo-firestore-stash.test.mjs

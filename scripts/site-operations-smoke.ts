@@ -1176,7 +1176,7 @@ try {
     return (await response.json() as any).result;
   };
   const listing = await call('tools/list', {});
-  assert.equal(listing.tools.length, 57);
+  assert.equal(listing.tools.length, 58);
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'seo_editorial_candidate_review'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_agent_context'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_get'));
@@ -1220,6 +1220,7 @@ try {
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_query_opportunities'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_planning_digest_get'));
    assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_portfolio_receipt_get'));
+   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_recheck_hints_save'));
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_save'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_list'));
   const createTaskTool = listing.tools.find((tool: any) => tool.name === 'seo_task_create');
@@ -1431,7 +1432,7 @@ try {
   assert.equal(portfolioReceipt.structuredContent.reason, 'receipt_not_found');
 
   const oauthStatus = await call('tools/call', { name: 'remote_sites_status', arguments: {} }, signedAccess);
-  assert.equal(oauthStatus.structuredContent.serverVersion, '0.26.0');
+  assert.equal(oauthStatus.structuredContent.serverVersion, '0.27.0');
   assert.equal(oauthStatus.structuredContent.evaluationRegistry.version, '1.3.0');
 
   // Neither common credential identifies a Manager. Keep the writer absent

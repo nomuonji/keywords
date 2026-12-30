@@ -4,7 +4,7 @@ import { remoteSitesStatus } from '../packages/commands/src/remote-site-operatio
 import { SITES_MCP_SERVER_VERSION, SITES_MCP_TOOL_NAMES } from '../api/sites-mcp-contract.js';
 
 const status: any = remoteSitesStatus();
-assert.equal(SITES_MCP_SERVER_VERSION, '0.26.0');
+assert.equal(SITES_MCP_SERVER_VERSION, '0.27.0');
 assert.equal(SITES_MCP_TOOL_NAMES.includes('site_metric_snapshot_save' as any), false, 'legacy metric snapshot writes must not be public MCP');
 assert.equal(SITES_MCP_TOOL_NAMES.includes('site_metric_snapshot_list' as any), true, 'legacy read compatibility remains available');
 assert.equal(status.analyticsStoragePolicy.durableAnalytics, 'seoPlanningDigests/{siteId}');
@@ -39,6 +39,8 @@ for (const writer of [refresh, triageBatch]) {
 }
 assert.match(refresh, /editorialTriage: _triage, editorialSourceScan: _source, \.\.\.analyticsPatch/);
 assert.match(refresh, /scanEditorial && editorialSourceScan \? \{ editorialSourceScan \}/);
-assert.match(triageBatch, /const patch=doc\?\{editorialTriage:result,\.\.\.\(source\?\{editorialSourceScan:source\}:\{\}\)\}/);
+assert.match(triageBatch, /const patch=doc\?\{editorialTriage:result,\.\.\.hintPatch,\.\.\.\(source\?\{editorialSourceScan:source\}:\{\}\)\}/);
+assert.match(triageBatch, /const hintPatch=nextHints&&JSON\.stringify\(nextHints\)!==JSON\.stringify\(hints\)\?\{\[EDITORIAL_RECHECK_HINT_FIELD\]:nextHints\}:\{\}/);
+assert.doesNotMatch(refresh, /editorialRecheckHints|EDITORIAL_RECHECK_HINT_FIELD/);
 
 console.log('site analytics storage smoke passed: one durable site digest, no durable URL analytics, legacy snapshot reads only, indexation cache kept separate');

@@ -368,6 +368,26 @@ export async function firestoreEditorialCohortReadOnce(query:unknown,signal:Abor
   return {response,expectedParent};
 }
 
+// Existing authenticated editorial hint writer only. A lost PATCH reply
+// cannot be replayed: even transient 429/503 or redirect consumes one attempt.
+// The caller validates registry identity, bounded hint schema and encoded
+// digest capacity; this transport admits only those two point GETs and the
+// one field-masked CAS, never a query or arbitrary document patch.
+export async function firestoreEditorialRecheckHintOnce(siteId:string,stage:'registry'|'digest'|'save',signal:AbortSignal,patch?:{expectedUpdateTime:string;hints:unknown}) {
+  if(!/^[a-zA-Z0-9_-]{1,100}$/.test(siteId)||!['registry','digest','save'].includes(stage))throw Error('not_editorial_recheck_hint_operation');
+  let path=(stage==='registry'?'/sites/':'/seoPlanningDigests/')+siteId;
+  let init:RequestInit={redirect:'error'};
+  if(stage==='save'){
+    if(!patch||Object.keys(patch).length!==2||!Object.hasOwn(patch,'expectedUpdateTime')||!Object.hasOwn(patch,'hints')||
+      typeof patch.expectedUpdateTime!=='string'||!Number.isFinite(Date.parse(patch.expectedUpdateTime)))throw Error('not_editorial_recheck_hint_cas');
+    path+='?updateMask.fieldPaths=editorialRecheckHints&currentDocument.updateTime='+encodeURIComponent(patch.expectedUpdateTime);
+    init={method:'PATCH',redirect:'error',body:JSON.stringify({fields:{editorialRecheckHints:field(patch.hints)}})};
+  }else if(patch!==undefined)throw Error('not_editorial_recheck_hint_read');
+  signal.throwIfAborted();
+  const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal,0);
+  signal.throwIfAborted();return result;
+}
+
 export function field(value: unknown): any {
   if (value === null || value === undefined) return { nullValue: null };
   if (typeof value === 'string') return { stringValue: value };
