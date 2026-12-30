@@ -58,6 +58,9 @@ const reusedResult=await reused.run([url],initial,{...complete,recheckHints:same
 assert.deepEqual(reused.fetched,[url]);assert.equal(reused.requests.length,0);assert.equal(reusedResult.reused,1);
 assert.deepEqual(settleEditorialRecheckHints(same,reusedResult,reused.observed,canonicalKey,initial,reused.fresh).targets,[]);
 assert.equal(settleEditorialRecheckHints(same,reusedResult,new Map(),canonicalKey,initial,reused.fresh).targets.length,1);
+for(const capturedAt of ['2026-12-31T12:00:00.000Z','2026-12-29T21:00:00.000+09:00','2026-12-29 12:00:00Z','2026-12-29T12:00:00Z']){
+ assert.equal(settleEditorialRecheckHints(same,reusedResult,reused.observed,canonicalKey,{...initial,capturedAt},reused.fresh).targets.length,1);
+}
 const duplicateV3=structuredClone(initial);duplicateV3.visits!.push(duplicateV3.visits![0]);
 assert.equal(settleEditorialRecheckHints(same,reusedResult,reused.observed,canonicalKey,duplicateV3,reused.fresh).targets.length,1);
 const legacy=fixture(before,()=>html(url),.14,false),legacyPrior=await legacy.run([url]);
