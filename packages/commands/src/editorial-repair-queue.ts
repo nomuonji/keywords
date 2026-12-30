@@ -1,5 +1,6 @@
 import { publicClefKeys, signedOverlayState, signedOverlayMatchesScope, observationToNativeRows, currentSignedObservation } from './editorial-signed-public-observation.js';
 import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
+import {legacyOwnerObservations,currentLegacyOwnerObservation} from './editorial-legacy-public-observation.js';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { validNativeSampleReceipt } from './editorial-staged-prefix.js';
 
@@ -259,6 +260,7 @@ type Routing = {
   evidenceCoverage: RoutingEvidenceCoverage | null;
   samplePolicyBreakdown: SamplePolicyBreakdown | null;
   signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number;heldNewInventoryEvidence:number};
+  legacyOwnerCurrent?:{status:'observed'|'unavailable';legacy_owner_pass_current:number;legacy_owner_fail_current:number;held:number;other:number;passUrls:string[]};
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -369,10 +371,13 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   const signedRaw=(raw as EditorialTriage&{signedPublicObservations?:unknown}).signedPublicObservations;
   const signedState=signedOverlayState(signedRaw,signedRaw===undefined?null:publicClefKeys(),now);
   if(signedState.kind==='malformed'||signedState.kind!=='empty'&&!signedOverlayMatchesScope(signedState,(raw as any).signedPublicScope))return unknown;
+  const legacyRaw=raw.legacyPublicObservations,legacy=legacyOwnerObservations(legacyRaw,now);
   const inventoryStale=now-captured>2*DAY;
-  if(inventoryStale&&signedState.kind!=='verified')return unknown;
+  if(inventoryStale&&signedState.kind!=='verified'&&!legacy?.length)return unknown;
   const signedByUrl=new Map(signedState.observations.map(o=>[o.receipt.payload.canonicalUrl,o]));
   const signedAffected=new Set(signedState.affectedUrls);
+  const legacyByUrl=new Map((legacy??[]).map(o=>[o.record.canonicalUrl,o]));
+  const legacyPassUrls:string[]=[];let legacyFails=0,legacyHeld=0,legacyOther=0;
   let signedCurrent=0,latestSignedAt:string|null=null,signedNewInventory=0,signedNewInventoryFail=0;
   // A fresh signed first observation may have no historical q or visit.
   // It is independent per-URL evidence, not a rewrite of old aggregate
@@ -395,6 +400,15 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
    }
    newSignedKeys.add(key);return [observationToNativeRows(o,key).q];
   });
+  // Legacy owner records are current quality observations, never native pass
+  // receipts. First sitemap observations cannot consume opaque held counts.
+  for(const o of legacy??[]){
+    const u=o.record.canonicalUrl,key=keyForUrl(u);
+    if(!key||rawKeys.has(key))continue;
+    if(signedAffected.has(u)||!currentLegacyOwnerObservation(o,undefined,visits.get(key),now)){legacyOther++;continue;}
+    if(unscoredHoldUncertain||signedManualHolds?.has(key)||held.has(key)){legacyHeld++;continue;}
+    if(o.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)legacyPassUrls.push(u);else legacyFails++;
+  }
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
   let recheck = e.unscoredInInventory, clefPassCurrent = 0;
   let samplePolicyVerifiable=true;
@@ -405,8 +419,16 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     const key = keyForUrl(q.url);
     if (!key || seen.has(key)) return unknown;
     seen.add(key);
-    if (held.has(key)) continue;
-    let v = visits.get(key);
+    const ownerLegacy=legacyByUrl.get(q.url),vOriginal=visits.get(key);
+    const ownerCurrent=ownerLegacy&&!duplicateVisitKeys.has(key)&&!signedAffected.has(q.url)&&currentLegacyOwnerObservation(ownerLegacy,q,vOriginal,now);
+    if(held.has(key)||ownerCurrent&&signedManualHolds?.has(key)){if(ownerCurrent)legacyHeld++;continue;}
+    if(ownerLegacy){
+      if(!ownerCurrent)legacyOther++;
+      else if(!e.heldLookupComplete||!signedManualHolds){legacyHeld++;}
+      else if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK){legacyPassUrls.push(q.url);continue;}
+      else legacyFails++;
+    }
+    let v = vOriginal;
     const scoped=signedByUrl.get(q.url);
     const signed=!duplicateVisitKeys.has(key)&&currentSignedObservation(scoped,newSignedKeys.has(key)?undefined:q,v,now)?scoped:undefined;
     // Keep the actual remembered release observation, never synthesize a
@@ -491,10 +513,11 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   activeReviewQueue.sort((a,b) => b.valueRisk-a.valueRisk || a.url.localeCompare(b.url));
   return {
     ...head, capturedAt: e.capturedAt,
-    coverage: recheck > 0 || e.heldInScope > 0 || !e.inventoryComplete || !e.heldLookupComplete || !e.releaseLookupComplete || signedState.kind!=='empty' ? 'partial' : 'sampled',
+    coverage: recheck > 0 || e.heldInScope > 0 || !e.inventoryComplete || !e.heldLookupComplete || !e.releaseLookupComplete || signedState.kind!=='empty'||legacyRaw!==undefined ? 'partial' : 'sampled',
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
     activeReviewQueue, recheckSample, recheckEvidence, samplePolicyBreakdown:samplePolicyVerifiable?samplePolicyBreakdown:null,
     evidenceCoverage:{inventoryComplete:!inventoryStale&&e.inventoryComplete,heldLookupComplete:!inventoryStale&&e.heldLookupComplete,releaseLookupComplete:!inventoryStale&&e.releaseLookupComplete},
+    ...(legacyRaw!==undefined?{legacyOwnerCurrent:{status:legacy?'observed':'unavailable',legacy_owner_pass_current:legacyPassUrls.length,legacy_owner_fail_current:legacyFails,held:legacyHeld,other:legacyOther,passUrls:legacyPassUrls}}:{}),
     ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt,newInventory:signedNewInventory,newInventoryFail:signedNewInventoryFail,heldNewInventoryEvidence}}:{}) ,
   };
 }

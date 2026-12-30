@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { LEGACY_OWNER_KIND,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
 // Vercel serverless tracing compiles relative workspace source as .js; a
 // package-export .ts target is absent from the production function bundle.
 import { fetchSitemapUrls } from '../../research/src/sitemap.js';
@@ -35,30 +36,117 @@ async function boundedHtml(response:Response):Promise<string>{
  finally{await reader.cancel().catch(()=>{});}
  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
 }
-export async function currentSignedPublicSample(receipt:SignedPublicClefReceipt,site:Site,fetcher:typeof fetch=fetch){
- const p=receipt.payload,u=p.canonicalUrl,origin=new URL(site.productionUrl).origin;
+type PublicSampleScope=Pick<SignedPublicClefReceipt['payload'],'siteId'|'repository'|'canonicalUrl'|'samplePolicyVersion'|'bodyExtractorVersion'>;
+async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof fetch){
+ const u=p.canonicalUrl,origin=new URL(site.productionUrl).origin;
  if(site.status!=='active'||site.id!==p.siteId||site.repository!==p.repository||nativeCohortOrigin(site)!=='supported'||
-   publicArticleUrl(u,origin)!==u||articleRoute(u)==='utility'||p.bodyExtractorVersion!==(requiredPublicExtractorVersion(u)??null))return false;
+   publicArticleUrl(u,origin)!==u||articleRoute(u)==='utility'||p.bodyExtractorVersion!==(requiredPublicExtractorVersion(u)??null))return null;
  const path=decodeURIComponent(new URL(u).pathname);
- if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path))return false;
+ if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path))return null;
  try{
   const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(10_000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
-  if(response.status!==200||response.url!==u||!response.headers.get('content-type')?.includes('text/html')||signedPublicNoindex(response.headers.get('x-robots-tag')??''))return false;
+  if(response.status!==200||response.url!==u||!response.headers.get('content-type')?.includes('text/html')||signedPublicNoindex(response.headers.get('x-robots-tag')??''))return null;
   const html=await boundedHtml(response);
-  if(!signedPublicHtmlIdentity(html,u,p.bodyExtractorVersion))return false;
-  const sample=finalDraftSample(u,origin,html,p.samplePolicyVersion);
-  return signedReceiptMatchesCurrentSample(receipt,{siteId:site.id,repository:site.repository!,canonicalUrl:u,bodyExtractorVersion:requiredPublicExtractorVersion(u)??null},sample);
- }catch{return false;}
+  if(!signedPublicHtmlIdentity(html,u,p.bodyExtractorVersion))return null;
+  return finalDraftSample(u,origin,html,p.samplePolicyVersion);
+ }catch{return null;}
+}
+export async function currentSignedPublicSample(receipt:SignedPublicClefReceipt,site:Site,fetcher:typeof fetch=fetch){
+ const p=receipt.payload,sample=await currentPublicSample(p,site,fetcher);
+ return signedReceiptMatchesCurrentSample(receipt,{siteId:site.id,repository:site.repository!,canonicalUrl:p.canonicalUrl,bodyExtractorVersion:requiredPublicExtractorVersion(p.canonicalUrl)??null},sample);
 }
 const result=(r:SignedPublicClefReceipt,status:Result['status'],reason?:string):Result=>({receiptId:r.payload.receiptId,url:r.payload.canonicalUrl,status,...(reason?{reason}:{})});
 /** Current signed observations are not Task claims, delivery steps or
  * publication receipts. Preserve one exact site digest and one site CAS.
  * Private test dependency seam; the authenticated public tool supplies only
  * its strict input, never keys/reader/writer/fetcher. */
-export function createSignedPublicObservationsWriter(deps:{keys:()=>PublicClefKeyring|null;site:(id:string)=>Promise<Site>;get:(id:string)=>Promise<any>;save:(id:string,triage:any,updateTime:string)=>Promise<any>;expectedName:(id:string)=>string;fetcher:typeof fetch;clock:()=>number;inventory:(origin:string)=>Promise<Inventory>}){
+type WriterDeps={keys:()=>PublicClefKeyring|null;site:(id:string)=>Promise<Site>;get:(id:string)=>Promise<any>;save:(id:string,triage:any,updateTime:string)=>Promise<any>;expectedName:(id:string)=>string;fetcher:typeof fetch;clock:()=>number;inventory:(origin:string)=>Promise<Inventory>};
+
+/** Same canonical owner writer / site digest CAS. Explicitly separate
+ * unsigned owner archive observations; never mint a native or signed grade. */
+async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknown[]},deps:WriterDeps,started:number){
+ const parsed=args.receipts.map(r=>legacyOwnerRecord(r,started));
+ if(parsed.some(r=>!r||r.siteId!==args.siteId))throw Error('Invalid or mixed legacy owner Clef record batch');
+ const incoming=parsed as LegacyOwnerRecord[];
+ if(new Set(incoming.map(r=>r.canonicalUrl)).size!==incoming.length)throw Error('Duplicate legacy owner URL');
+ const site=await deps.site(args.siteId),origin=new URL(site.productionUrl).origin;
+ if(site.id!==args.siteId||site.status!=='active'||nativeCohortOrigin(site)!=='supported'||incoming.some(r=>r.repository!==site.repository||publicArticleUrl(r.canonicalUrl,origin)!==r.canonicalUrl))
+  throw Error('Legacy owner site scope mismatch');
+ const doc=await deps.get(args.siteId);
+ if(doc?.name!==deps.expectedName(args.siteId)||!stamp(doc.updateTime))throw Error('Canonical site digest identity/version unavailable');
+ const data=decode(doc),triage=data.editorialTriage;
+ if(data.siteId!==site.id||data.repository!==site.repository||data.productionUrl!==site.productionUrl||!obj(triage)||!Array.isArray(triage.queue)||!Array.isArray(triage.visits)||!stamp(triage.capturedAt))
+  throw Error('Canonical site editorial digest unavailable');
+ const prior=legacyOwnerObservations(triage.legacyPublicObservations,started);
+ if(!prior||!legacyOwnerScopeMatches(prior,{siteId:site.id,repository:site.repository!,origin}))throw Error('Prior legacy owner records malformed or foreign');
+ const signedState=signedOverlayState(triage.signedPublicObservations,triage.signedPublicObservations===undefined?null:deps.keys(),started);
+ if(signedState.kind==='malformed')throw Error('Existing signed observation scope unavailable');
+ const byUrl=new Map(prior.map(o=>[o.record.canonicalUrl,o])),signedUrls=new Set(signedState.affectedUrls);
+ const results:Array<{legacyId:string;url:string;status:'legacy_imported'|'already_legacy'|'already_native'|'held';reason?:string;formalNative:false}>=[];
+ let changed=0,inventory:Promise<Set<string>|null>|undefined;
+ const inInventory=async(u:string)=>{
+  inventory??=deps.inventory(origin).then(i=>i.complete===true&&i.rejectedUrls===0&&Array.isArray(i.urls)&&i.urls.length<=10000?new Set(i.urls):null).catch(()=>null);
+  return (await inventory)?.has(u)===true;
+ };
+ // At most ten exact current public reads; a single site digest CAS.
+ for(const r of incoming){
+  const u=r.canonicalUrl,k=canonicalKey(u),legacyId=legacyOwnerId(r),existing=byUrl.get(u);
+  const out=(status:typeof results[number]['status'],reason?:string)=>results.push({legacyId,url:u,status,formalNative:false,...(reason?{reason}:{})});
+  if(signedUrls.has(u)){out('held','existing_signed_observation');continue;}
+  if(existing&&existing.legacyId!==legacyId){out('held','conflicting_legacy_owner_record');continue;}
+  const qs=triage.queue.filter((q:any)=>typeof q?.url==='string'&&canonicalKey(q.url)===k),vs=triage.visits.filter((v:any)=>v?.key===k),q=qs[0],v=vs[0];
+  if(qs.length>1||vs.length>1||qs.length===1&&q.url!==u){out('held','ambiguous_historical_scope');continue;}
+  // An actual formal result of the same body always wins; a newer formal
+  // grade/attempt also cannot be superseded by an owner archive summary.
+  const policy=q&&v?verifiedNativeReceiptPolicy(q,v,Date.parse(triage.capturedAt)):null;
+  if(policy&&v.fullSha===r.fullSha){
+   out(v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?'already_native':'held',
+       v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?undefined:'formal_same_body_conflict');continue;
+  }
+  const sourceAt=Date.parse(r.sourceCheckedAt??r.sourceScoredAt??'');
+  const formalAt=policy?Date.parse(v.scoredAt??''):NaN,attemptAt=Date.parse(v?.lastNativeAttempt?.at??'');
+  if(Number.isFinite(sourceAt)&&(Number.isFinite(formalAt)&&formalAt>sourceAt||Number.isFinite(attemptAt)&&attemptAt>sourceAt)){out('held','newer_formal_observation_or_attempt');continue;}
+  const observedAt=new Date(started).toISOString(),bodyExtractorVersion=requiredPublicExtractorVersion(u)??null;
+  let scopeKind:LegacyOwnerObservation['scopeKind'],priorIdentitySha:string|null;
+  if(existing){
+   if(currentLegacyOwnerObservation(existing,q,v,started)){out('already_legacy');continue;}
+   if(!legacyOwnerObservationReusable(existing,q,v,started)||existing.scopeKind==='current_sitemap'&&!await inInventory(u)){
+    out('held','legacy_observation_renewal_scope_unverified');continue;}
+   scopeKind=existing.scopeKind;priorIdentitySha=existing.priorIdentitySha;
+  }else if(!q&&!v){
+   if(!await inInventory(u)){out('held','current_sitemap_membership_unverified');continue;}
+   scopeKind='current_sitemap';priorIdentitySha=null;
+  }else if(q&&v){
+   scopeKind='existing_queue';priorIdentitySha=signedHistoricalIdentity(q,v);
+   if(!priorIdentitySha){out('held','historical_row_identity_unverified');continue;}
+  }else{out('held','ambiguous_historical_scope');continue;}
+  const sample=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher);
+  if(!sample||sample.fullSha!==r.fullSha||sample.excerptSha!==r.fullSha){out('held','current_v3_public_body_mismatch');continue;}
+  const next:LegacyOwnerObservation={record:r,legacyId,observedAt:new Date(deps.clock()).toISOString(),bodyExtractorVersion,scopeKind,priorIdentitySha,invalidatedAt:null,invalidatedFullSha:null};
+  if(!currentLegacyOwnerObservation(next,q,v,deps.clock())){out('held','current_legacy_preimage_unverified');continue;}
+  byUrl.set(u,next);
+  if(byUrl.size>LEGACY_OWNER_LIMIT||Buffer.byteLength(JSON.stringify([...byUrl.values()]))>LEGACY_OWNER_BYTES){
+   if(existing)byUrl.set(u,existing);else byUrl.delete(u);out('held','legacy_owner_capacity');continue;
+  }
+  changed++;out('legacy_imported');
+ }
+ if(changed){
+  const observations=[...byUrl.values()].sort((a,b)=>a.record.canonicalUrl.localeCompare(b.record.canonicalUrl));
+  const next={...triage,legacyPublicObservations:observations};
+  if(Buffer.byteLength(JSON.stringify({fields:{...doc.fields,editorialTriage:field(next)}}))>MAX_DIGEST_BYTES)throw Error('Legacy observations exceed canonical digest capacity; no write');
+  const saved=await deps.save(site.id,next,doc.updateTime),actual=saved?.fields?.editorialTriage?value(saved.fields.editorialTriage):null;
+  if(saved?.name!==doc.name||!stamp(saved.updateTime)||saved.updateTime===doc.updateTime||signedPublicCanonicalJson(actual?.legacyPublicObservations)!==signedPublicCanonicalJson(observations))
+   throw Error('Legacy observation CAS response uncertain; read canonical digest before retry');
+ }
+ return {siteId:site.id,legacyImported:changed,formalNativePassed:0,results,inventoryCaptureUnchanged:true};
+}
+
+export function createSignedPublicObservationsWriter(deps:WriterDeps){
  return async(input:unknown)=>{
   const args=z.object(seoEditorialSignedPublicObservationsSaveShape).strict().parse(input);
-  const started=deps.clock(),keys=deps.keys();
+  const started=deps.clock();
+  if(args.receipts.some(r=>obj(r)&&r.kind===LEGACY_OWNER_KIND))return importLegacyOwnerObservations(args,deps,started);
+  const keys=deps.keys();
   if(!keys)throw Error('Signed public Clef verification key unavailable; no read or write');
   const receipts=args.receipts.map(r=>verifySignedPublicClefReceipt(r,keys,started));
   if(receipts.some(r=>!r||r.payload.siteId!==args.siteId))throw Error('Invalid signed public Clef receipt or scope');
