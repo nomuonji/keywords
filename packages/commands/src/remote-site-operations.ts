@@ -1,3 +1,4 @@
+import { bindDescendantObservation, descendantDigest, exactImprovHistoricalCandidate, type DescendantObservation } from './seo-descendant-publication.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
 import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedRecoveryEvent, exactMiaiRecoveryCandidate, exactMiaiRecoverySite, observeMiaiMergedRecovery, settledMiaiRecoveryRecord, witnessedMiaiRecoveredCompletion, exactJobWorldJ82RecoveryCandidate, exactJobWorldJ82RecoverySite, observeJobWorldJ82MergedRecovery, settledJobWorldJ82RecoveryRecord, witnessedJobWorldJ82RecoveredCompletion } from './seo-miai-merged-recovery.js';
@@ -1491,13 +1492,15 @@ async function reconcileReviewedMergedRecovery(id:string, expectedRevision:numbe
   return saved;
 }
 
-export async function seoTaskUpdate(input: unknown, internalAliasBinding?: LegacyPagesAliasBinding) {
+export async function seoTaskUpdate(input: unknown, internalAliasBinding?: LegacyPagesAliasBinding, internalDescendantObservation?: DescendantObservation) {
   const args = seoTaskUpdateSchema.parse(input);
   if(isReservedMergedRecoveryEvent(args.appendHistory?.event))
     throw Error('This historical merged recovery receipt is reserved for the internal verified controller');
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const rawCurrent = decoded(previous) as SeoTaskRecord;
+  if(internalDescendantObservation!==undefined&&(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||rawCurrent.id!==args.id))
+    throw Error('descendant publication binding requires exact routed current Task document');
   const current = normalizeSeoTask(rawCurrent);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
   // A capability gap in an external runner does not change the Task. Its
@@ -1694,6 +1697,22 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     // Preserve immutable current receipt object until the record copy is made.
     Object.assign(deploymentVerification,{legacyPagesAliasBinding:null});
   }
+  // Private existing verifier only. The nested public patch schema remains
+  // strict. Any ordinary metadata write invalidates a previous binding.
+  const historicalDescendantOnly=internalDescendantObservation?.mode==='historical_ownership_only';
+  if(internalDescendantObservation!==undefined){
+    if(internalAliasBinding!==undefined||current.status!=='completed'||status!=='completed'||deploymentPatch?.status!=='verified'||
+      Object.keys(args).length!==3||Object.keys(args).some(k=>!['id','expectedRevision','deploymentVerification'].includes(k))||
+      hasRecordedSeoTaskRefusal(current)||current.gitOperationCheckpoint?.phase==='review_required')
+      throw Error('descendant publication binding requires an internal verified-only update');
+    if(historicalDescendantOnly){
+      if(!exactImprovHistoricalCandidate(current)||
+        descendantDigest(deploymentPatch)!==descendantDigest(current.deploymentVerification))
+        throw Error('historical descendant enrichment must preserve the exact old receipt');
+    }else if(current.deploymentVerification.status==='verified')throw Error('existing verified receipt requires exact historical enrichment');
+  }else if(current.deploymentVerification.descendantPublicationBinding!=null){
+    deploymentVerification.descendantPublicationBinding=null;
+  }
   const deliveryHandoff: SeoTaskRecord['deliveryHandoff'] = deliveryPatch === undefined
     ? current.deliveryHandoff
     : { ...defaultDeliveryHandoff(), ...deliveryPatch, updatedAt: t };
@@ -1755,7 +1774,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: errorAmendment || checkpointOnly || settledRefreshOnly ? current.articleIds : await taskArticleIds(current),
+    articleIds: errorAmendment || checkpointOnly || settledRefreshOnly || historicalDescendantOnly ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,
@@ -1769,6 +1788,11 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     revision: expectedRevision + 1,
     updatedAt: t
   };
+  if(internalDescendantObservation!==undefined){
+    const binding=bindDescendantObservation(record,internalDescendantObservation,Date.parse(t));
+    if(binding)record.deploymentVerification.descendantPublicationBinding=binding;
+    else if(historicalDescendantOnly)throw Error('historical descendant proof does not bind the current exact Task');
+  }
   // Preserve validation for historical issued records; new work uses ready without any Issue.
   if (record.status === 'issued' && (!record.issueNumber || !record.issueUrl)) throw new Error('Legacy issued SEO task requires issueNumber and issueUrl');
   if (record.status === 'completed' && current.status !== 'completed' && !record.resultCommitSha) throw new Error('completed SEO task requires resultCommitSha from main');

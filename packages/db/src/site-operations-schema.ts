@@ -209,6 +209,18 @@ export type SeoTaskLegacyPagesAliasBinding = {
   aliasOrigin: string;
   targets: { sourceUrl: string; targetUrl: string }[];
 };
+/** Internal ownership-only proof from the existing authenticated publication verifier. */
+export type SeoTaskDescendantPublicationBinding = {
+  version:1;
+  mode:'release_verified'|'historical_ownership_only';
+  observedAt:string;
+  observedDeploymentSha:string;
+  pagesDeploymentId:string;
+  deployedAt:string;
+  sourceScope:'unchanged_paths'|'improv_day_row';
+  sourceDigest:string;
+  scopeDigest:string;
+};
 export type SeoTaskDeploymentVerification = {
   status: SeoTaskDeploymentVerificationStatus;
   checkedAt: string | null;
@@ -216,6 +228,7 @@ export type SeoTaskDeploymentVerification = {
   deployedCommitSha: string | null;
   detail: string;
   legacyPagesAliasBinding?: SeoTaskLegacyPagesAliasBinding | null;
+  descendantPublicationBinding?: SeoTaskDescendantPublicationBinding | null;
 };
 
 export type SeoTaskExecutionClaim = {

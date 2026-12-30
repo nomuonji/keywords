@@ -76,7 +76,18 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
-export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string; pagesCompletedAt?: string};
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string; pagesCompletedAt?: string; pagesProjectName?:string; pagesBranch?:string; descendantChangedPaths?:string[]; descendantChangedDigest?:string};
+export function sameDescendantPagesDeployment(project:PagesProject,repository:string,origin:string,proof:ProductionProof):boolean{
+  try{
+    const current=exactGitHubPagesProduction(project,proof.sha);
+    return !!current&&!!proof.pagesProjectName&&!!proof.pagesBranch&&!!proof.pagesDeploymentId&&!!proof.pagesCompletedAt&&
+      project.name===proof.pagesProjectName&&project.production_branch===proof.pagesBranch&&
+      !!boundGitHubPagesProject([project],repository,new URL(origin).hostname)&&
+      project.canonical_deployment?.id===proof.pagesDeploymentId&&
+      exactUtcInstant(project.canonical_deployment?.latest_stage?.ended_on)!==null&&
+      project.canonical_deployment?.latest_stage?.ended_on===proof.pagesCompletedAt&&current.at===proof.pagesCompletedAt;
+  }catch{return false;}
+}
 
 /** Resolve only historical HTML targets with no Manager assertions. Never
  * rewrite sitemap, query, path, links or stored Task target identity. */
