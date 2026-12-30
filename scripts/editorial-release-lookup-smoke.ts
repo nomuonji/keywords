@@ -122,10 +122,51 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    await check([doc({...task,id:'stored-alias'})]),
    await check([doc({...task,id})]),
    await check([doc({...task,internalNote:'private raw projected field'})]),
+   await check([doc({...task,targetUrls:[badUrl,url]})]),
    await check([{...doc(),done:false}]),
    await check([doc(),doc()]),
    await check([doc({...task,siteId:'foreign-site'})])
  ])assert.equal(r.taskOwnershipDiagnostic?.rowTaskId,undefined);
+ // Every returned projection field must be present and valid. Incomplete
+ // legacy rows retain the same diagnostic reason but never carry an ID.
+ for(const k of ['completedAt','acceptanceChecks','executionClaim','deliveryHandoff','resultCommitSha']){
+   const incomplete:any={...task};delete incomplete[k];
+   assert.equal((await check([doc(incomplete)])).taskOwnershipDiagnostic?.rowTaskId,undefined);
+ }
+ // Fully present raw fields can still be malformed decoded shapes. Do not
+ // surface the optional Task ID unless the ordinary typed evidence is clean.
+ for(const t of [
+   {...task,executionClaim:'malformed'},
+   {...task,executionClaim:{runId:'missing-owner'}},
+   {...task,deliveryHandoff:'malformed'},
+   {...task,deliveryHandoff:{state:'none'}},
+   {...task,acceptanceChecks:'malformed'},
+   {...task,acceptanceChecks:[{url:badUrl,containsText:'valid words',internalLinks:'malformed'}]},
+   {...task,gitOperationCheckpoint:{phase:'handed_off'}},
+   {...task,completedAt:'not-a-date'},
+   {...task,resultCommitSha:'bad-sha'},
+   {...task,history:[{event:'ready'}]},
+   {...task,deploymentVerification:{...verification,detail:3}}
+ ])assert.equal((await check([doc(t)])).taskOwnershipDiagnostic?.rowTaskId,undefined);
+ // A well-formed active Task may have real lease/checkpoint/handoff values.
+ const branch='seo/'+id,base='1'.repeat(40),head='2'.repeat(40);
+ const started={...task,status:'in_progress',
+   executionClaim:{runId:'run-fixture',actor:'fixture',claimedAt:seenAt,heartbeatAt:capture,expiresAt:'2026-12-22T13:00:00Z'},
+   gitOperationCheckpoint:{phase:'handoff_intent',runId:'run-fixture',transport:'prepared',branch,baseSha:base,headSha:head,paths:['src/article.md'],detail:'ready',updatedAt:capture},
+   deliveryHandoff:{...delivery,state:'pr_open',baseSha:base,headSha:head,branch,prNumber:5,prUrl:'https://github.com/'+repo+'/pull/5',updatedAt:capture},
+   acceptanceChecks:[{url:badUrl,containsText:'valid phrase',internalLinks:['https://example.com/']}]};
+ const startedReply=await check([doc(started)]);
+ assert.equal(startedReply.taskOwnershipDiagnostic?.rowTaskId,id);
+ assert.equal(startedReply.taskOwnershipSnapshot,undefined);assert.equal(startedReply.scopedRepairQueue.counts.held,1);
+ // Only lexical host casing is allowed, not parser repair or an alias.
+ for(const u of [
+   ' '+badUrl,badUrl+' ',badUrl+'\n','\t'+badUrl,'https://JOB.antonbase.com/jobs\\rope-access-technician',
+   'https://JOB.antonbase.com/jobs/./rope-access-technician','https://JOB.antonbase.com/x/../jobs/rope-access-technician',
+   'https://JOB.antonbase.com/jobs/%72ope-access-technician','https://JOB.antonbase.com/jobs/%2Frope-access-technician',
+   'https://JOB.antonbase.com:443/jobs/rope-access-technician','https://JOB.antonbase.com:8443/jobs/rope-access-technician',
+   'https://name:secret@JOB.antonbase.com/jobs/rope-access-technician',badUrl+'?',badUrl+'#',badUrl+'?a=1',badUrl+'#fragment',
+   'https://JOB.antonbase.com/jobs//rope-access-technician','HTTPS://JOB.antonbase.com/jobs/rope-access-technician'
+ ])assert.equal((await check([doc({...task,targetUrls:[u]})])).taskOwnershipDiagnostic?.rowTaskId,undefined);
  // A valid foreign neutral cancellation can reach the same typed reason
  // (at most one such row admitted in a snapshot). Do not surface its ID.
  const foreign='https://wrong.example.invalid/articles/one/';
