@@ -740,3 +740,86 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.deepEqual(rotateSites(roster,20814).map(s=>s.id).sort(),roster.map(s=>s.id).sort());
  console.log('exact Kokeniwa public origins: narrow URL admission, refusal preservation, 22-site fairness and 200 read cap PASS');
 }
+
+
+// Owner-managed Pages production hosts verified against their exact registered
+// origin, GitHub repository ID and Cloudflare production source. Not a
+// pages.dev wildcard: preview/deployment subdomains remain unsupported.
+{
+ const pages=[
+  {id:'english-learner',productionUrl:'https://english-learner.pages.dev/'},
+  {id:'inkya-deck',productionUrl:'https://inkya-deck.pages.dev/'},
+  {id:'curio',productionUrl:'https://curio-elq.pages.dev/'},
+  {id:'the-annotated-world',productionUrl:'https://the-annotated-world.pages.dev/'},
+ ];
+ const origins=pages.map(s=>new URL(s.productionUrl).origin);
+ for(const [i,origin] of origins.entries()){
+   const host=new URL(origin).hostname;
+   for(const path of ['/editorial-check','/articles/example/'])
+     assert.equal(publicArticleUrl(origin+path,origin),origin+path);
+   assert.equal(nativeCohortOrigin(pages[i]),'supported');
+   assert.equal(editorialRequiresLocalReview(origin),false);
+   for(const other of origins.filter(o=>o!==origin))
+     assert.equal(publicArticleUrl(origin+'/articles/example/',other),null);
+   for(const [url,scope] of [
+     ['http://'+host+'/articles/x/','http://'+host],
+     [origin+':8443/articles/x/',origin+':8443'],
+     ['https://user:secret@'+host+'/articles/x/',origin],
+     [origin+'/articles/x/?q=1',origin],[origin+'/articles/x/#anchor',origin],
+     [origin+'/',origin],[origin+'/login/x/',origin],[origin+'/api/x/',origin],
+     [origin+'/%70rivate/x/',origin],[origin+'/draft/x/',origin],[origin+'/preview/x/',origin],
+     [origin+'/articles/%5C/',origin],[origin+'/articles/%00/',origin],
+     [origin+'/articles/%E0/',origin],[origin+'/articles/'+'a'.repeat(301),origin],
+   ])assert.equal(publicArticleUrl(url,scope),null);
+   for(const lookalike of ['deadbeef.'+host,'preview.'+host,host+'.evil.example',host+'.','other-'+host]){
+     const foreign='https://'+lookalike;
+     assert.equal(publicArticleUrl(foreign+'/articles/x/',foreign),null);
+     assert.equal(nativeCohortOrigin({productionUrl:foreign+'/'}),lookalike.endsWith('.')?'unknown':'unsupported');
+   }
+ }
+ for(const host of ['pages.dev','unknown.pages.dev','curio.pages.dev','the-annotated-world-preview.pages.dev','127.0.0.1']){
+   const origin='https://'+host;
+   assert.equal(publicArticleUrl(origin+'/articles/x/',origin),null);
+   assert.equal(nativeCohortOrigin({productionUrl:origin+'/'}),'unsupported');
+ }
+
+ // Same synthetic roster as the exact Kokeniwa coverage fixture plus four
+ // registered Pages identities. Compare against an unsupported-host analogue
+ // with the same IDs: allowing four canonical hosts must restore their slots,
+ // not change group selection, query caps, or full-roster measurement.
+ const regularIds=['bloom-life','edutoy','free-consult','hobbipedia','kachigumi','kaerimichi','manner','miai-no-atode','moteru-lab','neet','otonano-reset','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku'];
+ const roster=[...regularIds.map(id=>({id,productionUrl:'https://'+id+'.antonbase.com/'})),
+   {id:'kokeniwa-japanese',productionUrl:'https://ja.kokeniwa.net/'},{id:'kokeniwa-english',productionUrl:'https://en.kokeniwa.net/'},
+   {id:'learning-os',productionUrl:'https://learning-os.youfree731.workers.dev/'},
+   ...['en','ja','zh-cn','zh-hk','zh-tw'].map(id=>({id:'chonmage-'+id,productionUrl:'https://'+id+'.chon-mage.com/'})),
+   ...pages];
+ const pageIds=new Set(pages.map(s=>s.id)),snapshot=JSON.stringify(roster);
+ const unsupported=roster.map(s=>pageIds.has(s.id)?{...s,productionUrl:'https://preview.'+new URL(s.productionUrl).hostname+'/'}:s);
+ const rotation=editorialNativeCohortSites(roster),oldRotation=editorialNativeCohortSites(unsupported);
+ assert.equal(rotation.length,26);
+ assert.deepEqual(rotation.map(s=>s.id),oldRotation.map(s=>s.id));
+ const groups=new Set<string>(),solo=new Set<string>(),restored=new Set<string>();
+ for(let d=20814;d<20866;d++){
+   const ordinary=editorialCohortSites(rotation,d),oldOrdinary=editorialCohortSites(oldRotation,d);
+   assert.deepEqual(ordinary.map(s=>s.id),oldOrdinary.map(s=>s.id));
+   const selected=refineEditorialNativeCohort(rotation,ordinary);
+   assert.deepEqual(selected,{sites:ordinary,excludedUnsupported:0,replacedEmpty:false});
+   const query=editorialCohortQuery(selected.sites.map(s=>s.id),selected.sites.length>1?editorialCohortOrder(rotation.length,d):undefined);
+   assert.equal(query.structuredQuery.limit,200);
+   assert.ok(selected.sites.length>=1&&selected.sites.length<=6);
+   if(d%2===1){
+     assert.equal(selected.sites.length,1);
+     const id=selected.sites[0].id;solo.add(id);
+     if(pageIds.has(id)){
+       const previous=refineEditorialNativeCohort(oldRotation,oldOrdinary);
+       assert.equal(previous.excludedUnsupported,1);assert.equal(previous.replacedEmpty,true);
+       assert.notEqual(previous.sites[0].id,id);
+       restored.add(id);
+     }
+   }else if(d<20824)for(const s of selected.sites)groups.add(s.id);
+ }
+ assert.equal(groups.size,26);assert.equal(solo.size,26);assert.deepEqual(restored,pageIds);
+ assert.equal(JSON.stringify(roster),snapshot);
+ assert.deepEqual(rotateSites(roster,20814).map(s=>s.id).sort(),roster.map(s=>s.id).sort());
+ console.log('exact four owned Pages origins: reject previews/lookalikes/cross-origin/private URLs, restore four native slots, 200 cap/roster parity PASS');
+}

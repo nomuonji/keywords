@@ -75,7 +75,7 @@ export function publicArticleUrl(raw:string,origin:string):string|null {
   try {
     const u=new URL(raw);
     if(u.protocol!=='https:'||u.origin!==origin||u.username||u.password||u.search||u.hash||u.port||u.pathname==='/'||u.pathname.length>300)return null;
-    if(!/^(?:[a-z0-9-]+\.)+(?:antonbase\.com|chon-mage\.com)$/.test(u.hostname) && u.hostname!=='learning-os.youfree731.workers.dev' && u.hostname!=='ja.kokeniwa.net' && u.hostname!=='en.kokeniwa.net')return null;
+    if(!/^(?:[a-z0-9-]+\.)+(?:antonbase\.com|chon-mage\.com)$/.test(u.hostname) && u.hostname!=='learning-os.youfree731.workers.dev' && u.hostname!=='ja.kokeniwa.net' && u.hostname!=='en.kokeniwa.net' && u.hostname!=='english-learner.pages.dev' && u.hostname!=='inkya-deck.pages.dev' && u.hostname!=='curio-elq.pages.dev' && u.hostname!=='the-annotated-world.pages.dev')return null;
     const path=decodeURIComponent(u.pathname);
     if(/(?:^|\/)(?:admin|api|login|account|private|draft|preview|search|tag|tags|category|categories|author|authors|profile|users|checkout|cart)(?:\/|$)/i.test(path)||/[\\\\\x00-\x1f]/.test(path))return null;
     return u.toString();
