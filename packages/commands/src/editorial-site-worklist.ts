@@ -768,7 +768,12 @@ type OwnershipRowDiagnostic=
   |'ordinary_checkpoint_encoding'|'ordinary_checkpoint_shape'|'ordinary_checkpoint_paths'|'ordinary_claim_shape'|'ordinary_handoff_shape'
   |'legacy_alias_identity'|'legacy_alias_proof'|'legacy_alias_article_ids_missing'|'legacy_alias_article_ids_invalid'
   |'legacy_alias_article_ids_nonempty'|'legacy_alias_mapping'|'legacy_alias_refusal';
-type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic;rowTaskId?:string};
+type TargetScopeCause='parse_or_length'|'scheme_or_credentials'|'foreign_or_legacy_origin'|'nondefault_port'|
+  'raw_query_fragment'|'encoded_path'|'duplicate_separator'|'lexical_host_case'|'lexical_parser_normalized'|
+  'canonical_key'|'repeated_neutral_cancel'|'other';
+type RowIdOmission='local_scope'|'projection'|'typed_shape';
+type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic;rowTaskId?:string;
+  targetScopeCause?:TargetScopeCause;rowIdOmission?:RowIdOmission;rowTaskFingerprint?:string};
 const invalidOwnershipRow=(rowDiagnostic:OwnershipRowDiagnostic):InvalidOwnershipRow=>({reason:'row_invalid',rowDiagnostic});
 type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'exception';validatedDocCount:number}|
   (InvalidOwnershipRow&{validatedDocCount:number})|{reason:'size_limit';validatedDocCount:number;byteCount:number};
@@ -936,7 +941,50 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
             (v.deployedCommitSha===null||sha(v.deployedCommitSha))&&typeof v.detail==='string'&&
             (v.status!=='verified'||date(v.checkedAt)&&v.productionUrl!==null&&sha(v.deployedCommitSha));
         };
-        return {...invalidOwnershipRow('ordinary_target_scope'),...(local&&exactProjection&&cleanShape()?{rowTaskId:taskId}:{})};
+        // Preserve the previous #510 ID/hold result and short-circuit.
+        const idEligible=local&&exactProjection&&cleanShape();
+        const base={...invalidOwnershipRow('ordinary_target_scope'),...(idEligible?{rowTaskId:taskId}:{})};
+        // A full routed document/site/repo identity has already been proved.
+        // Unexpected fields/aliases are not a diagnostic identity either.
+        // Incomplete but valid projected rows may expose a bounded reason,
+        // never an ID or fingerprint without the full typed projection.
+        const diagnosticIdentity=!Object.hasOwn(rawFields,'id')&&Object.hasOwn(rawFields,'siteId')&&Object.hasOwn(rawFields,'repo')&&
+          Object.keys(rawFields).every(k=>(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION as readonly string[]).includes(k)&&validField(rawFields[k]));
+        if(!diagnosticIdentity)return base;
+        const firstCause=():TargetScopeCause=>{
+          if(foreignCancelled>1)return 'repeated_neutral_cancel';
+          // The first rejected target only; this is not a release or a
+          // certificate that the remaining targets are valid. No raw text.
+          const raw=t.targetUrls.find((u:unknown)=>!exactUrl(u));
+          if(typeof raw!=='string'||raw.length>2048)return 'parse_or_length';
+          try{
+            const u=new URL(raw);
+            if(u.protocol!=='https:'||u.username||u.password)return 'scheme_or_credentials';
+            if(u.origin!==origin)return 'foreign_or_legacy_origin';
+            if(u.port)return 'nondefault_port';
+            if(u.search||u.hash||/[?#]/.test(raw))return 'raw_query_fragment';
+            if(/%(?:2f|5c|25)|%(?![0-9a-fA-F]{2})/i.test(u.pathname))return 'encoded_path';
+            try{if(!decodeURIComponent(u.pathname))return 'encoded_path';}catch{return 'encoded_path';}
+            if(/\/{2,}/.test(u.pathname))return 'duplicate_separator';
+            if(u.href!==raw){
+              const m=/^https:\/\/([A-Za-z0-9.-]+)(\/[A-Za-z0-9._~\/-]*)$/.exec(raw);
+              return m&&m[0]===raw&&u.href==='https://'+m[1].toLowerCase()+m[2]?'lexical_host_case':'lexical_parser_normalized';
+            }
+            try{if(!scopedKey(raw,origin))return 'canonical_key';}catch{return 'canonical_key';}
+            return 'other';
+          }catch{return 'parse_or_length';}
+        };
+        let fingerprintEligible=false;
+        // No redundant hash for an already emitted physical ID. Keep the
+        // same strict complete typed proof; only the lexical target rule can
+        // prevent a raw ID. Do not alter the former exception behavior.
+        if(!idEligible&&!local&&exactProjection)try{
+          const keys=t.targetUrls.map((u:string)=>scopedKey(u,origin));
+          fingerprintEligible=new Set(keys).size===keys.length&&cleanShape();
+        }catch{/* no same-origin typed proof */}
+        const rowIdOmission:RowIdOmission|undefined=idEligible?undefined:!local?'local_scope':!exactProjection?'projection':'typed_shape';
+        return {...base,targetScopeCause:firstCause(),...(rowIdOmission?{rowIdOmission}:{}),
+          ...(fingerprintEligible?{rowTaskFingerprint:createHash('sha256').update('my46-ownership-row-task-v1\0').update(JSON.stringify([site.id,site.repository,taskId])).digest('hex')}:{})};
       }
       targetScope='explicit_cancelled_wrong_target';
     } else {
@@ -1420,7 +1468,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
             if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
             else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic,
-              ...(built.rowTaskId!==undefined?{rowTaskId:built.rowTaskId}:{})};
+              ...(built.rowTaskId!==undefined?{rowTaskId:built.rowTaskId}:{}),
+              ...(built.targetScopeCause!==undefined?{targetScopeCause:built.targetScopeCause}:{}),
+              ...(built.rowIdOmission!==undefined?{rowIdOmission:built.rowIdOmission}:{}),
+              ...(built.rowTaskFingerprint!==undefined?{rowTaskFingerprint:built.rowTaskFingerprint}:{})};
             else ownershipDiagnostic={reason:built.reason,validatedDocCount};
           }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
         }

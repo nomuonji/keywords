@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import {
   createVerifiedReleaseLookup,
   VERIFIED_RELEASE_LOOKUP_LIMIT,
@@ -107,7 +108,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const bad=await check([doc()]);
  assert.equal(bad.status,'site_tasks_verified');
  assert.equal(bad.taskOwnershipSnapshot,undefined);
- assert.deepEqual(bad.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',rowTaskId:id});
+ assert.deepEqual(bad.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',rowTaskId:id,targetScopeCause:'lexical_host_case'});
  assert.equal(bad.scopedRepairQueue.counts.held,1);assert.deepEqual(bad.activeReviewQueue,[]);
  const valid=await check([doc({...task,targetUrls:[url]})]);
  assert.equal(valid.taskOwnershipDiagnostic,undefined);
@@ -174,7 +175,74 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
    history:['ready','worker_claimed','cancelled_wrong_target'].map(event=>({event,at:seenAt,actor:'fixture',detail:'proved wrong target'}))};
  const foreignScope=await check([doc(wrong,parent+'foreign-neutral-one'),doc(wrong,parent+'foreign-neutral-two')]);
  assert.equal(foreignScope.status,'site_tasks_verified');assert.equal(foreignScope.taskOwnershipSnapshot,undefined);
- assert.deepEqual(foreignScope.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:2,rowDiagnostic:'ordinary_target_scope'});
+ assert.deepEqual(foreignScope.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:2,rowDiagnostic:'ordinary_target_scope',targetScopeCause:'repeated_neutral_cancel',rowIdOmission:'local_scope'});
+ // Fixed reason partition, never a raw URL/other origin or proof. The
+ // fingerprint is not a Task lookup key: only compare against known IDs.
+ const expectedFingerprint=createHash('sha256').update('my46-ownership-row-task-v1\0').update(JSON.stringify([site,repo,id])).digest('hex');
+ for(const [u,reason] of [
+   [' '+badUrl,'lexical_parser_normalized'],
+   ['https://JOB.antonbase.com/x/../jobs/rope-access-technician','lexical_parser_normalized'],
+   ['https://JOB.antonbase.com/jobs\\rope-access-technician','lexical_parser_normalized'],
+   [badUrl+'?','raw_query_fragment'],[badUrl+'#','raw_query_fragment'],
+   ['https://JOB.antonbase.com/jobs/%2Frope-access-technician','encoded_path'],
+   ['https://JOB.antonbase.com/jobs//rope-access-technician','duplicate_separator']
+ ]){
+   const observed=await check([doc({...task,targetUrls:[u]})]);
+   assert.equal(observed.status,'site_tasks_verified');assert.equal(observed.taskOwnershipSnapshot,undefined);
+   assert.deepEqual(observed.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',
+      targetScopeCause:reason,rowIdOmission:'local_scope',rowTaskFingerprint:expectedFingerprint});
+   const diagnostic=JSON.stringify(observed.taskOwnershipDiagnostic);
+   for(const secret of [u,site,repo,id,'JOB.antonbase.com','rope-access-technician'])assert.ok(!diagnostic.includes(secret));
+ }
+ // A different physical Task ID uses a different site/repo-domain digest.
+ const second=await check([doc({...task,targetUrls:[' '+badUrl]},parent+'unit-other-physical-id')]);
+ assert.equal(second.taskOwnershipDiagnostic.rowTaskFingerprint,createHash('sha256').update('my46-ownership-row-task-v1\0')
+   .update(JSON.stringify([site,repo,'unit-other-physical-id'])).digest('hex'));
+ assert.notEqual(second.taskOwnershipDiagnostic.rowTaskFingerprint,expectedFingerprint);
+ const missing:any={...task};delete missing.completedAt;
+ const projection=await check([doc(missing)]);
+ assert.equal(projection.taskOwnershipDiagnostic.targetScopeCause,'lexical_host_case');
+ assert.equal(projection.taskOwnershipDiagnostic.rowIdOmission,'projection');
+ assert.equal(projection.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ const malformedTyped=await check([doc({...task,executionClaim:'malformed'})]);
+ assert.equal(malformedTyped.taskOwnershipDiagnostic.targetScopeCause,'lexical_host_case');
+ assert.equal(malformedTyped.taskOwnershipDiagnostic.rowIdOmission,'typed_shape');
+ assert.equal(malformedTyped.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ const incompleteLocal=await check([doc({...missing,targetUrls:[' '+badUrl]})]);
+ assert.equal(incompleteLocal.taskOwnershipDiagnostic.targetScopeCause,'lexical_parser_normalized');
+ assert.equal(incompleteLocal.taskOwnershipDiagnostic.rowIdOmission,'local_scope');
+ assert.equal(incompleteLocal.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ const typedBadLocal=await check([doc({...task,targetUrls:[' '+badUrl],executionClaim:'malformed'})]);
+ assert.equal(typedBadLocal.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ const duplicateCanonical=await check([doc({...task,targetUrls:[badUrl,url]})]);
+ assert.equal(duplicateCanonical.taskOwnershipDiagnostic.rowTaskId,undefined);
+ assert.equal(duplicateCanonical.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ const tooLong=await check([doc({...task,targetUrls:[origin+'jobs/'+'a'.repeat(2050)]})]);
+ assert.equal(tooLong.taskOwnershipDiagnostic?.targetScopeCause,'parse_or_length');
+ assert.equal(tooLong.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+
+ // The owner-repository identity may be real while the stored target is a
+ // foreign, already-recognized neutral cancellation. No external data/hash.
+ const boundForeign=await check([doc({...wrong,articleIds:['old-article-id']})]);
+ assert.deepEqual(boundForeign.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',
+   targetScopeCause:'foreign_or_legacy_origin',rowIdOmission:'local_scope'});
+ for(const r of [
+   await check([doc()],false),
+   await check([doc(task,'projects/foreign/databases/(default)/documents/seoTasks/'+id)]),
+   await check([doc(task,parent+'malformed#id')]),
+   await check([doc({...task,id:'untrusted-stored-id'})]),
+   await check([doc({...task,internalNote:'secret-not-in-projection'})]),
+   await check([doc({...task,siteId:'foreign-site'})]),
+   await check([doc(),doc()]),
+   await check([{...doc(),done:false}]),
+   await check([doc({...task,targetUrls:['https://name:secret@JOB.antonbase.com/jobs/rope-access-technician']})])
+ ]){
+   assert.equal(r.taskOwnershipDiagnostic?.targetScopeCause,undefined);
+   assert.equal(r.taskOwnershipDiagnostic?.rowIdOmission,undefined);
+   assert.equal(r.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+ }
+ assert.equal(foreignScope.taskOwnershipDiagnostic.rowTaskFingerprint,undefined);
+ assert.ok(!JSON.stringify(foreignScope.taskOwnershipDiagnostic).includes(foreign));
  assert.equal(aliasCalls,0);
  console.log('ordinary target scope diagnostic: one verified physical local Task ID only, no read/hold/queue/owner change');
 }
