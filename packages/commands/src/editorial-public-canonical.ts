@@ -83,6 +83,53 @@ export function exactJobWorldProfileCanonical(html:string,expected:string,requir
   return canonicalDocument(html,expected,c=>exactExpected(c)&&requiredPublicExtractorVersion(c)==='job-world-profile-v1',requireDocument,true);
 }
 
+// The already-owned Kokeniwa Japanese blog renderer emits one exact
+// stylesheet-only font fallback in explicit head. It is required by that
+// site's nonblocking/no-JavaScript font contract; never generalize noscript
+// acceptance to other URLs, arbitrary raw text, or other HTML contexts.
+const kokeniwaFontRawHref = 'https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+const kokeniwaFontHref = kokeniwaFontRawHref.replace('&amp;', '&');
+const kokeniwaFontAsync = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '" media="print" onload="this.media=\'all\'">';
+const kokeniwaFontInner = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '">';
+function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser): {token: Opening; node: any} | null {
+  if (!/^https:\/\/ja\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected)) return null;
+  const starts = parser.starts.filter(t => t.name === 'noscript');
+  const ends = parser.ends.filter(t => t.name === 'noscript');
+  const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
+  if (starts.length !== 1 || ends.length !== 1 || nodes.length !== 1) return null;
+  const token = starts[0]!, end = ends[0]!, node = nodes[0];
+  const loc = node.sourceCodeLocation, hloc = head.sourceCodeLocation;
+  const text = node.childNodes?.[0], textLoc = text?.sourceCodeLocation;
+  if (token.attrs.length !== 0 || node.attrs?.length !== 0 || node.namespaceURI !== htmlNamespace ||
+    node.parentNode !== head || !loc?.startTag || !loc?.endTag ||
+    loc.startTag.startOffset !== token.start || loc.startTag.endOffset !== token.end ||
+    loc.endTag.startOffset !== end.start || loc.endTag.endOffset !== end.end ||
+    token.start < hloc.startTag.endOffset || end.end > hloc.endTag.startOffset ||
+    html.slice(token.start, token.end) !== '<noscript>' || html.slice(end.start, end.end) !== '</noscript>' ||
+    html.slice(token.end, end.start) !== kokeniwaFontInner ||
+    node.childNodes?.length !== 1 || text?.nodeName !== '#text' || text.value !== kokeniwaFontInner ||
+    !textLoc || textLoc.startOffset !== token.end || textLoc.endOffset !== end.start) return null;
+
+  // The fallback must have the same single explicit FONT link as its paired
+  // existing nonblocking stylesheet, with no intervening markup or alias.
+  const href = (attrs: { name: string; value: string }[]) => attrs.find(a => a.name === 'href')?.value;
+  const links = parser.starts.filter(t => t.name === 'link' && href(t.attrs) === kokeniwaFontHref);
+  if (links.length !== 1) return null;
+  const linkToken = links[0]!;
+  const attrs = linkToken.attrs;
+  const value = (name: string) => attrs.find(a => a.name === name)?.value;
+  const actual = head.childNodes?.filter((n: any) => n.tagName === 'link' &&
+    n.sourceCodeLocation?.startTag?.startOffset === linkToken.start &&
+    n.sourceCodeLocation?.startTag?.endOffset === linkToken.end) ?? [];
+  if (attrs.length !== 4 || value('rel') !== 'stylesheet' || value('media') !== 'print' ||
+    value('onload') !== "this.media='all'" || html.slice(linkToken.start, linkToken.end) !== kokeniwaFontAsync ||
+    linkToken.start < hloc.startTag.endOffset || linkToken.end > token.start ||
+    !/^[\t\n\f\r ]*$/.test(html.slice(linkToken.end, token.start)) ||
+    actual.length !== 1 || actual[0].namespaceURI !== htmlNamespace || actual[0].parentNode !== head ||
+    actual[0].attrs?.length !== attrs.length || attrs.some(a => !actual[0].attrs.some((b: any) => !b.namespace && b.name === a.name && b.value === a.value))) return null;
+  return {token, node};
+}
+
 function canonicalDocument(html: string, expected: string,
   allowExpected: (expected: string) => boolean,
   requireDocument?: DocumentRequirement, allowJobNeighborTemplate=false): boolean {
@@ -117,11 +164,12 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
+    const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser) : null;
     const rawCandidates: Opening[] = [];
     let jobTemplates=0;
     for (const t of parser.starts) {
       const attr = (name: string) => t.attrs.find(a => a.name === name)?.value;
-      if (prohibited.has(t.name) && !(allowJobNeighborTemplate&&t.name==='template'&&++jobTemplates===1&&t.attrs.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING') || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
+      if (prohibited.has(t.name) && t !== kokeniwaFont?.token && !(allowJobNeighborTemplate&&t.name==='template'&&++jobTemplates===1&&t.attrs.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING') || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
       if (t.name === 'link' && relation(attr('rel')).includes('canonical')) {
         if (relation(attr('rel')).length !== 1 || attr('href') !== expected || html.slice(t.start, t.end).includes('&')) return false;
         rawCandidates.push(t);
@@ -152,7 +200,7 @@ function canonicalDocument(html: string, expected: string,
         n.parentNode.attrs?.some((a:any)=>a.name==='id'&&a.value==='neighbors')&&n.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='mt-10 atlas-network-section')&&
         n.parentNode.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='occupation-sheet')&&n.attrs?.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING'&&
         n.content?.childNodes?.length===0&&n.childNodes?.length===0;
-      if (prohibited.has(n.tagName) && !allowedNeighborTemplate ||
+      if (prohibited.has(n.tagName) && n !== kokeniwaFont?.node && !allowedNeighborTemplate ||
         (n.tagName === 'meta' && typeof attr('http-equiv') === 'string' && attr('http-equiv').trim().toLowerCase() === 'refresh')) return false;
       if (n.tagName === 'link' && relation(attr('rel')).includes('canonical')) {
         matches++;
