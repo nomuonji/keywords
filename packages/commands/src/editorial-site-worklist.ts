@@ -745,7 +745,7 @@ type OwnershipRowDiagnostic=
   |'ordinary_checkpoint_encoding'|'ordinary_checkpoint_shape'|'ordinary_checkpoint_paths'|'ordinary_claim_shape'|'ordinary_handoff_shape'
   |'legacy_alias_identity'|'legacy_alias_proof'|'legacy_alias_article_ids_missing'|'legacy_alias_article_ids_invalid'
   |'legacy_alias_article_ids_nonempty'|'legacy_alias_mapping'|'legacy_alias_refusal';
-type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic};
+type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic;rowTaskId?:string};
 const invalidOwnershipRow=(rowDiagnostic:OwnershipRowDiagnostic):InvalidOwnershipRow=>({reason:'row_invalid',rowDiagnostic});
 type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'exception';validatedDocCount:number}|
   (InvalidOwnershipRow&{validatedDocCount:number})|{reason:'size_limit';validatedDocCount:number;byteCount:number};
@@ -852,7 +852,69 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // target. All other foreign/alias/correction ambiguity omits the snapshot.
     let targetScope:OwnershipRow['targetScope']='same_origin';
     if(!t.targetUrls.every(exactUrl)){
-      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1)return invalidOwnershipRow('ordinary_target_scope');
+      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1){
+        // Diagnostic only: the private builder is called after the complete
+        // routed parent check, and this physical ID passed ordinary identity.
+        // Never reveal a foreign/legacy target, an unexpected projected field,
+        // malformed evidence or a stored id alias. This authorizes no action.
+        const localKeys=new Set<string>();
+        const local=t.targetUrls.every((u:unknown)=>{
+          try{
+            if(typeof u!=='string')return false;
+            // Only canonical ASCII URL spelling with optional HOST casing
+            // differences, not WHATWG parser repairs or other aliases.
+            const m=/^https:\/\/([A-Za-z0-9.-]+)(\/[A-Za-z0-9._~\/-]*)$/.exec(u);
+            if(!m||m[0]!==u||m[2].includes('//')||m[2].split('/').some(s=>s==='.'||s==='..'))return false;
+            const x=new URL(u);
+            if(x.origin!==origin||x.href!=='https://'+m[1].toLowerCase()+m[2])return false;
+            const key=scopedKey(x.href,origin);
+            if(localKeys.has(key))return false;
+            localKeys.add(key);return true;
+          }catch{return false;}
+        });
+        const exactProjection=!Object.hasOwn(rawFields,'id')&&Object.keys(rawFields).length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
+          EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.every(k=>Object.hasOwn(rawFields,k)&&validField(rawFields[k]));
+        const cleanShape=()=>{
+          const nonempty=(v:unknown)=>typeof v==='string'&&!!v.trim();
+          const timestamp=(v:unknown):v is string=>canonicalObservationDate(v)||
+            (typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z'));
+          const web=(v:unknown)=>{try{if(typeof v!=='string')return false;const x=new URL(v);return ['https:','http:'].includes(x.protocol)&&!x.username&&!x.password;}catch{return false;}};
+          if(!(t.resultCommitSha===null||sha(t.resultCommitSha))||!(t.completedAt===null||date(t.completedAt))||
+            (t.status==='completed'&&(!sha(t.resultCommitSha)||!date(t.completedAt)))||
+            !Array.isArray(t.acceptanceChecks)||!t.acceptanceChecks.every((x:any)=>correctionExactKeys(x,['url','containsText','internalLinks'])&&
+              t.targetUrls.includes(x.url)&&nonempty(x.containsText)&&Array.isArray(x.internalLinks)&&x.internalLinks.every(web))||
+            !t.history.length||t.history.length>=100||t.history[0]?.event!=='ready'||!t.history.every((x:any,i:number)=>
+              correctionExactKeys(x,['event','at','actor','detail'])&&nonempty(x.event)&&nonempty(x.actor)&&typeof x.detail==='string'&&
+              date(x.at)&&(i===0||Date.parse(x.at)>=Date.parse(t.history[i-1].at))))return false;
+          const lease=t.executionClaim;
+          if(lease!==null&&(!correctionExactKeys(lease,['runId','actor','claimedAt','heartbeatAt','expiresAt'])||
+            !nonempty(lease.runId)||!nonempty(lease.actor)||!date(lease.claimedAt)||!date(lease.heartbeatAt)||!timestamp(lease.expiresAt)||
+            Date.parse(lease.claimedAt)>Date.parse(lease.heartbeatAt)||Date.parse(lease.heartbeatAt)>=Date.parse(lease.expiresAt)))return false;
+          const cp=t.gitOperationCheckpoint;
+          if(cp!==null&&(!correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
+            !phases.has(cp.phase)||!nonempty(cp.runId)||!['prepared','verified_branch'].includes(cp.transport)||cp.branch!=='seo/'+taskId||
+            !sha(cp.baseSha)||!(cp.headSha===null||sha(cp.headSha))||(['handoff_intent','handed_off'].includes(cp.phase)&&!sha(cp.headSha))||
+            !Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||!cp.paths.every(pathOK)||new Set(cp.paths).size!==cp.paths.length||
+            cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/')))||
+            typeof cp.detail!=='string'||!checkpointDate(cp.updatedAt)))return false;
+          const h=t.deliveryHandoff;
+          if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+            !handoffStates.has(h.state)||typeof h.validationSummary!=='string'||typeof h.lastError!=='string'||
+            !(h.updatedAt===null||date(h.updatedAt))||!(h.handedOffAt===null||date(h.handedOffAt))||
+            !(h.baseSha===null||sha(h.baseSha))||!(h.headSha===null||sha(h.headSha))||!(h.branch===null||h.branch==='seo/'+taskId)||
+            !(h.prNumber===null&&h.prUrl===null||Number.isSafeInteger(h.prNumber)&&h.prNumber>0&&h.prUrl==='https://github.com/'+site.repository+'/pull/'+h.prNumber)||
+            (h.state==='none'&&(h.validationSummary!==''||h.lastError!==''||
+              ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)))||
+            (h.state==='merged'&&(!sha(h.baseSha)||!sha(h.headSha)||h.branch===null||h.prNumber===null||!date(h.updatedAt)||!date(h.handedOffAt))))return false;
+          const v=t.deploymentVerification,required=['status','checkedAt','productionUrl','deployedCommitSha','detail'];
+          return !!v&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||
+            ['legacyPagesAliasBinding','descendantPublicationBinding'].includes(k)&&v[k]===null)&&verification.has(v.status)&&
+            (v.checkedAt===null||date(v.checkedAt))&&(v.productionUrl===null||web(v.productionUrl)&&new URL(v.productionUrl).origin===origin)&&
+            (v.deployedCommitSha===null||sha(v.deployedCommitSha))&&typeof v.detail==='string'&&
+            (v.status!=='verified'||date(v.checkedAt)&&v.productionUrl!==null&&sha(v.deployedCommitSha));
+        };
+        return {...invalidOwnershipRow('ordinary_target_scope'),...(local&&exactProjection&&cleanShape()?{rowTaskId:taskId}:{})};
+      }
       targetScope='explicit_cancelled_wrong_target';
     } else {
       // Multiple spellings/aliases for one canonical path need a separate
@@ -1311,7 +1373,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
             const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold);
             if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
-            else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic};
+            else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic,
+              ...(built.rowTaskId!==undefined?{rowTaskId:built.rowTaskId}:{})};
             else ownershipDiagnostic={reason:built.reason,validatedDocCount};
           }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
         }
