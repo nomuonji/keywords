@@ -334,7 +334,7 @@ export async function jobWorldJ82PublicEvidence(task:SeoTaskRecord,origin:string
   const bodyHashes:Record<string,string>={};
   const detail=await publicEvidence(task,origin,undefined,undefined,(raw,html,finalUrl,response)=>{
     if(!urls.includes(raw)||Object.hasOwn(bodyHashes,raw)||finalUrl.href!==raw||response.status!==200||
-      robotsNoindex(html)||/(?:^|[\s,;])(?:noindex|none)(?:$|[\s,;])/i.test(response.headers.get('x-robots-tag')??'')||
+      robotsNoindex(html)||/(?:^|[\s,;:])(?:noindex|none)(?:$|[\s,;:])/i.test(response.headers.get('x-robots-tag')??'')||
       requiredPublicExtractorVersion(raw)!=='job-world-profile-v1')throw Error('historical_public_identity_mismatch');
     const text=jobWorldProfileText(html,raw);
     if(!text)throw Error('historical_public_reading_body_unproven');

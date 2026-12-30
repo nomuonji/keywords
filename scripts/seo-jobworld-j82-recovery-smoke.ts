@@ -184,10 +184,10 @@ assert.equal(editorialMixedTaskEvidence(record,site,now,doc(record,EDITORIAL_OWN
 const observedReleases=daily.bySite.get(site.id)!.releases;
 raw.visits=raw.visits!.map(v=>{const n=observedReleases.get(v.key);return n?{...v,routingObservation:{...v.routingObservation!,lastKnownReleaseAt:n}}:v;});
 const snapshotBefore=JSON.stringify(raw);
-const loadScope=(task:any)=>siteEditorialWorklist(site.id,site.productionUrl,raw,async body=>{
+const loadScope=(task:any,unexpectedId=false)=>siteEditorialWorklist(site.id,site.productionUrl,raw,async body=>{
  assert.deepEqual(body.structuredQuery.select.fields.map((f:any)=>f.fieldPath),EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
  return [{document:{name:'projects/fixture/databases/(default)/documents/seoTasks/'+task.id,
-   fields:Object.fromEntries(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])]))},
+   fields:{...Object.fromEntries(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])])),...(unexpectedId?{id:field(task.id)}:{})}},
   readTime:new Date(now).toISOString()}];
 },now,repo,async()=>null,names=>names.length===1);
 const beforeScope:any=await loadScope(old);
@@ -201,6 +201,9 @@ assert.equal(afterScope.scopedRepairQueue?.counts?.recheck,2);
 assert.equal(afterScope.scopedRepairQueue?.counts?.actionable,1);
 assert.deepEqual(new Set(afterScope.activeReviewQueue.map((x:any)=>x.url)),new Set(all.slice(2)));
 assert.equal(JSON.stringify(raw),snapshotBefore);
+const unexpectedScoped:any=await loadScope(record,true);
+assert.equal(unexpectedScoped.taskOwnershipSnapshot?.rows[0]?.protectedScope,true);
+assert.equal(unexpectedScoped.scopedRepairQueue?.counts?.held,2);
 const tampered:any=await loadScope({...record,deploymentVerification:{...record.deploymentVerification,detail:'unproved descendant receipt'}});
 assert.equal(tampered.taskOwnershipSnapshot?.rows[0]?.protectedScope,true);
 const forgedSame:any=await loadScope({...record,deploymentVerification:{...record.deploymentVerification,deployedCommitSha:merge,detail:'forged reserved receipt'}});
@@ -229,6 +232,27 @@ for(const mutate of [
 ]){const changed=JSON.parse(source.current);mutate(changed);await negative(cur,content(JSON.stringify(changed),currentBlob));}
 const withStoredId={...doc(record,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION),fields:{...doc(record,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION).fields,id:field(record.id)}};
 assert.equal(editorialMixedTaskEvidence(record,site,now,withStoredId,parent)?.releases.size,2);
+
+const {jobWorldJ82PublicEvidence}=await import('./seo-publication-verifier.js');
+const actualFetch=globalThis.fetch;
+try {
+ for(const directive of ['googlebot:noindex','googlebot:none','all, googlebot:noindex','GOOGLEBOT: none']){
+   let fetched=0;
+   globalThis.fetch=async (input:any)=>{
+     fetched++;
+     const url=String(input);
+     assert.equal(url,old.targetUrls[0]);
+     const checks=old.acceptanceChecks.filter(c=>c.url===url);
+     const html='<html><head><link rel="canonical" href="'+url+'"></head><body><main>'+
+        checks.map(c=>'<p>'+c.containsText+'</p>'+c.internalLinks.map(l=>'<a href="'+l+'">reference</a>').join('')).join('')+'</main></body></html>';
+     const response=new Response(html,{status:200,headers:{'content-type':'text/html','x-robots-tag':directive}});
+     Object.defineProperty(response,'url',{value:url});return response;
+   };
+   await assert.rejects(jobWorldJ82PublicEvidence(old,site.productionUrl),/historical_public_identity_mismatch/);
+   assert.equal(fetched,1,'deny before second target; no extra public read');
+ }
+}finally{globalThis.fetch=actualFetch;}
+
 const noProofId={...withStoredId,fields:{...withStoredId.fields,id:field('unrelated')}};
 assert.equal(editorialMixedTaskEvidence(record,site,now,noProofId,parent)?.releases.size,0);
 assert.equal(editorialMixedTaskEvidence(record,site,now,{...withStoredId,fields:{...withStoredId.fields,id:{integerValue:'1'}}},parent)?.releases.size,0);

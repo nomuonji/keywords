@@ -1257,7 +1257,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     if(!wrongTarget&&!pendingAlias&&!unprovenOther&&resolveLiveAlias&&checked.length===docs.length){
       const candidates=checked.filter(x=>isReviewedMergedRecoveryId(x.name.slice(x.name.lastIndexOf('/')+1)));
       const c=candidates.length===1?candidates[0]:undefined;
-      if(c&&c.evidence.valid){
+      if(c&&c.evidence.valid&&(c.name.slice(c.name.lastIndexOf('/')+1)!==JOBWORLD_J82_RECOVERY_ID||!Object.hasOwn(c.rawFields,'id'))){
         const deploymentAt=witnessedReviewedRecoveredReleaseAt({...c.task,id:c.name.slice(c.name.lastIndexOf('/')+1)});
         if(deploymentAt!==null){
           try{reviewedRecoveryParent=proveTaskParent?.([...ids])===true;}catch{reviewedRecoveryParent=false;}
