@@ -751,7 +751,7 @@ type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_rev
 const ownershipSnapshotMaxBytes=96*1024;
 type OwnershipCheckpoint={state:'none'|'unknown'}|{state:'recorded';phase:string;paths:string[]};
 type OwnershipRow={
-  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
+  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold'|'verified_bound_legacy_alias_hold';legacySourceTargets?:string[];recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
   checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
   handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
   reviewedNoEditOwnership?:NonNullable<ReturnType<typeof witnessedJobWorldNoEdit>>;
@@ -879,6 +879,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // evidence. Preserve at most one such row without mapping its foreign
     // target. All other foreign/alias/correction ambiguity omits the snapshot.
     let targetScope:OwnershipRow['targetScope']='same_origin';
+    let boundLegacyTargets:string[]|undefined;
     if(!t.targetUrls.every(exactUrl)){
       if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1){
         // Diagnostic only: the private builder is called after the complete
@@ -902,7 +903,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         });
         const exactProjection=!Object.hasOwn(rawFields,'id')&&Object.keys(rawFields).length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
           EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.every(k=>Object.hasOwn(rawFields,k)&&validField(rawFields[k]));
-        const cleanShape=()=>{
+        const cleanShape=(allowBoundLegacy=false)=>{
           const nonempty=(v:unknown)=>typeof v==='string'&&!!v.trim();
           const timestamp=(v:unknown):v is string=>canonicalObservationDate(v)||
             (typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(Date.parse(v)).toISOString()===v.replace(/Z$/,'.000Z'));
@@ -936,11 +937,36 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
             (h.state==='merged'&&(!sha(h.baseSha)||!sha(h.headSha)||h.branch===null||h.prNumber===null||!date(h.updatedAt)||!date(h.handedOffAt))))return false;
           const v=t.deploymentVerification,required=['status','checkedAt','productionUrl','deployedCommitSha','detail'];
           return !!v&&required.every(k=>Object.hasOwn(v,k))&&Object.keys(v).every(k=>required.includes(k)||
-            ['legacyPagesAliasBinding','descendantPublicationBinding'].includes(k)&&v[k]===null)&&verification.has(v.status)&&
+            (['legacyPagesAliasBinding','descendantPublicationBinding'].includes(k)&&v[k]===null||allowBoundLegacy&&k==='legacyPagesAliasBinding'))&&verification.has(v.status)&&
             (v.checkedAt===null||date(v.checkedAt))&&(v.productionUrl===null||web(v.productionUrl)&&new URL(v.productionUrl).origin===origin)&&
             (v.deployedCommitSha===null||sha(v.deployedCommitSha))&&typeof v.detail==='string'&&
             (v.status!=='verified'||date(v.checkedAt)&&v.productionUrl!==null&&sha(v.deployedCommitSha));
         };
+        // Only reuse the already accepted, internal publication-verifier
+        // binding. Preserve canonical protection, not a new release or a
+        // claim. Every persisted target must be a unique old Pages URL;
+        // mixed native/legacy rows, refusal and incomplete proof stay closed.
+        if(!local&&exactProjection&&t.status==='completed'&&t.deploymentVerification?.legacyPagesAliasBinding&&
+          cleanShape(true)&&t.acceptanceChecks.length===0&&
+          (t.deliveryHandoff.state!=='merged'||t.deliveryHandoff.lastError==='')&&!hasRecordedSeoTaskRefusal(t)&&!['refused','review_required'].includes(t.gitOperationCheckpoint?.phase)&&
+          t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)&&!isReservedMergedRecoveryEvent(ev.event)&&
+            !/refus|denied|reject|review_required/i.test(ev.event)))try{
+          const bound=verifiedLegacyPagesTargets(t,site.id,site.repository!,site.productionUrl,now);
+          const source=t.targetUrls as string[],targets=source.map(u=>bound.targets.get(u));
+          // The established verifier binds raw path identity one-to-one. For
+          // this ownership projection also require the ordinary canonical
+          // URL/path bijection and agreement with the already computed keys.
+          if(bound.targets.size===source.length&&source.every(u=>u.length<=2048&&new URL(u).href===u&&
+            !/%|\/{2,}/.test(new URL(u).pathname))&&targets.every(exactUrl)&&
+            targets.every(u=>!new URL(u).pathname.includes('%'))&&
+            new Set(targets.map(u=>new URL(u).pathname.replace(/\/+$/,''))).size===targets.length&&
+            new Set(targets.map(u=>scopedKey(u,origin))).size===targets.length&&
+            evidence.keys.length===targets.length&&targets.every((u,i)=>scopedKey(u,origin)===evidence.keys[i])&&
+            (bound.mode!=='identity_only'||targets.every(u=>evidence.blocked.has(scopedKey(u,origin))&&!evidence.releases.has(scopedKey(u,origin))))){
+            boundLegacyTargets=targets;targetScope='verified_bound_legacy_alias_hold';
+          }
+        }catch{/* Unknown/changed alias proof retains the former diagnostic. */}
+        if(!boundLegacyTargets){
         // Preserve the previous #510 ID/hold result and short-circuit.
         const idEligible=local&&exactProjection&&cleanShape();
         const base={...invalidOwnershipRow('ordinary_target_scope'),...(idEligible?{rowTaskId:taskId}:{})};
@@ -992,8 +1018,8 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         const rowIdOmission:RowIdOmission|undefined=idEligible?undefined:!local?'local_scope':!exactProjection?'projection':'typed_shape';
         return {...base,targetScopeCause:firstCause(),...(rowIdOmission?{rowIdOmission}:{}),
           ...(fingerprintEligible?{rowTaskFingerprint:createHash('sha256').update('my46-ownership-row-task-v1\0').update(JSON.stringify([site.id,site.repository,taskId])).digest('hex')}:{})};
-      }
-      targetScope='explicit_cancelled_wrong_target';
+        }
+      } else targetScope='explicit_cancelled_wrong_target';
     } else {
       // Multiple spellings/aliases for one canonical path need a separate
       // existing identity resolution, not a complete-looking optional list.
@@ -1045,7 +1071,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     }
     const recordedRefusal=hasRecordedSeoTaskRefusal(t);
     const priorDenialOrReview=recordedRefusal||cp?.phase==='review_required'||t.history.some((h:any)=>/refus|denied|safety_write_rejected|authorization_denied/i.test(h.event));
-    const heldTargets=evidence.blocked.size>0||evidence.manual.size>0;
+    const heldTargets=!!boundLegacyTargets||evidence.blocked.size>0||evidence.manual.size>0;
     const typedHistory=t.history.length>0&&t.history.length<100&&t.history[0]?.event==='ready'&&t.history.every((ev:any,i:number)=>
       correctionExactKeys(ev,['event','at','actor','detail'])&&typeof ev.event==='string'&&!!ev.event.trim()&&
       date(ev.at)&&(i===0||Date.parse(ev.at)>=Date.parse(t.history[i-1].at))&&typeof ev.actor==='string'&&!!ev.actor.trim()&&typeof ev.detail==='string');
@@ -1075,13 +1101,13 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     const noEdit=!Object.hasOwn(rawFields,'id')&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
       checkpoint.state==='none'&&claimState==='none'&&handoffState==='none'
       ?witnessedJobWorldNoEdit({...t,id:taskId},now):null;
-    const priorOperationUnresolved=!completedReceipt&&!noEdit&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
+    const priorOperationUnresolved=!!boundLegacyTargets||!completedReceipt&&!noEdit&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
       checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||
       !present('resultCommitSha')||t.resultCommitSha!==null||!present('completedAt')||t.completedAt!==null);
     const protectedScope=targetScope!=='same_origin'||active.has(t.status)||priorDenialOrReview||priorOperationUnresolved||heldTargets||
       checkpoint.state==='unknown'||checkpoint.state==='recorded'&&checkpoint.phase!=='handed_off'||
       claimState!=='none'||!['none','merged'].includes(handoffState);
-    rows.push({taskId,status:t.status,targetUrls:[...t.targetUrls],articleIds:[...t.articleIds],targetScope,recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
+    rows.push({taskId,status:t.status,targetUrls:boundLegacyTargets??[...t.targetUrls],articleIds:[...t.articleIds],targetScope,...(boundLegacyTargets?{legacySourceTargets:[...t.targetUrls]}:{}),recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
       checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',
       requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0,...(noEdit?{reviewedNoEditOwnership:noEdit}:{})});
   }

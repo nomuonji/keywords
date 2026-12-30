@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {runDraftWorklist,runResumedDraftWorklist,preflightResumedDraftWorklist} from './editorial-draft-worklist-cli.js';
 import {replayArchivedOrdinaryUnmet,currentResumedEditingSample,editingWorkReceipt} from '../packages/commands/src/editorial-draft-worklist.js';
-import {verifyHistoricalResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
+import {verifyHistoricalResumeEvidence,ownedScope} from '../packages/commands/src/editorial-resume-evidence.js';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
 import {prepareDirectReceipt,prepareResumedDirectReceipt,prepareResumedPassHistory,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
 const now=Date.now(),ts=(offset:number)=>new Date(now+offset).toISOString(),sha=(s:string)=>createHash('sha256').update(s).digest('hex');
@@ -52,6 +52,51 @@ const oldSettled=oldAttempt.cas.rawResponse.structuredContent;
 const snapshot=(rows:any[],offset:number)=>({version:'verified-site-task-snapshot-v1',siteId,repository:repo,sourceCapturedAt:ts(-950000),taskReadTime:ts(offset),taskCount:rows.length,purpose:'task_list_projection_only',rows});
 const scope=(rows:any[],offset:number)=>({snapshot:snapshot(rows,offset),knownOwnedPaths:[],ownershipScopeInspected:true,pathAndIdentityProofComplete:true,registryConfirmed:true,noConflictingRefOrPr:true,exactCurrentInventoryObserved:true});
 const own={taskId:id,status:'ready',targetUrls:[url],articleIds:[articleId],targetScope:'same_origin',recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,checkpoint:{state:'none'},claimState:'none',handoffState:'none',heldTargets:true,protectedScope:true,requiresPathProof:true,requiresIdentityProof:true};
+ // A persisted verified Pages alias remains protected, with both original
+ // source and canonical identity. It never owns a resumed candidate;
+ // a separate ordinary row may proceed only after the same complete path
+ // and identity proof already required by this trusted consumer.
+ {
+   const candidate={id,targetUrls:[url],articleIds:[articleId]};
+   const priorPath='content/prior.md',old='https://fixture-repo.pages.dev/articles/prior/',mapped=origin+'/articles/prior/';
+   const alias={...own,taskId:'old-bound-alias',status:'completed',targetUrls:[mapped],legacySourceTargets:[old],articleIds:[],
+     targetScope:'verified_bound_legacy_alias_hold',checkpoint:{state:'recorded',phase:'handed_off',paths:[priorPath]},handoffState:'merged'};
+   const proof=(r:any,knownOwnedPaths=[priorPath])=>({...scope([own,r],-1000),knownOwnedPaths});
+   const accept=(r:any,knownOwnedPaths=[priorPath])=>ownedScope(source,candidate,proof(r,knownOwnedPaths),true,now);
+   assert.equal(ownedScope(source,candidate,scope([own],-1000),true,now),true);
+   assert.equal(accept(alias),true);
+   assert.equal(accept({...alias,articleIds:['another-article']}),true);
+   assert.equal(accept({...alias,checkpoint:{state:'none'}}),true);
+   const pair={...alias,targetUrls:[mapped,origin+'/articles/another/'],legacySourceTargets:[old,'https://fixture-repo.pages.dev/articles/another/']};
+   assert.equal(accept(pair),true);
+   assert.equal(ownedScope(source,candidate,{...scope([alias],-1000),knownOwnedPaths:[priorPath]},false,now),true);
+   for(const r of [
+     {...alias,taskId:id},{...alias,status:'ready'},{...alias,recordedRefusal:true},{...alias,priorDenialOrReview:true},
+     ...['priorOperationUnresolved','heldTargets','protectedScope','requiresPathProof','requiresIdentityProof'].map(k=>({...alias,[k]:false})),
+     {...alias,claimState:'unknown'},{...alias,handoffState:'unknown'},{...alias,checkpoint:{state:'unknown'}},
+     {...alias,checkpoint:{state:'recorded',phase:'review_required',paths:[priorPath]}},
+     {...alias,checkpoint:{state:'recorded',phase:'handed_off',paths:[path]}},
+     {...alias,checkpoint:{state:'recorded',phase:'handed_off',paths:['content/unproved.md']}},
+     {...alias,targetUrls:[url],legacySourceTargets:['https://fixture-repo.pages.dev/articles/resume-unit/']},
+     {...alias,articleIds:[articleId]},
+     {...alias,legacySourceTargets:[]},{...alias,legacySourceTargets:[mapped]},
+     {...alias,legacySourceTargets:['https://unknown.example.invalid/articles/prior/']},
+     {...alias,legacySourceTargets:['https://fixture-repo.pages.dev/articles/different/']},
+     {...alias,legacySourceTargets:['https://fixture-repo.pages.dev/articles/prior/?']},
+     {...alias,legacySourceTargets:['https://fixture-repo.pages.dev/articles/%70rior/'],targetUrls:[origin+'/articles/%70rior/']},
+     {...pair,legacySourceTargets:[old,'https://other-project.pages.dev/articles/another/']},
+     {...alias,targetUrls:[mapped,mapped.replace(/\/$/,'')],legacySourceTargets:[old,old.replace(/\/$/,'')]},
+     {...alias,targetScope:'same_origin'},{...alias,targetScope:'verified_live_legacy_alias_hold'},
+     {...alias,extra:'not an ownership projection'}
+   ])assert.equal(accept(r),false);
+   assert.equal(accept(alias,[]),false);
+   assert.equal(accept(alias,['content/different.md']),false);
+   assert.equal(accept(alias,[path,priorPath]),false);
+   assert.equal(ownedScope(source,candidate,{...proof(alias),pathAndIdentityProofComplete:false},true,now),false);
+   assert.equal(ownedScope(source,candidate,{...proof(alias),noConflictingRefOrPr:false},true,now),false);
+   console.log('Bound legacy ownership: unique canonical/source mapping, protected other row only, ordinary path/identity proof unchanged.');
+ }
+
 const archive:any={initialReady:create,claim:oldClaim,attempts:[oldAttempt],source,ownerScope:scope([],-910000)};
 const replay=(i:any,at:number,n:0|1)=>replayArchivedOrdinaryUnmet(i,at,n,verifyGeneratedPage);
 assert.equal(verifyHistoricalResumeEvidence(archive,replay),true);
