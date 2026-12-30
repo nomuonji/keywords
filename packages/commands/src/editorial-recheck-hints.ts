@@ -82,7 +82,7 @@ export function settleEditorialRecheckHints(hints:EditorialRecheckHints,result:E
       // missing q rows from visits; that is not a new formal witness.
       const oldQs=Array.isArray(previous?.queue)?previous.queue.filter(x=>key(x.url)===k):[],oldVs=Array.isArray(previous?.visits)?previous.visits.filter(x=>x.key===k):[];
       const oq=oldQs.length===1?oldQs[0]:undefined,ov=oldVs.length===1?oldVs[0]:undefined;
-      if(!f&&oq&&ov&&oq.url===q.url&&ov.pendingScoreReason===undefined&&!Object.hasOwn(ov,'lastNativeAttempt')&&
+      if(!f&&oq&&ov&&iso(previous?.capturedAt,at)&&oq.url===q.url&&ov.pendingScoreReason===undefined&&!Object.hasOwn(ov,'lastNativeAttempt')&&
         verifiedNativeReceiptPolicy(oq,ov,Date.parse(previous!.capturedAt))===policy&&ov.fullSha===v.fullSha&&ov.excerptSha===v.excerptSha&&
         ov.scoredAt===v.scoredAt&&ov.valueRisk===v.valueRisk&&ov.claimRisk===v.claimRisk&&
         stable(ov.nativeSampleReceipt)===stable(v.nativeSampleReceipt)&&stable(ov.legacyV1)===stable(v.legacyV1))return [];
