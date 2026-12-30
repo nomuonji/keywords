@@ -53,10 +53,12 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith(':runQuery')) {
     const query = body.structuredQuery;
     const collection = query.from[0].collectionId;
-    const filter = query.where.fieldFilter;
-    const expected = decodeField(filter.value);
+    assert.ok(!query.where.compositeFilter || query.where.compositeFilter.op === 'AND', 'Unexpected composite query operator');
+    const filters = query.where.compositeFilter?.filters ?? [query.where];
+    assert.ok(Array.isArray(filters) && filters.length > 0 && filters.every((entry: any) => entry?.fieldFilter?.op === 'EQUAL' && typeof entry.fieldFilter.field?.fieldPath === 'string' && entry.fieldFilter.value !== undefined), 'Unexpected query operator or shape');
     const result = [...docs.values()]
-      .filter(doc => doc.name.startsWith(`${root}${collection}/`) && decodeField(doc.fields?.[filter.field.fieldPath]) === expected)
+      .filter(doc => doc.name.startsWith(`${root}${collection}/`) && filters.every(({fieldFilter: filter}: any) =>
+        decodeField(doc.fields?.[filter.field.fieldPath]) === decodeField(filter.value)))
       .slice(0, Number(query.limit ?? 500))
       .map(document => ({ document }));
     return Response.json(result);
