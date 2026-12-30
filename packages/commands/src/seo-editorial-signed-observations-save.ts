@@ -9,7 +9,7 @@ import { finalDraftSample, canonicalKey, publicArticleUrl, articleRoute, nativeC
 import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signed-public-render.js';
 import { requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK } from './editorial-repair-queue.js';
 import { knownSamplePolicy, CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
-import { verifySignedPublicClefReceipt, signedReceiptMatchesCurrentSample, publicClefKeys, boundedSignedObservations, sameSignedPublicReceipt,
+import { isLegacyOwnerOtonaNap, verifySignedPublicClefReceipt, signedReceiptMatchesCurrentSample, publicClefKeys, boundedSignedObservations, sameSignedPublicReceipt,
   signedPublicCanonicalJson, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
   type SignedPublicClefReceipt, type SignedPublicObservation, type PublicClefKeyring } from './editorial-signed-public-observation.js';
 
@@ -37,12 +37,12 @@ async function boundedHtml(response:Response):Promise<string>{
  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
 }
 type PublicSampleScope=Pick<SignedPublicClefReceipt['payload'],'siteId'|'repository'|'canonicalUrl'|'samplePolicyVersion'|'bodyExtractorVersion'>;
-async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof fetch){
+async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof fetch,legacyOwner=false){
  const u=p.canonicalUrl,origin=new URL(site.productionUrl).origin;
  if(site.status!=='active'||site.id!==p.siteId||site.repository!==p.repository||nativeCohortOrigin(site)!=='supported'||
    publicArticleUrl(u,origin)!==u||articleRoute(u)==='utility'||p.bodyExtractorVersion!==(requiredPublicExtractorVersion(u)??null))return null;
  const path=decodeURIComponent(new URL(u).pathname);
- if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path))return null;
+ if(!(legacyOwner&&isLegacyOwnerOtonaNap(p))&&/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path))return null;
  try{
   const response=await fetcher(u,{redirect:'error',signal:AbortSignal.timeout(10_000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
   if(response.status!==200||response.url!==u||!response.headers.get('content-type')?.includes('text/html')||signedPublicNoindex(response.headers.get('x-robots-tag')??''))return null;
@@ -124,7 +124,7 @@ async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknow
    scopeKind='existing_queue';priorIdentitySha=signedHistoricalIdentity(q,v);
    if(!priorIdentitySha){out('held','historical_row_identity_unverified');continue;}
   }else{out('held','ambiguous_historical_scope');continue;}
-  const sample=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher);
+  const sample=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher,true);
   if(!sample||sample.fullSha!==r.fullSha||sample.excerptSha!==r.fullSha){out('held','current_v3_public_body_mismatch');continue;}
   const next:LegacyOwnerObservation={record:r,legacyId,observedAt:new Date(deps.clock()).toISOString(),bodyExtractorVersion,scopeKind,priorIdentitySha,invalidatedAt:null,invalidatedFullSha:null};
   if(!currentLegacyOwnerObservation(next,q,v,deps.clock())){out('held','current_legacy_preimage_unverified');continue;}

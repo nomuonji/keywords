@@ -1,4 +1,4 @@
-import { scopeUrl, signedPublicCanonicalJson, signedPublicSha, publicObservationOriginalScope, publicObservationScopeReusable, type RawSignedQ, type RawSignedV, type PublicObservationScope } from './editorial-signed-public-observation.js';
+import { legacyOwnerScopeUrl, signedPublicCanonicalJson, signedPublicSha, publicObservationOriginalScope, publicObservationScopeReusable, type RawSignedQ, type RawSignedV, type PublicObservationScope } from './editorial-signed-public-observation.js';
 import { CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 
 // Owner's migrated historical summary, explicitly NOT a signed/native receipt.
@@ -19,7 +19,7 @@ export type LegacyOwnerObservation={record:LegacyOwnerRecord;legacyId:string;obs
 export function legacyOwnerRecord(raw:unknown,now=Date.now()):LegacyOwnerRecord|null{
  if(!exact(raw,keys)||!obj(raw)||raw.kind!==LEGACY_OWNER_KIND||!(raw.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||raw.samplePolicyVersion===null)||
   typeof raw.siteId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(raw.siteId)||typeof raw.repository!=='string'||!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(raw.repository)||raw.repository.split('/').some((x:string)=>x==='.'||x==='..')||
-  !scopeUrl(raw.canonicalUrl)||!hex(raw.fullSha)||!risk(raw.valueRisk)||!(raw.claimRisk===null||risk(raw.claimRisk))||
+  !legacyOwnerScopeUrl({siteId:raw.siteId,repository:raw.repository,canonicalUrl:raw.canonicalUrl})||!hex(raw.fullSha)||!risk(raw.valueRisk)||!(raw.claimRisk===null||risk(raw.claimRisk))||
   typeof raw.sourcePageId!=='string'||!/^page_[A-Za-z0-9_-]{1,100}$/.test(raw.sourcePageId)||typeof raw.sourceBlockId!=='string'||!/^[A-Za-z0-9_-]{1,120}$/.test(raw.sourceBlockId)||
   !optionalPast(raw.sourceCheckedAt,now)||!optionalPast(raw.sourceScoredAt,now)||raw.sourceCheckedAt!==null&&raw.sourceScoredAt!==null&&instant(raw.sourceScoredAt)>instant(raw.sourceCheckedAt)||
   !(raw.sourceExcerptSha===null||raw.sourceExcerptSha===raw.fullSha)||!(raw.sourceRubricVersion===null||typeof raw.sourceRubricVersion==='string'&&/^[A-Za-z0-9_.-]{1,100}$/.test(raw.sourceRubricVersion)))return null;
