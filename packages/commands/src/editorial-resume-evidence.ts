@@ -81,10 +81,50 @@ export function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,
  const noEdit=(r:any)=>r.taskId!==t.id&&exactJobWorldNoEditOwnershipRow(r,s.siteId,s.repository,Date.parse(a.taskReadTime));
  if(a.rows.some((r:any)=>r.taskId!==t.id&&!noEdit(r))&&o.knownOwnedPaths.length===0)return false;
  const ids=new Set<string>();let owner=0;
+ // Only the separate protected row emitted by the existing strict persisted
+ // Pages binding projection is accepted here. It can never be the resumed
+ // Task itself. The trusted caller's ordinary complete path/identity proof
+ // still applies to both the old source and mapped canonical identities.
+ const boundAlias=(r:any)=>{
+   if(!exact(r,['taskId','status','targetUrls','articleIds','targetScope','legacySourceTargets','recordedRefusal','priorDenialOrReview',
+     'priorOperationUnresolved','checkpoint','claimState','handoffState','heldTargets','protectedScope','requiresPathProof','requiresIdentityProof'])||
+     typeof r.taskId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(r.taskId)||r.taskId===t.id||r.status!=='completed'||r.targetScope!=='verified_bound_legacy_alias_hold'||
+     r.recordedRefusal!==false||r.priorDenialOrReview!==false||
+     !['priorOperationUnresolved','heldTargets','protectedScope','requiresPathProof','requiresIdentityProof'].every(k=>r[k]===true)||
+     !['none','present'].includes(r.claimState)||r.handoffState==='unknown'||
+     !Array.isArray(r.articleIds)||r.articleIds.some((x:any)=>typeof x!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(x))||
+     !Array.isArray(r.targetUrls)||!r.targetUrls.length||!Array.isArray(r.legacySourceTargets)||
+     r.legacySourceTargets.length!==r.targetUrls.length||new Set(r.legacySourceTargets).size!==r.legacySourceTargets.length)return false;
+   // A global list of unrelated paths is not an authoritative per-row
+   // path proof. A bound legacy row with no recorded checkpoint remains
+   // visible in the snapshot, but cannot establish a resumable owner scope.
+   const cp=r.checkpoint;
+   if(!exact(cp,['state','phase','paths'])||cp.state!=='recorded'||!['handoff_intent','handed_off','started'].includes(cp.phase)||
+     !Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||new Set(cp.paths).size!==cp.paths.length||
+     cp.paths.some((p:any)=>!pathOK(p)||/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)||/[\x00-\x1f\x7f]/.test(p)||p.split('/').some((part:string)=>part.toLowerCase()==='.git')||!o.knownOwnedPaths.includes(p))||
+     cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return false;
+   try{
+     const sourceOrigins=new Set<string>(),paths=new Set<string>(),keys=new Set<string>();
+     for(const [i,old] of r.legacySourceTargets.entries()){
+       const mapped=r.targetUrls[i];
+       if(typeof old!=='string'||old.length>2048||typeof mapped!=='string'||mapped.length>2048)return false;
+       const x=new URL(old),y=new URL(mapped);
+       if(x.href!==old||y.href!==mapped||!/^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev$/.test(x.origin)||x.origin===s.origin||
+         x.protocol!=='https:'||y.protocol!=='https:'||y.origin!==s.origin||x.username||x.password||x.port||x.search||x.hash||/[?#]/.test(old)||
+         y.username||y.password||y.port||y.search||y.hash||/[?#]/.test(mapped)||x.pathname!==y.pathname||
+         /%|\/{2,}/.test(y.pathname)||/\.xml(?:\.gz)?\/?$/i.test(x.pathname))return false;
+       const key=canonicalKey(mapped);if(!hex(key,32))return false;
+       sourceOrigins.add(x.origin);paths.add(y.pathname.replace(/\/+$/,''));keys.add(key);
+     }
+     return sourceOrigins.size===1&&paths.size===r.targetUrls.length&&keys.size===r.targetUrls.length;
+   }catch{return false;}
+ };
  for(const r of a.rows){
    if(noEdit(r)){if(ids.has(r.taskId))return false;ids.add(r.taskId);continue;}
+   const protectedAlias=boundAlias(r);
+   if(Object.hasOwn(r,'legacySourceTargets')&&!protectedAlias)return false;
    if(!str(r.taskId)||ids.has(r.taskId)||!Array.isArray(r.targetUrls)||r.targetUrls.length===0||new Set(r.targetUrls).size!==r.targetUrls.length||!r.targetUrls.every((u:any)=>{try{const x=new URL(u);return typeof u==='string'&&x.href===u&&x.origin===s.origin&&x.protocol==='https:'&&!x.username&&!x.password&&!x.search&&!x.hash&&!/%(?![0-9a-f]{2})|%(?:2f|5c|25)/i.test(x.pathname)&&!/[\\\x00-\x1f]/.test(decodeURIComponent(x.pathname));}catch{return false;}})||
-      !Array.isArray(r.articleIds)||r.articleIds.length===0||new Set(r.articleIds).size!==r.articleIds.length||!r.articleIds.every(str)||r.targetScope!=='same_origin'||
+      !Array.isArray(r.articleIds)||!protectedAlias&&r.articleIds.length===0||new Set(r.articleIds).size!==r.articleIds.length||!r.articleIds.every(str)||r.targetScope!=='same_origin'&&!protectedAlias||
       !['ready','issued','proposed','in_progress','completed','cancelled','superseded'].includes(r.status)||
       !['recordedRefusal','priorDenialOrReview','priorOperationUnresolved','heldTargets','protectedScope','requiresPathProof','requiresIdentityProof'].every(k=>typeof r[k]==='boolean')||
       !r.checkpoint||!['none','recorded','unknown'].includes(r.checkpoint.state)||
@@ -93,7 +133,7 @@ export function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,
    // All other rows, including ambiguous root/shared-file rows, are held until
    // independently resolved by the caller's complete exact path proof. No
    // missing/unknown target identity is inferred to be unowned.
-   const collision=r.targetUrls.some((u:string)=>canonicalKey(u)===canonicalKey(s.canonicalUrl)||decodeURIComponent(new URL(u).pathname).replace(/\/+$/,'')===decodeURIComponent(new URL(s.canonicalUrl).pathname).replace(/\/+$/,''))||
+   const collision=[...r.targetUrls,...(protectedAlias?r.legacySourceTargets:[])].some((u:string)=>canonicalKey(u)===canonicalKey(s.canonicalUrl)||decodeURIComponent(new URL(u).pathname).replace(/\/+$/,'')===decodeURIComponent(new URL(s.canonicalUrl).pathname).replace(/\/+$/,''))||
        r.articleIds.some((id:string)=>t.articleIds.includes(id));
    if(r.taskId===t.id){if(!sameTask||++owner!==1||!equal(r.targetUrls,t.targetUrls)||!equal(r.articleIds,t.articleIds)||
       r.status!=='ready'||r.recordedRefusal||r.priorDenialOrReview||r.checkpoint.state!=='none'||r.claimState!=='none'||r.handoffState!=='none')return false;}

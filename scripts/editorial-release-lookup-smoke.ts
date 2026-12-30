@@ -252,11 +252,65 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
      legacyPagesAliasBinding:{version:1,mode:'identity_only',siteId:site,repository:repo,resultCommitSha:base,deployedCommitSha:head,
        observedDeploymentSha:'3'.repeat(40),productionUrl:origin,checkedAt:capture,observedAt:'2026-12-22T11:30:00Z',aliasOrigin:legacyOrigin,
        targets:[{sourceUrl:legacyUrl,targetUrl:url}]}}};
+ // The existing actual binding contract was previously blocked by the
+ // optional ownership snapshot despite a successful scoped lookup. Admit
+ // only its exact canonical protected projection, not a release or claim.
  const aliasScope=await check([doc(legacy)]);
- assert.deepEqual(aliasScope.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',
-   targetScopeCause:'foreign_or_legacy_origin',rowIdOmission:'local_scope'});
- assert.ok(!JSON.stringify(aliasScope.taskOwnershipDiagnostic).includes(legacyOrigin));
+ assert.equal(aliasScope.status,'site_tasks_verified');
+ assert.equal(aliasScope.taskOwnershipDiagnostic,undefined);
+ const protectedRow={taskId:id,status:'completed',targetUrls:[url],articleIds:[],targetScope:'verified_bound_legacy_alias_hold',
+   legacySourceTargets:[legacyUrl],recordedRefusal:false,priorDenialOrReview:false,priorOperationUnresolved:true,
+   checkpoint:{state:'none'},claimState:'none',handoffState:'none',heldTargets:true,protectedScope:true,requiresPathProof:true,requiresIdentityProof:true};
+ assert.deepEqual(aliasScope.taskOwnershipSnapshot.rows,[protectedRow]);
  assert.equal(aliasScope.scopedRepairQueue.counts.held,1);
+ const ordinary={...task,targetUrls:[origin+'jobs/independent']};
+ const both=await check([doc(legacy),doc(ordinary,parent+'independent')]);
+ const priorRoute=await check([doc(legacy),doc(ordinary,parent+'independent')],false);
+ assert.equal(both.taskOwnershipSnapshot.taskCount,2);
+ assert.deepEqual(both.taskOwnershipSnapshot.rows[0],protectedRow);
+ assert.equal(both.taskOwnershipSnapshot.rows[1].targetScope,'same_origin');
+ assert.deepEqual(both.scopedRepairQueue,priorRoute.scopedRepairQueue);
+ assert.deepEqual(both.activeReviewQueue,priorRoute.activeReviewQueue);
+ assert.equal(both.claimLeaseDiagnostic,undefined);
+ assert.equal(both.sameTaskReclaimHints,undefined);
+ const withBinding=(patch:any,targets=[legacyUrl])=>({...legacy,targetUrls:targets,
+   deploymentVerification:{...legacy.deploymentVerification,legacyPagesAliasBinding:{...legacy.deploymentVerification.legacyPagesAliasBinding,...patch}}});
+ const released=withBinding({mode:'release_verified',observedDeploymentSha:head});
+ const releasedScope=await check([doc(released)]);
+ assert.deepEqual(releasedScope.taskOwnershipSnapshot.rows,[protectedRow]);
+ const releasedPrior=await check([doc(released)],false);
+ assert.deepEqual(releasedScope.scopedRepairQueue,releasedPrior.scopedRepairQueue);
+ assert.deepEqual(releasedScope.activeReviewQueue,releasedPrior.activeReviewQueue);
+ const legacyOther=legacyOrigin+'/jobs/another',otherUrl=origin+'jobs/another';
+ const pair=withBinding({targets:[{sourceUrl:legacyUrl,targetUrl:url},{sourceUrl:legacyOther,targetUrl:otherUrl}]},[legacyUrl,legacyOther]);
+ const pairScope=await check([doc({...pair,articleIds:['article-1','article-2']})]);
+ assert.deepEqual(pairScope.taskOwnershipSnapshot.rows[0],{...protectedRow,targetUrls:[url,otherUrl],
+   legacySourceTargets:[legacyUrl,legacyOther],articleIds:['article-1','article-2']});
+ const cpLegacy={...legacy,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'handed_off'},deliveryHandoff:{...started.deliveryHandoff,state:'merged',handedOffAt:capture}};
+ const cpScope=await check([doc(cpLegacy)]);
+ assert.deepEqual(cpScope.taskOwnershipSnapshot.rows[0],{...protectedRow,checkpoint:{state:'recorded',phase:'handed_off',paths:['src/article.md']},handoffState:'merged'});
+ // No foreign/ambiguous/incomplete or refusal shape is newly admitted.
+ const aliasMissing:any={...legacy};delete aliasMissing.executionClaim;
+ const slash=withBinding({targets:[{sourceUrl:legacyUrl,targetUrl:url},{sourceUrl:legacyUrl+'/',targetUrl:url+'/'}]},[legacyUrl,legacyUrl+'/']);
+ const encoded=withBinding({targets:[{sourceUrl:legacyOrigin+'/jobs/%72ope-access-technician',targetUrl:origin+'jobs/%72ope-access-technician'}]},[legacyOrigin+'/jobs/%72ope-access-technician']);
+ for(const invalidAlias of [
+   aliasMissing,{...legacy,id},{...legacy,internalNote:'unexpected'},{...legacy,executionClaim:'malformed'},
+   {...legacy,history:refusedHistory},{...legacy,history:unknownHistory},
+   {...legacy,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'review_required'}},
+   {...legacy,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'refused'}},
+   {...legacy,acceptanceChecks:[{url:legacyUrl,containsText:'old acceptance',internalLinks:[]}]},
+   {...legacy,deliveryHandoff:{state:'merged'}},
+   withBinding({mode:'identity_only',observedDeploymentSha:head}),
+   withBinding({repository:'other/repo'}),
+   withBinding({aliasOrigin:'https://foreign.example.invalid'}),
+   withBinding({targets:[{sourceUrl:legacyUrl,targetUrl:otherUrl}]}),
+   withBinding({targets:[{sourceUrl:legacyUrl,targetUrl:url},{sourceUrl:legacyUrl,targetUrl:url}]}),
+   withBinding({},[legacyUrl,otherUrl]),slash,encoded,
+   {...legacy,targetUrls:['https://foreign.example.invalid/jobs/rope-access-technician']}
+ ])assert.equal((await check([doc(invalidAlias)])).taskOwnershipSnapshot,undefined);
+ assert.equal((await check([doc(legacy)],false)).taskOwnershipSnapshot,undefined);
+ assert.equal((await check([doc(legacy,'projects/foreign/databases/(default)/documents/seoTasks/'+id)])).taskOwnershipSnapshot,undefined);
+ console.log('Persisted strict Pages binding: canonical protected identity only; both release modes, multi-target/path proof, unchanged scoped routing, negative cases.');
 
  for(const r of [
    await check([doc()],false),
