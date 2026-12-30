@@ -48,6 +48,17 @@ console.log('site measurement registry smoke passed: dynamic sites, preserved bi
 // Push/default dispatch remain measurement-only. The owner may explicitly
 // advance the same daily allocation, without changing its admission/serialization.
 const workflow=readFileSync(new URL('../.github/workflows/site-measurement.yml',import.meta.url),'utf8');
+// Only code used by the push measurement lane should trigger its all-site scan.
+// Public triage code is exercised by CI and runs through the existing schedule or owner recovery.
+const measurementPushPaths=workflow.match(/^  push:\n([\s\S]*?)(?=^  schedule:)/m)?.[1].match(/^      - '[^'\n]+'$/gm)?.map(line=>line.trim().slice(3,-1));
+assert.deepEqual(measurementPushPaths,[
+  '.github/workflows/site-measurement.yml',
+  'packages/commands/src/bing-webmaster.ts',
+  'packages/commands/src/bing-dns-proof.ts',
+  'packages/commands/src/editorial-source-scan.ts',
+  'packages/commands/src/seo-planning-digest-refresh.ts',
+  'scripts/site-measurement-batch.ts',
+]);
 const cronLines=workflow.match(/^\s*- cron: '[^'\n]+'$/gm)??[];
 assert.equal(cronLines.length,1);
 assert.equal(cronLines[0].trim(),"- cron: '23 11 * * *'");
