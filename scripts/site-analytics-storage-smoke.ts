@@ -39,6 +39,8 @@ for (const writer of [refresh, triageBatch]) {
 }
 assert.match(refresh, /editorialTriage: _triage, editorialSourceScan: _source, \.\.\.analyticsPatch/);
 assert.match(refresh, /scanEditorial && editorialSourceScan \? \{ editorialSourceScan \}/);
-assert.match(triageBatch, /const patch=doc\?\{editorialTriage:result,\.\.\.\(source\?\{editorialSourceScan:source\}:\{\}\)\}/);
+assert.match(triageBatch, /const patch=doc\?\{editorialTriage:result,\.\.\.hintPatch,\.\.\.\(source\?\{editorialSourceScan:source\}:\{\}\)\}/);
+assert.match(triageBatch, /const hintPatch=nextHints&&JSON\.stringify\(nextHints\)!==JSON\.stringify\(hints\)\?\{\[EDITORIAL_RECHECK_HINT_FIELD\]:nextHints\}:\{\}/);
+assert.doesNotMatch(refresh, /editorialRecheckHints|EDITORIAL_RECHECK_HINT_FIELD/);
 
 console.log('site analytics storage smoke passed: one durable site digest, no durable URL analytics, legacy snapshot reads only, indexation cache kept separate');
