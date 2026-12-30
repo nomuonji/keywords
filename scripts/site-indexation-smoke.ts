@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { generateKeyPairSync } from 'node:crypto';
+import { createHash, generateKeyPairSync } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
 import {
   siteIndexationInspect,
   siteIndexationInspectWithObservationSummary,
   siteIndexationInventorySave,
   siteIndexationList,
+  readSiteIndexationInventoryForBatch,
   siteIndexationSnapshotSave,
   siteIndexationSummary
 } from '../packages/commands/src/site-indexation.js';
@@ -30,6 +31,7 @@ const requestTrace: string[] = [];
 let overrideVerdict: string | undefined;
 let replacePriorOnBundleConflict = false;
 let simulatedBundleConflicts = 0;
+let batchQuotaBlockedPath: string | undefined;
 const originalFetch = globalThis.fetch;
 
 docs.set(`${root}sites/site-i`, {
@@ -167,6 +169,7 @@ globalThis.fetch = async (input, init) => {
   }
 
   if (method === 'GET') {
+    if (path === batchQuotaBlockedPath) return Response.json({ error: { message: 'daily quota exceeded' } }, { status: 429 });
     const segments = path.split('/').filter(Boolean);
     if (segments.length % 2 === 1) {
       return Response.json({ documents: listCollection(path) });
@@ -556,11 +559,115 @@ try {
   await siteIndexationInventorySave({
     siteId: 'site-observation', records: [{ url: failedTarget, inventoryState: 'removed', indexable: false }]
   });
-  const noneDue = await siteIndexationInspectWithObservationSummary({ siteId: 'site-observation', limit: 1 });
-  assert.equal(noneDue.inspected, 0);
-  assert.equal(noneDue.observationSummary?.inspected, 0);
+  const noDueInput = {siteId:'site-observation',limit:1,accelerateUninspected:true};
+  const noDueGoogleBefore=inspectedUrls.length;
+  beforeTrace=requestTrace.length;
+  const noneDue=await siteIndexationInspectWithObservationSummary(noDueInput);
+  const noDueInternalTrace=requestTrace.slice(beforeTrace);
+  assert.equal(noneDue.reason,'no_due_urls');
+  assert.equal(noneDue.inspected,0);
+  assert.equal(noneDue.observationSummary?.inspected,0);
+  assert.ok(!Object.hasOwn(noneDue,'quota'));
+  assert.equal(noDueInternalTrace.filter(row=>row.includes('/indexationQuotaDays/')).length,0);
+  assert.ok(!noDueInternalTrace.some(row=>row.includes(':commit')));
+  beforeTrace=requestTrace.length;
+  const noneDuePublic=await siteIndexationInspect(noDueInput);
+  const noDuePublicTrace=requestTrace.slice(beforeTrace);
+  assert.equal(noneDuePublic.reason,'no_due_urls');
+  assert.equal(noneDuePublic.inspected,0);
+  assert.ok(!Object.hasOwn(noneDuePublic,'observationSummary'));
+  assert.ok(noneDuePublic.quota);
+  assert.equal(noneDuePublic.quota.siteUrl,'sc-domain:observations.antonbase.com');
+  assert.equal(noneDuePublic.quota.limit,20);
+  assert.equal(noneDuePublic.quota.remaining,20-noneDuePublic.quota.used);
+  assert.equal(noDuePublicTrace.filter(row=>row.includes('/indexationQuotaDays/')).length,1);
+  assert.deepEqual(noDuePublicTrace.filter(row=>!row.includes('/indexationQuotaDays/')),noDueInternalTrace);
+  assert.equal(inspectedUrls.length,noDueGoogleBefore);
   overrideVerdict = undefined;
 
+
+  // Both whole-inventory batch callers should use one existing storage read,
+  // rather than refetching the complete bundle for each presentation page.
+  const seedBatchSite=(id:string)=>{
+    const name=root+'sites/'+id, seed=docs.get(root+'sites/site-i');
+    docs.set(name,{...seed,name,fields:{...seed.fields,id:field(id),productionUrl:field('https://batch.example.com/')}});
+  };
+  const makeBatchRows=(siteId:string)=>Array.from({length:1001},(_,i)=>{
+    const url='https://batch.example.com/item-'+i;
+    return {...finalRows[0], siteId, id:createHash('sha256').update(url).digest('hex').slice(0,40),
+      url, inspectionUrl:url, updatedAt:new Date(Date.UTC(2026,11,1+i%3)).toISOString()};
+  });
+  const seedBatchBundle=(siteId:string,records:any[],count=0)=>{
+    const path=root+'sites/'+siteId+'/indexationBundle/';
+    const zip=(rows:any[])=>field(gzipSync(Buffer.from(JSON.stringify(rows)),{level:6}).toString('base64'));
+    const fields=count?{format:field('sharded'),encoding:field('gzip-base64'),shardCount:field(count)}:
+      {format:field('single'),encoding:field('gzip-base64'),data:zip(records)};
+    docs.set(path+'current',{name:path+'current',fields,updateTime:'seed-current'});
+    if(count){
+      const groups:any[][]=Array.from({length:count},()=>[]);
+      for(const row of records) groups[createHash('sha256').update(row.id).digest().readUInt32BE(0)%count].push(row);
+      for(let i=0;i<count;i++)docs.set(path+'shard-'+i,{name:path+'shard-'+i,fields:{data:zip(groups[i])},updateTime:'seed-shard-'+i});
+    }
+  };
+  const readWholeViaOldPages=async(siteId:string)=>{
+    let token:string|undefined;
+    const rows=[];
+    do{
+      const page=await siteIndexationList({siteId,limit:500,...(token?{pageToken:token}:{})});
+      rows.push(...page.items);
+      token=page.nextPageToken??undefined;
+    }while(token);
+    return rows;
+  };
+  const readsForSite=(start:number,siteId:string)=>requestTrace.slice(start).filter(line=>line.startsWith('GET ')&&line.includes('/documents/sites/'+siteId)).length;
+  for(const [siteId,shards] of [['site-batch-single',0],['site-batch-sharded',4]] as const){
+    seedBatchSite(siteId);
+    seedBatchBundle(siteId,makeBatchRows(siteId),shards);
+    let traceBefore=requestTrace.length;
+    const pages=await readWholeViaOldPages(siteId);
+    assert.equal(pages.length,1001);
+    assert.equal(readsForSite(traceBefore,siteId),3*(2+shards),'each old page rereads site, root, and every shard');
+    assert.ok(!requestTrace.slice(traceBefore).some(line=>line.startsWith('POST ')&&line.endsWith(':commit')),'ordinary read must not rewrite existing bundle');
+    traceBefore=requestTrace.length;
+    const snapshot=await readSiteIndexationInventoryForBatch(siteId);
+    assert.deepEqual(snapshot,pages,'complete sorted rows, ties and page boundaries identical');
+    assert.equal(new Set(snapshot.map(row=>row.id)).size,1001);
+    assert.equal(readsForSite(traceBefore,siteId),2+shards,'one whole batch read, including all shards');
+    assert.ok(!requestTrace.slice(traceBefore).some(line=>line.startsWith('POST ')&&line.endsWith(':commit')));
+    if(!shards){
+      const target=snapshot[0];
+      await siteIndexationInventorySave({siteId,records:[{url:target.inspectionUrl,inventoryState:'removed',indexable:false}]});
+      traceBefore=requestTrace.length;
+      const fresh=await readSiteIndexationInventoryForBatch(siteId);
+      assert.equal(fresh.find(row=>row.id===target.id)?.inventoryState,'removed','new call must see actual intervening update');
+      assert.equal(readsForSite(traceBefore,siteId),2,'no cache across actual writes or separate batch reads');
+    }else{
+      docs.delete(root+'sites/'+siteId+'/indexationBundle/shard-2');
+      await assert.rejects(readSiteIndexationInventoryForBatch(siteId),/Indexation shard missing/);
+    }
+  }
+  // Existing legacy storage migrates through the same non-destructive CAS path.
+  const batchLegacySite='site-batch-legacy';
+  seedBatchSite(batchLegacySite);
+  const batchLegacyRow=makeBatchRows(batchLegacySite)[0];
+  const batchLegacyPath=root+'sites/'+batchLegacySite+'/indexationUrls/'+batchLegacyRow.id;
+  docs.set(batchLegacyPath,{name:batchLegacyPath,fields:Object.fromEntries(Object.entries(batchLegacyRow).map(([k,v])=>[k,field(v)])),updateTime:'seed-legacy-batch'});
+  const batchLegacy=await readSiteIndexationInventoryForBatch(batchLegacySite);
+  assert.equal(batchLegacy.length,1);
+  assert.equal(batchLegacy[0].id,batchLegacyRow.id);
+  assert.equal(batchLegacy[0].lastInspectedAt,batchLegacyRow.lastInspectedAt);
+  assert.ok(docs.has(batchLegacyPath),'legacy source retained');
+  assert.ok(docs.has(root+'sites/'+batchLegacySite+'/indexationBundle/current'),'migration committed through existing path');
+  const missingSiteTrace=requestTrace.length;
+  await assert.rejects(readSiteIndexationInventoryForBatch('site-batch-absent'),/Site not found/);
+  assert.equal(readsForSite(missingSiteTrace,'site-batch-absent'),1,'do not read a bundle without the existing site');
+  // Quota rejection must never turn into an empty or partial snapshot.
+  // Daily quota circuit is process-local; this fixture is deliberately last.
+  batchQuotaBlockedPath='sites/site-batch-single/indexationBundle/current';
+  const quotaTrace=requestTrace.length;
+  await assert.rejects(readSiteIndexationInventoryForBatch('site-batch-single'),/Firestore request failed \(429\)/);
+  assert.equal(readsForSite(quotaTrace,'site-batch-single'),2,'site and one bundle attempt, no retry on daily quota');
+  console.log('Indexation batch inventory passed: 1001 rows, 6→2 single or 18→6 sharded reads, stable ties, migration, fresh reads, missing site/shard and quota rejection.');
   console.log('site indexation smoke passed: initial coverage priority, legacy backlog, 6h fresh grace, idempotent inventory, quota, snapshot, and committed observation summaries');
 } finally {
   globalThis.fetch = originalFetch;
