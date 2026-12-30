@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import { fetchSitemapUrls } from '@keywords/research/sitemap';
+// Vercel serverless tracing compiles relative workspace source as .js; a
+// package-export .ts target is absent from the production function bundle.
+import { fetchSitemapUrls } from '../../research/src/sitemap.js';
 import { siteRegistryGet } from './remote-site-operations.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../../db/src/firestore.js';
 import { finalDraftSample, canonicalKey, publicArticleUrl, articleRoute, nativeCohortOrigin } from './editorial-public-triage.js';
