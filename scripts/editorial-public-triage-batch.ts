@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { EDITORIAL_RECHECK_HINT_FIELD,readEditorialRecheckHints,settleEditorialRecheckHints } from '../packages/commands/src/editorial-recheck-hints.js';
+import { EDITORIAL_RECHECK_HINT_FIELD,readEditorialRecheckHints,settleEditorialRecheckHints,editorialRecheckResolvedPairsMatch,type FreshRecheckObservation } from '../packages/commands/src/editorial-recheck-hints.js';
 import { editorialCoverageDemand, createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskEditorialMixedRead, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
@@ -228,7 +228,7 @@ for(const site of editorialProcessingSites){
           ![origin,origin+'/'].includes(value(doc.fields.productionUrl))||![origin,origin+'/'].includes(site.productionUrl)||!doc.fields[EDITORIAL_RECHECK_HINT_FIELD])return null;
         return readEditorialRecheckHints(value(doc.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
       }catch{return null;}})();
-      const hintObservations=new Map<string,string|null>(),hintUrls=new Set(hints?.targets.map(h=>h.url)??[]);
+      const hintObservations=new Map<string,string|null>(),hintFresh=new Map<string,FreshRecheckObservation>(),hintUrls=new Set(hints?.targets.map(h=>h.url)??[]);
       let pilot:ReturnType<typeof scheduledReviewedEditorialPilot>=null,fullPilotDoc:Record<string,unknown>|undefined;
       if(configuredV2){
         // Reuse the exact one existing document and immutable current Task
@@ -266,7 +266,7 @@ for(const site of editorialProcessingSites){
         }
       }
       const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin,previous);
-      result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(hints?.targets.length&&reserveFullPolicyStorage?{recheckHints:hints,onRecheckHintObservation:(url:string,sha:string|null)=>{if(hintUrls.has(url))hintObservations.set(url,sha);}}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
+      result=await triage(origin,urls,previous,{onFreshPublicScore:row=>{publicScoreObservation.observe(row);if(hintUrls.has(row.url))hintFresh.set(row.url,row);},blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(hints?.targets.length&&reserveFullPolicyStorage?{recheckHints:hints,onRecheckHintObservation:(url:string,sha:string|null)=>{if(hintUrls.has(url))hintObservations.set(url,sha);}}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
       if(['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
         // No mutation or source fallback on an ambiguous migrated snapshot.
         if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
@@ -280,7 +280,7 @@ for(const site of editorialProcessingSites){
       // Non-GSC sites and sites with no usable rendered inventory also receive
       // the existing read-only local Git source rotation; no raw Git text is sent.
       const source=(!site.searchConsoleProperty||!urls.length)?await scanSource(String(site.repository??''),previousSource):undefined;
-      const nextHints=hints&&hintObservations.size?settleEditorialRecheckHints(hints,result,hintObservations,canonicalKey):null;
+      const nextHints=hints&&hintObservations.size?settleEditorialRecheckHints(hints,result,hintObservations,canonicalKey,previous,hintFresh):null;
       const hintPatch=nextHints&&JSON.stringify(nextHints)!==JSON.stringify(hints)?{[EDITORIAL_RECHECK_HINT_FIELD]:nextHints}:{};
       const patch=doc?{editorialTriage:result,...hintPatch,...(source?{editorialSourceScan:source}:{})}:{siteId:site.id,repository:site.repository??'',productionUrl:site.productionUrl,generatedAt:result.capturedAt,measurementUnavailable:true,inventoryCount:null,selectedCount:0,pages:[],statuses:{},editorialTriage:result,...(source?{editorialSourceScan:source}:{})};
       // Defensive final size check for a real attempted pilot. Conservative
@@ -319,7 +319,8 @@ for(const site of editorialProcessingSites){
         const expectedName=firestoreDocumentNameFor(routeFirestoreRequest(path,{method:'PATCH'}),path.slice(1));
         const stored=readEditorialRecheckHints(value(saved.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
         if(saved.name===expectedName&&doc.name===expectedName&&Number.isFinite(Date.parse(saved.updateTime))&&saved.updateTime!==doc.updateTime&&
-          JSON.stringify(stored)===JSON.stringify(nextHints)&&JSON.stringify(settleEditorialRecheckHints(hints!,value(saved.fields.editorialTriage),hintObservations,canonicalKey))===JSON.stringify(nextHints))
+          JSON.stringify(stored)===JSON.stringify(nextHints)&&JSON.stringify(settleEditorialRecheckHints(hints!,value(saved.fields.editorialTriage),hintObservations,canonicalKey,previous,hintFresh))===JSON.stringify(nextHints)&&
+          editorialRecheckResolvedPairsMatch(hints!,nextHints,result,value(saved.fields.editorialTriage),canonicalKey))
           console.log(JSON.stringify({event:'editorial_recheck_hints',siteId:site.id,attempted:hintObservations.size,remaining:nextHints.targets.length,settled:hints!.targets.length-nextHints.targets.length,writeReadback:'confirmed'}));
       }catch{/* normal editorial results and receipt are unaffected */}
       receiptObservations.push({siteId:site.id,...(confirmedPublicScores??{}),status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
