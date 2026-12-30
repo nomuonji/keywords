@@ -1,4 +1,4 @@
-import { witnessedDescendantPublication } from './seo-descendant-publication.js';
+import { witnessedDescendantPublication,witnessedJobWorldNoEdit,JOBWORLD_NO_EDIT_ID } from './seo-descendant-publication.js';
 import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
@@ -6,7 +6,7 @@ import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRout
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { MIAI_MERGED_RECOVERY_ID, MIAI_MERGED_RECOVERY_EVENT, JOBWORLD_J82_RECOVERY_ID, JOBWORLD_J82_RECOVERY_EVENT, isReviewedMergedRecoveryId, isReservedMergedRecoveryEvent, witnessedReviewedRecoveredCompletion, witnessedReviewedRecoveredReleaseAt } from './seo-miai-merged-recovery.js';
+import { completedInstant,MIAI_MERGED_RECOVERY_ID, MIAI_MERGED_RECOVERY_EVENT, JOBWORLD_J82_RECOVERY_ID, JOBWORLD_J82_RECOVERY_EVENT, isReviewedMergedRecoveryId, isReservedMergedRecoveryEvent, witnessedReviewedRecoveredCompletion, witnessedReviewedRecoveredReleaseAt } from './seo-miai-merged-recovery.js';
 import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
@@ -356,7 +356,7 @@ function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:stri
 // Shared exact target and receipt validator. In a complete daily cohort require
 // the registered repository too; local legacy worklist keeps its conservative
 // known-target quarantine semantics.
-function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,reviewedVerifiedReleaseAt?:number):Evidence {
+function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,reviewedVerifiedReleaseAt?:number,reviewedNoEditReleaseAt?:number):Evidence {
   const origin=new URL(site.productionUrl).origin;
   if(t.siteId!==site.id||!Array.isArray(t.targetUrls)||!t.targetUrls.length||
     (strictRepo&&(!site.repository||t.repo!==site.repository)))throw Error('task scope');
@@ -401,12 +401,19 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,reviewedVer
       validateVerifiedReleaseTasks([t],now);
       if(strictRepo)scopedKey(t.deploymentVerification.productionUrl,origin);
     }catch{return quarantine();}
+    const noEditMarker=t.deploymentVerification.noEditPublicationBinding!=null;
+    // A new internal marker is never an ordinary caller audit receipt. Until
+    // the exact routed physical proof is established, retain known-target
+    // quarantine; local complete scope may resolve it without another read.
+    if(noEditMarker!== (reviewedNoEditReleaseAt!==undefined)||
+      noEditMarker&&(!Number.isSafeInteger(reviewedNoEditReleaseAt)||reviewedNoEditReleaseAt!<=0||
+        reviewedNoEditReleaseAt!>Date.parse(t.deploymentVerification.checkedAt)))return quarantine(true);
     const reserved=t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev.event));
     // Never let a later audit date from a reserved recovery become a false
     // release observation. An incomplete exact proof is conservatively held.
-    if(reserved&&(!Number.isSafeInteger(reviewedVerifiedReleaseAt)||reviewedVerifiedReleaseAt!<=0||
+    if((reserved||reviewedVerifiedReleaseAt!==undefined)&&(!Number.isSafeInteger(reviewedVerifiedReleaseAt)||reviewedVerifiedReleaseAt!<=0||
       reviewedVerifiedReleaseAt!>Date.parse(t.deploymentVerification.checkedAt)))return quarantine(true);
-    for(const k of keys)if(!identityOnly.has(k))releases.set(k,reserved?reviewedVerifiedReleaseAt!:Date.parse(t.deploymentVerification.checkedAt));
+    for(const k of keys)if(!identityOnly.has(k))releases.set(k,reviewedNoEditReleaseAt??reviewedVerifiedReleaseAt??Date.parse(t.deploymentVerification.checkedAt));
   }
   return {keys,blocked,manual,releases,valid:true};
 }
@@ -449,11 +456,11 @@ const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:n
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
 type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
-  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true;j82RecoveryVerified?:true};
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true;j82RecoveryVerified?:true;jobWorldNoEditVerified?:true};
 export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   const neutralWitnesses=new Map<string,string[]>();
-  let exactMiaiReleaseVerified=false,exactJ82ReleaseVerified=false;
+  let exactMiaiReleaseVerified=false,exactJ82ReleaseVerified=false,exactJobWorldNoEditVerified=false;
   try{
     const docs=extractVerifiedReleaseDocuments(response);
     const limit=query?.structuredQuery.limit??EDITORIAL_COHORT_LIMIT;
@@ -517,7 +524,12 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
         const reviewedAt=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&isReviewedMergedRecoveryId(taskId)&&
           !Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
           ?witnessedReviewedRecoveredReleaseAt({...t,id:taskId},true):null;
-        const e=taskEvidence(t,site,evidenceTime,true,reviewedAt??undefined);
+        const noEdit=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
+          taskId===JOBWORLD_NO_EDIT_ID&&!Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
+          ?witnessedJobWorldNoEdit({...t,id:taskId},evidenceTime,true):null;
+        const e=taskEvidence(t,site,evidenceTime,true,reviewedAt??undefined,noEdit?completedInstant(noEdit.deployedAt)??undefined:undefined);
+        if(t.deploymentVerification?.noEditPublicationBinding!=null&&!noEdit)e.valid=false;
+        if(noEdit&&e.valid&&e.releases.size===t.targetUrls.length)exactJobWorldNoEditVerified=true;
         const reserved=Array.isArray(t.history)&&t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev?.event));
         if(reserved&&reviewedAt===null)e.valid=false;
         if(reviewedAt!==null&&e.valid&&e.releases.size===t.targetUrls.length){
@@ -547,7 +559,8 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,completeSiteIds,
       ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{}),
       ...(strictBudgetEnvelope&&exactMiaiReleaseVerified&&completeSiteIds.includes('miai-no-atode')?{miaiRecoveryVerified:true as const}:{}),
-      ...(strictBudgetEnvelope&&exactJ82ReleaseVerified&&completeSiteIds.includes('wiki-job-world')?{j82RecoveryVerified:true as const}:{})};
+      ...(strictBudgetEnvelope&&exactJ82ReleaseVerified&&completeSiteIds.includes('wiki-job-world')?{j82RecoveryVerified:true as const}:{}),
+      ...(strictBudgetEnvelope&&exactJobWorldNoEditVerified&&completeSiteIds.includes('wiki-job-world')?{jobWorldNoEditVerified:true as const}:{})};
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
@@ -588,7 +601,7 @@ export function createEditorialCohortReadBudget(
           if(verified?.valid){evidence.bySite.set('miai-no-atode',verified);
             evidence.completeSiteIds=[...evidence.bySite].filter(([,e])=>e.valid).map(([id])=>id);}
         }
-        if(evidence!==strict&&strict.j82RecoveryVerified&&evidence.bySite.has('wiki-job-world')){
+        if(evidence!==strict&&(strict.j82RecoveryVerified||strict.jobWorldNoEditVerified)&&evidence.bySite.has('wiki-job-world')){
           const verified=strict.bySite.get('wiki-job-world');
           if(verified?.valid){evidence.bySite.set('wiki-job-world',verified);
             evidence.completeSiteIds=[...evidence.bySite].filter(([,e])=>e.valid).map(([id])=>id);}
@@ -705,7 +718,16 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
       (id!==JOBWORLD_J82_RECOVERY_ID||!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
       ?witnessedReviewedRecoveredReleaseAt({...decodeTask(d),id}):null;
     const matched=reviewedAt!==null&&witnessedReviewedRecoveredReleaseAt(t as any)===reviewedAt?reviewedAt:null;
-    const e=taskEvidence(t,site,now,true,matched??undefined);
+    const noEditRaw=d&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
+      id===JOBWORLD_NO_EDIT_ID&&d.name===expectedParent+'/'+id&&
+      (!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
+      ?witnessedJobWorldNoEdit({...decodeTask(d),id},now):null;
+    const noEdit=noEditRaw&&noEditRaw.scopeDigest===witnessedJobWorldNoEdit(t,now)?.scopeDigest?noEditRaw:null;
+    const rawVerificationFields=d?.fields?.deploymentVerification?.mapValue?.fields;
+    const rawMarker=rawVerificationFields&&Object.hasOwn(rawVerificationFields,'noEditPublicationBinding')&&
+      (!validField(rawVerificationFields.noEditPublicationBinding)||value(rawVerificationFields.noEditPublicationBinding)!==null);
+    if(((t as any)?.deploymentVerification?.noEditPublicationBinding!=null||rawMarker)&&!noEdit)return null;
+    const e=taskEvidence(t,site,now,true,matched??undefined,noEdit?completedInstant(noEdit.deployedAt)??undefined:undefined);
     if(!e.valid)return null;
     return e;
   }catch{return null;}
@@ -732,6 +754,7 @@ type OwnershipRow={
   taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
   checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
   handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
+  reviewedNoEditOwnership?:NonNullable<ReturnType<typeof witnessedJobWorldNoEdit>>;
 };
 type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:string;repository:string;
   sourceCapturedAt:string;taskReadTime:string;taskCount:number;purpose:'task_list_projection_only';rows:OwnershipRow[]};
@@ -994,7 +1017,10 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
       // A later possible write or second completion cannot be absorbed by an
       // earlier receipt (and legacy multi-start scope remains uncertain).
       t.history.slice(completionIndices[0]+1).every((ev:any)=>['production_rendered_body_verified','deployment_verified','production_verified','clef_native_retrospective'].includes(ev.event));
-    const priorOperationUnresolved=!completedReceipt&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
+    const noEdit=!Object.hasOwn(rawFields,'id')&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
+      checkpoint.state==='none'&&claimState==='none'&&handoffState==='none'
+      ?witnessedJobWorldNoEdit({...t,id:taskId},now):null;
+    const priorOperationUnresolved=!completedReceipt&&!noEdit&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
       checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||
       !present('resultCommitSha')||t.resultCommitSha!==null||!present('completedAt')||t.completedAt!==null);
     const protectedScope=targetScope!=='same_origin'||active.has(t.status)||priorDenialOrReview||priorOperationUnresolved||heldTargets||
@@ -1002,7 +1028,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
       claimState!=='none'||!['none','merged'].includes(handoffState);
     rows.push({taskId,status:t.status,targetUrls:[...t.targetUrls],articleIds:[...t.articleIds],targetScope,recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
       checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',
-      requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0});
+      requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0,...(noEdit?{reviewedNoEditOwnership:noEdit}:{})});
   }
   if(aliasHold){
     const {name,task:t,rawFields,source,target}=aliasHold;
@@ -1335,6 +1361,26 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
               for(const k of entry.evidence.blocked)if(scoredKeys.has(k))holds.add(k);
               for(const [k,at] of entry.evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
             }
+          }
+        }
+      }
+    }
+    // Exact independently proved no-edit audit: use the actual old provider
+    // timestamp for this row only. Preserve every competing release and any
+    // later timestamp already in the digest; never clear old score/hold state.
+    if(!wrongTarget&&!pendingAlias&&!unprovenOther&&resolveLiveAlias&&checked.length===docs.length){
+      const c=checked.find(x=>x.name.slice(x.name.lastIndexOf('/')+1)===JOBWORLD_NO_EDIT_ID&&!Object.hasOwn(x.rawFields,'id'));
+      const proof=c&&c.evidence.valid?witnessedJobWorldNoEdit({...c.task,id:JOBWORLD_NO_EDIT_ID},evidenceTime):null;
+      if(c&&proof){
+        try{reviewedRecoveryParent??=proveTaskParent?.([...ids])===true;}catch{reviewedRecoveryParent=false;}
+        if(reviewedRecoveryParent){
+          c.evidence=taskEvidence(c.task,site,evidenceTime,false,undefined,completedInstant(proof.deployedAt)??undefined);
+          holds.clear();for(const k of e.heldScoreKeys)holds.add(k);
+          for(const k of e.manualHoldKeys)if(scoredKeys.has(k))holds.add(k);
+          releases.clear();
+          for(const entry of checked){
+            for(const k of entry.evidence.blocked)if(scoredKeys.has(k))holds.add(k);
+            for(const [k,at] of entry.evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
           }
         }
       }

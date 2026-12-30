@@ -147,7 +147,7 @@ const obj=(v:unknown):Record<string,any>=>v!==null&&typeof v==='object'&&!Array.
 const exact=(a:unknown,b:unknown)=>isDeepStrictEqual(a,b);
 const parsedDate=(v:unknown):number=>typeof v==='string'?Date.parse(v):NaN;
 const strictNow=(v:string)=>Number.isFinite(Date.parse(v))&&new Date(Date.parse(v)).toISOString()===v;
-function completedInstant(raw:unknown):number|null {
+export function completedInstant(raw:unknown):number|null {
   if(typeof raw!=='string')return null;
   const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(raw);
   if(!m)return null;

@@ -7,6 +7,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { canonicalKey,publicArticleUrl,finalDraftSample } from './editorial-public-triage.js';
 import { exactScopeCanonical } from './editorial-public-canonical.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { exactJobWorldNoEditOwnershipRow } from './seo-descendant-publication.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK,requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 import { knownSamplePolicy,CLEF_SAMPLE_POLICY_V1,CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 
@@ -69,7 +70,7 @@ function receipt(e:Envelope|undefined,now:number) {
     e.rawResponse.content[0]?.type!=='text'||typeof e.rawResponse.content[0].text!=='string'||!Object.hasOwn(e.rawResponse,'structuredContent'))return null;
  try{return equal(JSON.parse(e.rawResponse.content[0].text),e.rawResponse.structuredContent)?e.rawResponse.structuredContent:null;}catch{return null;}
 }
-function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,observedAt:number){
+export function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,observedAt:number){
  const a=o?.snapshot;
  if(!o||o.ownershipScopeInspected!==true||o.pathAndIdentityProofComplete!==true||o.registryConfirmed!==true||
    o.noConflictingRefOrPr!==true||o.exactCurrentInventoryObserved!==true||!Array.isArray(o.knownOwnedPaths)||
@@ -77,9 +78,11 @@ function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,observe
    a?.version!=='verified-site-task-snapshot-v1'||a.purpose!=='task_list_projection_only'||a.siteId!==s.siteId||
    a.repository!==s.repository||!Array.isArray(a.rows)||a.rows.length!==a.taskCount||a.taskCount>=100||
    !Number.isFinite(Date.parse(a.sourceCapturedAt))||!Number.isFinite(Date.parse(a.taskReadTime))||Date.parse(a.sourceCapturedAt)>Date.parse(a.taskReadTime)||Date.parse(a.taskReadTime)>observedAt)return false;
- if(a.rows.some((r:any)=>r.taskId!==t.id)&&o.knownOwnedPaths.length===0)return false;
+ const noEdit=(r:any)=>r.taskId!==t.id&&exactJobWorldNoEditOwnershipRow(r,s.siteId,s.repository,Date.parse(a.taskReadTime));
+ if(a.rows.some((r:any)=>r.taskId!==t.id&&!noEdit(r))&&o.knownOwnedPaths.length===0)return false;
  const ids=new Set<string>();let owner=0;
  for(const r of a.rows){
+   if(noEdit(r)){if(ids.has(r.taskId))return false;ids.add(r.taskId);continue;}
    if(!str(r.taskId)||ids.has(r.taskId)||!Array.isArray(r.targetUrls)||r.targetUrls.length===0||new Set(r.targetUrls).size!==r.targetUrls.length||!r.targetUrls.every((u:any)=>{try{const x=new URL(u);return typeof u==='string'&&x.href===u&&x.origin===s.origin&&x.protocol==='https:'&&!x.username&&!x.password&&!x.search&&!x.hash&&!/%(?![0-9a-f]{2})|%(?:2f|5c|25)/i.test(x.pathname)&&!/[\\\x00-\x1f]/.test(decodeURIComponent(x.pathname));}catch{return false;}})||
       !Array.isArray(r.articleIds)||r.articleIds.length===0||new Set(r.articleIds).size!==r.articleIds.length||!r.articleIds.every(str)||r.targetScope!=='same_origin'||
       !['ready','issued','proposed','in_progress','completed','cancelled','superseded'].includes(r.status)||

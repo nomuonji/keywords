@@ -1,4 +1,4 @@
-import { IMPROV_HISTORICAL_ID, descendantIntroduction, descendantIntroductionCommit } from '../packages/commands/src/seo-descendant-publication.js';
+import { IMPROV_HISTORICAL_ID, descendantIntroduction, descendantIntroductionCommit, JOBWORLD_NO_EDIT_ID, noEditIntroduction, noEditIntroductionCommit } from '../packages/commands/src/seo-descendant-publication.js';
 import {selectDeliverySite} from './seo-delivery-site-selection.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
@@ -1093,12 +1093,12 @@ async function main() {
   // already existing push run. The event is a wake hint, not authorization.
   // Reuse the scoped first snapshot or, if it lacks the exact ID, permit one
   // exact point read inside the verifier. No additional global query/poll.
-  let historicalIntro:'miai'|'j82'|'improv'|null=null;
+  let historicalIntro:'miai'|'j82'|'improv'|'jobworld_no_edit'|null=null;
   if(!dryRun&&process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH){
     try{
       const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
-      const miaiHint=miaiRecoveryIntroduction(event),j82Hint=j82RecoveryIntroduction(event),improvHint=descendantIntroduction(event);
-      const hints=[miaiHint,j82Hint,improvHint].filter(Boolean),hint=miaiHint??j82Hint??improvHint;
+      const miaiHint=miaiRecoveryIntroduction(event),j82Hint=j82RecoveryIntroduction(event),improvHint=descendantIntroduction(event),noEditHint=noEditIntroduction(event);
+      const hints=[miaiHint,j82Hint,improvHint,noEditHint].filter(Boolean),hint=miaiHint??j82Hint??improvHint??noEditHint;
       if(hint&&hints.length===1&&hint.sha===process.env.GITHUB_SHA){
         // One exact central-repo metadata read with its existing credential.
         const commitToken=process.env.SEO_PUBLICATION_GITHUB_TOKEN?.trim()||token;
@@ -1110,12 +1110,24 @@ async function main() {
           if(miaiHint&&miaiRecoveryIntroductionCommit(hint,metadata))historicalIntro='miai';
           if(j82Hint&&j82RecoveryIntroductionCommit(hint,metadata))historicalIntro='j82';
           if(improvHint&&descendantIntroductionCommit(hint,metadata))historicalIntro='improv';
+          if(noEditHint&&noEditIntroductionCommit(hint,metadata))historicalIntro='jobworld_no_edit';
         }
         if(!historicalIntro)console.log('Historical introduction commit proof unavailable; no recovery attempted.');
       }
     }catch{console.log('Historical introduction wake evidence unavailable; no recovery attempted.');}
   }
-  if(historicalIntro==='improv'){
+  if(historicalIntro==='jobworld_no_edit'){
+    try{
+      const task=await seoTaskGet({id:JOBWORLD_NO_EDIT_ID});
+      const {enrichExactJobWorldNoEditOwnership}=await import('./seo-publication-verifier.js');
+      if(await enrichExactJobWorldNoEditOwnership(task))
+        console.log('Exact reviewed Job World no-edit ownership enriched; old verification and Clef scores unchanged.');
+      else console.log('Exact reviewed Job World no-edit proof unavailable or changed; prior protection retained.');
+    }catch(error){
+      if(firestoreRateLimited(error))throw error;
+      console.warn('Exact reviewed Job World no-edit ownership not enriched: '+(error instanceof Error?error.message:'unknown'));
+    }
+  }else if(historicalIntro==='improv'){
     // This reviewed Task is already completed, so it is not in the existing
     // in-progress status snapshot. One exact read, then the normal verifier
     // and existing revision CAS. Never retry this introduction lookup.

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { SeoTaskRecord, SeoTaskDescendantPublicationBinding } from '../../db/src/site-operations-schema.js';
+import type { SeoTaskRecord, SeoTaskDescendantPublicationBinding, SeoTaskNoEditPublicationBinding } from '../../db/src/site-operations-schema.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 
 export type DescendantObservation = Omit<SeoTaskDescendantPublicationBinding,'scopeDigest'>;
@@ -184,4 +184,97 @@ export function descendantIntroductionCommit(h:{sha:string;before:string},metada
   metadata.parents[0]?.sha!==h.before||!Array.isArray(metadata.files)||metadata.files.length!==Object.keys(introductionFiles).length)return false;
  return new Set(metadata.files.map((f:any)=>f?.filename)).size===metadata.files.length&&metadata.files.every((f:any)=>obj(f)&&
   Object.hasOwn(introductionFiles,f.filename)&&f.status===introductionFiles[f.filename]&&f.previous_filename==null&&sha(f.sha));
+}
+
+// The exact Dec 30 read-only Job World verification Task is a reviewed
+// historical case, not a general technical-task exemption. Caller-supplied
+// taskType/history/claim/commit fields are insufficient; the already existing
+// provider/managed-Git verifier must observe this exact pre-Task deployment.
+export const JOBWORLD_NO_EDIT_ID='my46-pubverify-job-world-20261230';
+export const JOBWORLD_NO_EDIT_SHA='9515b7afbf87cb4abc020d8999ad2352bd6e564a';
+export const JOBWORLD_NO_EDIT_DEPLOYMENT='693615cb-ca32-4551-9c57-33c200261997';
+export const JOBWORLD_NO_EDIT_DEPLOYED_AT='2026-12-30T08:56:22.786102Z';
+const jobWorldNoEditScopeSha='6cd321f06166b3755c06bba51c6318607721f642e6589ccdf796e9e3d3d28c87';
+const jobWorldNoEditFullSha='db357130c1d1f85b3032e1b1c5337d1d920adf871bb1f252590d895057ac3b99';
+const jobWorldNoEditCreatedAt='2026-12-30T10:40:42.668Z';
+const jobWorldNoEditCompletedAt='2026-12-30T10:40:51.041Z';
+const jobWorldNoEditTargets=["https://job.antonbase.com/jobs/hair-stylist","https://job.antonbase.com/jobs/career-counselor","https://job.antonbase.com/jobs/harbor-pilot","https://job.antonbase.com/jobs/manga-assistant","https://job.antonbase.com/jobs/kimono-dresser","https://job.antonbase.com/jobs/perfumer","https://job.antonbase.com/jobs/nail-artist","https://job.antonbase.com/jobs/tattoo-artist","https://job.antonbase.com/jobs/taxonomist","https://job.antonbase.com/jobs/data-center-technician","https://job.antonbase.com/jobs/jockey","https://job.antonbase.com/jobs/bread-baker","https://job.antonbase.com/jobs/golf-greenkeeper","https://job.antonbase.com/jobs/mushroom-forager","https://job.antonbase.com/jobs/cheese-maker","https://job.antonbase.com/jobs/fossil-preparator","https://job.antonbase.com/jobs/cultural-property-restorer","https://job.antonbase.com/jobs/tea-master","https://job.antonbase.com/jobs/document-conservator","https://job.antonbase.com/jobs/pearl-culturist"];
+export type NoEditObservation=Omit<SeoTaskNoEditPublicationBinding,'scopeDigest'>;
+function noEditScope(t:any,projectionWithoutArticleIds=false){
+ const {noEditPublicationBinding:_ignored,...deploymentVerification}=t.deploymentVerification;
+ return {id:t.id,siteId:t.siteId,repo:t.repo,status:t.status,resultCommitSha:t.resultCommitSha,completedAt:t.completedAt,
+  articleIds:projectionWithoutArticleIds?[]:t.articleIds,targetUrls:t.targetUrls,acceptanceChecks:t.acceptanceChecks,history:t.history,
+  executionClaim:t.executionClaim,gitOperationCheckpoint:t.gitOperationCheckpoint,deliveryHandoff:t.deliveryHandoff,deploymentVerification};
+}
+function noEditScopeMatches(t:any,projectionWithoutArticleIds=false):boolean{
+ try{return t?.id===JOBWORLD_NO_EDIT_ID&&t.siteId==='wiki-job-world'&&t.repo==='nomuonji/job-world'&&
+  (!projectionWithoutArticleIds||!Object.hasOwn(t,'articleIds'))&&
+  descendantDigest(noEditScope(t,projectionWithoutArticleIds))===jobWorldNoEditScopeSha&&
+  !hasRecordedSeoTaskRefusal(t);}catch{return false;}
+}
+function noEditFullMatches(t:any):boolean{
+ try{return noEditScopeMatches(t)&&t.taskType==='technical'&&t.createdBy==='my46-recovery'&&
+  t.dedupeKey==='my46-published-verification:job-world:20261230'&&t.createdAt===jobWorldNoEditCreatedAt&&
+  t.gitOperationCheckpointRequired===true&&t.evaluation===null&&
+  descendantDigest({...noEditScope(t),evidence:t.evidence,executionSummary:t.executionSummary})===jobWorldNoEditFullSha;}catch{return false;}
+}
+export function exactJobWorldNoEditCandidate(t:any):boolean{
+ return t?.revision===3&&t.updatedAt===jobWorldNoEditCompletedAt&&
+  t.deploymentVerification?.noEditPublicationBinding==null&&noEditFullMatches(t);
+}
+const noEditKeys=['version','mode','observedAt','observedDeploymentSha','pagesDeploymentId','deployedAt','defaultBranch','defaultHeadSha'];
+function noEditObservationOK(o:unknown,now:number):o is NoEditObservation{
+ return exact(o,noEditKeys)&&obj(o)&&o.version===1&&o.mode==='reviewed_no_edit_ownership'&&
+  o.observedDeploymentSha===JOBWORLD_NO_EDIT_SHA&&o.defaultHeadSha===JOBWORLD_NO_EDIT_SHA&&o.defaultBranch==='main'&&
+  o.pagesDeploymentId===JOBWORLD_NO_EDIT_DEPLOYMENT&&o.deployedAt===JOBWORLD_NO_EDIT_DEPLOYED_AT&&
+  descendantInstant(o.deployedAt)<descendantInstant(jobWorldNoEditCreatedAt)&&
+  descendantInstant(jobWorldNoEditCompletedAt)<=descendantInstant(o.observedAt)&&descendantInstant(o.observedAt)<=now;
+}
+function noEditProofMatches(p:unknown,now:number):p is SeoTaskNoEditPublicationBinding{
+ try{if(!exact(p,[...noEditKeys,'scopeDigest'])||!obj(p)||!digest(p.scopeDigest))return false;
+  const {scopeDigest,...o}=p;
+  return noEditObservationOK(o,now)&&scopeDigest===descendantDigest({taskScopeSha:jobWorldNoEditScopeSha,observation:o});
+ }catch{return false;}
+}
+// Only the internal caller can supply this observation to the existing Task
+// CAS after re-reading the real provider and exact managed default Git ref.
+export function bindJobWorldNoEditObservation(t:SeoTaskRecord,o:NoEditObservation,now=Date.now()):SeoTaskNoEditPublicationBinding|null{
+ if(t.revision!==4||!noEditFullMatches(t)||!noEditObservationOK(o,now)||t.deploymentVerification.noEditPublicationBinding!=null)return null;
+ return {...o,scopeDigest:descendantDigest({taskScopeSha:jobWorldNoEditScopeSha,observation:o})};
+}
+export function witnessedJobWorldNoEdit(t:any,now=Date.now(),projectionWithoutArticleIds=false):SeoTaskNoEditPublicationBinding|null{
+ const p=t?.deploymentVerification?.noEditPublicationBinding;
+ return noEditScopeMatches(t,projectionWithoutArticleIds)&&noEditProofMatches(p,now)?p:null;
+}
+// The private resume calculator consumes a genuine scoped connector result.
+// It cannot authenticate pasted JSON. This exact projected row alone may
+// carry zero articleIds without implying unknown ownership; all other rows
+// retain the existing path/identity/collision protections.
+export function exactJobWorldNoEditOwnershipRow(r:any,siteId:string,repository:string,at:number):boolean{
+ return exact(r,['taskId','status','targetUrls','articleIds','targetScope','recordedRefusal','priorDenialOrReview','priorOperationUnresolved','checkpoint','claimState','handoffState','heldTargets','protectedScope','requiresPathProof','requiresIdentityProof','reviewedNoEditOwnership'])&&
+  siteId==='wiki-job-world'&&repository==='nomuonji/job-world'&&r?.taskId===JOBWORLD_NO_EDIT_ID&&
+  r.status==='completed'&&JSON.stringify(r.targetUrls)===JSON.stringify(jobWorldNoEditTargets)&&Array.isArray(r.articleIds)&&r.articleIds.length===0&&
+  r.targetScope==='same_origin'&&r.recordedRefusal===false&&r.priorDenialOrReview===false&&r.priorOperationUnresolved===false&&
+  r.heldTargets===false&&r.protectedScope===false&&r.requiresPathProof===false&&r.requiresIdentityProof===false&&
+  exact(r.checkpoint,['state'])&&r.checkpoint.state==='none'&&r.claimState==='none'&&r.handoffState==='none'&&
+  noEditProofMatches(r.reviewedNoEditOwnership,at);
+}
+export const JOBWORLD_NO_EDIT_INTRO_TITLE='Bind one reviewed Job World post-publication no-edit ownership receipt';
+export function noEditIntroduction(event:unknown):{sha:string;before:string}|null{
+ if(!obj(event)||!obj(event.head_commit)||!obj(event.repository))return null;
+ return event.ref==='refs/heads/main'&&event.repository.full_name==='nomuonji/keywords'&&sha(event.after)&&sha(event.before)&&event.before!==event.after&&
+  event.head_commit.id===event.after&&typeof event.head_commit.message==='string'&&event.head_commit.message.split('\n')[0]===JOBWORLD_NO_EDIT_INTRO_TITLE?
+  {sha:event.after,before:event.before}:null;
+}
+const noEditIntroFiles=[
+ 'packages/commands/src/seo-descendant-publication.ts','packages/db/src/site-operations-schema.ts','packages/commands/src/remote-site-operations.ts',
+ 'scripts/seo-publication-verifier.ts','scripts/seo-delivery-controller.ts','packages/commands/src/editorial-site-worklist.ts',
+ 'packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts',
+ 'packages/commands/src/seo-miai-merged-recovery.ts','scripts/editorial-draft-coordinator-smoke.ts'
+];
+export function noEditIntroductionCommit(h:{sha:string;before:string},metadata:unknown):boolean{
+ if(!obj(metadata)||!sha(h.sha)||!sha(h.before)||metadata.sha!==h.sha||!Array.isArray(metadata.parents)||metadata.parents.length!==1||
+  metadata.parents[0]?.sha!==h.before||!Array.isArray(metadata.files)||metadata.files.length!==noEditIntroFiles.length)return false;
+ return new Set(metadata.files.map((f:any)=>f?.filename)).size===metadata.files.length&&metadata.files.every((f:any)=>obj(f)&&
+  noEditIntroFiles.includes(f.filename)&&f.status==='modified'&&f.previous_filename==null&&sha(f.sha));
 }
