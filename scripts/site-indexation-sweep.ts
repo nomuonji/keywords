@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
 import { classifyGoogleInspectionFailures, isTemporaryGoogleInspectionFailure } from './site-indexation-transient.js';
 import { siteRegistryList } from '../packages/commands/src/remote-site-operations.js';
-import { siteIndexationInspectWithObservationSummary, siteIndexationList, siteIndexationSnapshotSave, type IndexationUrlRecord } from '../packages/commands/src/site-indexation.js';
+import { siteIndexationInspectWithObservationSummary, readSiteIndexationInventoryForBatch, siteIndexationSnapshotSave, type IndexationUrlRecord } from '../packages/commands/src/site-indexation.js';
 import { addInspectionResult, emptySiteObservationRollup, type SiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -44,16 +44,7 @@ async function activeSites() {
 }
 
 async function allIndexationRows(siteId: string): Promise<IndexationUrlRecord[]> {
-  const rows: IndexationUrlRecord[] = [];
-  let pageToken: string | undefined;
-  do {
-    const result = await siteIndexationList({
-      siteId, limit: 500, ...(pageToken ? { pageToken } : {})
-    }) as { items: IndexationUrlRecord[]; nextPageToken: string | null };
-    rows.push(...result.items);
-    pageToken = result.nextPageToken ?? undefined;
-  } while (pageToken);
-  return rows;
+  return readSiteIndexationInventoryForBatch(siteId);
 }
 
 async function sweepProperty(property: string, sites: SiteRecord[], slot: number, budget: number) {

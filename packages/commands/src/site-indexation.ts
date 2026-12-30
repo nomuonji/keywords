@@ -451,8 +451,10 @@ async function inspectWithOptionalObservationSummary(input: unknown, reportObser
   if (!records.length) return {
     siteId: site.id, property: site.searchConsoleProperty,
     inspected: 0, failed: 0, skipped: 0, reason: 'no_due_urls',
-    ...(reportObservations ? { observationSummary: emptyInspectionObservationSummary() } : {}),
-    quota: await readQuota(site.searchConsoleProperty)
+    // No reservation occurred. Internal sweep callers only consume reserved
+    // (default 0); public inspection still reports the actual property quota.
+    ...(reportObservations ? { observationSummary: emptyInspectionObservationSummary() } :
+      { quota: await readQuota(site.searchConsoleProperty) })
   };
   if (!searchConsoleCredentialsConfigured()) {
     throw new Error('Search Console credentials are not configured; URL Inspection quota was not reserved');
@@ -500,11 +502,18 @@ async function inspectWithOptionalObservationSummary(input: unknown, reportObser
   };
 }
 
+// Internal batch callers already require the complete inventory. Read the
+// existing bounded site bundle once rather than fetching every shard again
+// for each 500-row presentation page. No cross-call cache; ordinary writes
+// and subsequent sweeps still read current storage. Not an MCP tool.
+export async function readSiteIndexationInventoryForBatch(siteId: string): Promise<IndexationUrlRecord[]> {
+  await readSite(siteId);
+  const rows = await readIndexationRows(siteId, decodeRecord);
+  return rows.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
 export async function siteIndexationList(input: unknown) {
   const args = z.object(siteIndexationListShape).strict().parse(input);
-  await readSite(args.siteId);
-  const rows = await readIndexationRows(args.siteId, decodeRecord);
-  const sorted = rows.slice().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const sorted = await readSiteIndexationInventoryForBatch(args.siteId);
   const offset = args.pageToken ? Number(args.pageToken) : 0;
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid indexation pageToken');
   const items = sorted.slice(offset, offset + args.limit);

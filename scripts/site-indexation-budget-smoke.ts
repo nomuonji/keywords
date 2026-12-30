@@ -55,7 +55,11 @@ assert.ok(2000 - scheduledDaily >= 200, 'at least 200 daily Google requests rese
 assert.ok(global >= perRun && global <= 10000, 'global guard must not strangle one property');
 assert.ok(chunk > 0 && chunk <= 50, 'per-site chunk must respect inspect command schema');
 assert.equal(proactiveMinAge, 48, 'spare quota rechecks unresolved URLs no more than once per 48-hour window');
-assert.match(scheduler, /siteIndexationList/);
+assert.match(scheduler, /return readSiteIndexationInventoryForBatch\(siteId\);/);
+assert.doesNotMatch(scheduler, /siteIndexationList/);
+const measurementBatch = readFileSync('scripts/site-measurement-batch.ts', 'utf8');
+assert.match(measurementBatch, /return readSiteIndexationInventoryForBatch\(siteId\);/);
+assert.doesNotMatch(measurementBatch, /siteIndexationList/);
 assert.match(scheduler, /proactiveCandidatesRemaining/);
 
 const nowMs = Date.parse('2026-10-28T00:00:00.000Z');

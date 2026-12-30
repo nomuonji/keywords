@@ -15,7 +15,7 @@ import { recoveryContext, recoveryDate, dateOffset } from '../packages/commands/
 import { siteRegistryResolve } from '../packages/commands/src/remote-site-operations.js';
 import { discoverMeasurementJobs, type MeasurementJob } from './site-measurement-registry.js';
 import { sitemapInventoryFingerprint, sitemapLastmodPatch } from './site-indexation-inventory.js';
-import { siteIndexationInventorySave, siteIndexationInventorySyncGet, siteIndexationInventorySyncSave, siteIndexationList } from '../packages/commands/src/site-indexation.js';
+import { siteIndexationInventorySave, siteIndexationInventorySyncGet, siteIndexationInventorySyncSave, readSiteIndexationInventoryForBatch } from '../packages/commands/src/site-indexation.js';
 
 /**
  * On-demand site measurement batch. Runs anywhere the workspace code and
@@ -98,14 +98,7 @@ function sitemapUrlsObservedAt(projectId: string, syncedAt: string) {
 }
 
 async function cachedIndexationInventory(siteId: string) {
-  const items: any[] = [];
-  let pageToken: string | undefined;
-  do {
-    const result = await siteIndexationList({ siteId, limit: 500, ...(pageToken ? { pageToken } : {}) }) as any;
-    items.push(...result.items);
-    pageToken = result.nextPageToken ?? undefined;
-  } while (pageToken);
-  return items;
+  return readSiteIndexationInventoryForBatch(siteId);
 }
 
 // Read one small manifest per site daily; reconcile immediately on changes.
