@@ -44,7 +44,7 @@ function scopeUrlShape(raw:unknown,exactLegacyNap:boolean):raw is string{
   const u=new URL(raw),path=decodeURIComponent(u.pathname);
   return u.href===raw&&u.protocol==='https:'&&!/[?#]/.test(raw)&&!/%(?:2f|5c|25)/i.test(u.pathname)&&!/\/{2,}/.test(u.pathname)&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&u.pathname!=='/'&&u.pathname.length<=300&&
    (/^(?:[a-z0-9-]+\.)+antonbase\.com$/.test(u.hostname)||['ja.kokeniwa.net','en.kokeniwa.net','english-learner.pages.dev','inkya-deck.pages.dev','curio-elq.pages.dev','the-annotated-world.pages.dev'].includes(u.hostname))&&
-   !/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path)&&
+   (exactLegacyNap&&raw===LEGACY_OTONA_NAP||!/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(path))&&
    !/[\\\x00-\x1f]/.test(path)&&!/(?:^|\/)(?:admin|api|login|account|private|draft|preview|search|tag|tags|category|categories|author|authors|profile|users|checkout|cart)(?:\/|$)/i.test(path);
  }catch{return false;}
 }
