@@ -220,12 +220,44 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  const tooLong=await check([doc({...task,targetUrls:[origin+'jobs/'+'a'.repeat(2050)]})]);
  assert.equal(tooLong.taskOwnershipDiagnostic?.targetScopeCause,'parse_or_length');
  assert.equal(tooLong.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+ const normalizedLong=await check([doc({...task,targetUrls:[' '+origin+'jobs/'+'a'.repeat(2050)]})]);
+ assert.equal(normalizedLong.taskOwnershipDiagnostic?.targetScopeCause,'parse_or_length');
+ assert.equal(normalizedLong.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+ const refusedHistory=[...task.history,{event:'worker_operation_refused',at:capture,actor:'fixture',detail:'authorization denied'}];
+ const unknownHistory=[...task.history,{event:'unknown_prior_operation',at:capture,actor:'fixture',detail:'unreviewed legacy event'}];
+ for(const protectedTask of [
+   {...task,targetUrls:[' '+badUrl],history:refusedHistory},
+   {...task,targetUrls:[' '+badUrl],history:unknownHistory},
+   {...started,targetUrls:[' '+badUrl],acceptanceChecks:[],gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'review_required'}},
+   {...started,targetUrls:[' '+badUrl],acceptanceChecks:[],gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'refused'}}
+ ]){
+   const protectedReply=await check([doc(protectedTask)]);
+   assert.equal(protectedReply.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+   assert.equal(protectedReply.taskOwnershipDiagnostic?.rowTaskId,undefined);
+ }
+ // The old #510 raw ID route is not loosened OR tightened here.
+ const oldRefusedId=await check([doc({...started,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'review_required'}})]);
+ assert.equal(oldRefusedId.taskOwnershipDiagnostic?.rowTaskId,id);
+ assert.equal(oldRefusedId.taskOwnershipDiagnostic?.rowTaskFingerprint,undefined);
+
 
  // The owner-repository identity may be real while the stored target is a
  // foreign, already-recognized neutral cancellation. No external data/hash.
  const boundForeign=await check([doc({...wrong,articleIds:['old-article-id']})]);
  assert.deepEqual(boundForeign.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',
+   targetScopeCause:'neutral_cancel_with_articles',rowIdOmission:'local_scope'});
+ const legacyOrigin='https://job-world.pages.dev',legacyUrl=legacyOrigin+'/jobs/rope-access-technician';
+ const legacy={...task,status:'completed',targetUrls:[legacyUrl],resultCommitSha:base,completedAt:seenAt,
+   deploymentVerification:{status:'verified',checkedAt:capture,productionUrl:origin,deployedCommitSha:head,detail:'old accepted Pages evidence',
+     legacyPagesAliasBinding:{version:1,mode:'identity_only',siteId:site,repository:repo,resultCommitSha:base,deployedCommitSha:head,
+       observedDeploymentSha:'3'.repeat(40),productionUrl:origin,checkedAt:capture,observedAt:'2026-12-22T11:30:00Z',aliasOrigin:legacyOrigin,
+       targets:[{sourceUrl:legacyUrl,targetUrl:url}]}}};
+ const aliasScope=await check([doc(legacy)]);
+ assert.deepEqual(aliasScope.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',
    targetScopeCause:'foreign_or_legacy_origin',rowIdOmission:'local_scope'});
+ assert.ok(!JSON.stringify(aliasScope.taskOwnershipDiagnostic).includes(legacyOrigin));
+ assert.equal(aliasScope.scopedRepairQueue.counts.held,1);
+
  for(const r of [
    await check([doc()],false),
    await check([doc(task,'projects/foreign/databases/(default)/documents/seoTasks/'+id)]),

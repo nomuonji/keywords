@@ -770,7 +770,7 @@ type OwnershipRowDiagnostic=
   |'legacy_alias_article_ids_nonempty'|'legacy_alias_mapping'|'legacy_alias_refusal';
 type TargetScopeCause='parse_or_length'|'scheme_or_credentials'|'foreign_or_legacy_origin'|'nondefault_port'|
   'raw_query_fragment'|'encoded_path'|'duplicate_separator'|'lexical_host_case'|'lexical_parser_normalized'|
-  'canonical_key'|'repeated_neutral_cancel'|'other';
+  'canonical_key'|'repeated_neutral_cancel'|'neutral_cancel_with_articles'|'other';
 type RowIdOmission='local_scope'|'projection'|'typed_shape';
 type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic;rowTaskId?:string;
   targetScopeCause?:TargetScopeCause;rowIdOmission?:RowIdOmission;rowTaskFingerprint?:string};
@@ -953,6 +953,9 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         if(!diagnosticIdentity)return base;
         const firstCause=():TargetScopeCause=>{
           if(foreignCancelled>1)return 'repeated_neutral_cancel';
+          // Only the already-recognized wrong-target cancellation contributes
+          // zero keys from nonempty targets. Separate its article mismatch.
+          if(evidence.keys.length===0&&t.articleIds.length!==0)return 'neutral_cancel_with_articles';
           // The first rejected target only; this is not a release or a
           // certificate that the remaining targets are valid. No raw text.
           const raw=t.targetUrls.find((u:unknown)=>!exactUrl(u));
@@ -980,7 +983,11 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         // prevent a raw ID. Do not alter the former exception behavior.
         if(!idEligible&&!local&&exactProjection)try{
           const keys=t.targetUrls.map((u:string)=>scopedKey(u,origin));
-          fingerprintEligible=new Set(keys).size===keys.length&&cleanShape();
+          fingerprintEligible=t.targetUrls.every((u:unknown)=>typeof u==='string'&&u.length<=2048)&&
+            new Set(keys).size===keys.length&&cleanShape()&&!hasRecordedSeoTaskRefusal(t)&&
+            !['refused','review_required'].includes(t.gitOperationCheckpoint?.phase)&&
+            t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)&&!isReservedMergedRecoveryEvent(ev.event)&&
+              !/refus|denied|reject|review_required/i.test(ev.event));
         }catch{/* no same-origin typed proof */}
         const rowIdOmission:RowIdOmission|undefined=idEligible?undefined:!local?'local_scope':!exactProjection?'projection':'typed_shape';
         return {...base,targetScopeCause:firstCause(),...(rowIdOmission?{rowIdOmission}:{}),
