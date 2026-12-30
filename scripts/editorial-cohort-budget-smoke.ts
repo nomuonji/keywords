@@ -342,6 +342,34 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
    assert.ok(plan.budget.calls<=2);assert.equal(await meter.read([scope('unexpected-third')]),null);
    if(n>=0)assert.deepEqual(plan.secondary.sites,chosen);
  }
+ // Hint-only demand cannot invent the existing bonus-first split.
+ for(const failure of [false,true]){
+   const calls:ReturnType<typeof editorialCohortQuery>[]=[];
+   const meter=createEditorialCohortReadBudget(async q=>{
+     calls.push(q);
+     if(calls.length===1){
+       assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[0]!.map(s=>s.id));
+       if(failure)return proof([]);
+     }else {assert.equal(q.structuredQuery.limit,199);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));}
+     return proof([{readTime:at,done:true}]);
+   },()=>now,signal());
+   const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,new Set(),archived);
+   assert.equal(plan.prioritySplit,false);assert.equal(plan.splitGroup,true);
+   assert.deepEqual(plan.primary.sites,split[0]);assert.equal(calls.length,failure?1:2);
+   assert.equal(plan.priorityProbeCount,0);assert.equal(await meter.read([scope('unexpected-third')]),null);
+ }
+ // Hint-only demand may rank the normal disjoint second slot, but a
+ // malformed bonus never displaces a previously proved ordinary primary.
+ const hintOnlyCalls:ReturnType<typeof editorialCohortQuery>[]=[];
+ const hintOnlyMeter=createEditorialCohortReadBudget(async q=>{
+   hintOnlyCalls.push(q);
+   if(hintOnlyCalls.length===1){assert.equal(q.structuredQuery.limit,200);assert.deepEqual(marker(q),sing.map(s=>s.id));return proof([{readTime:at,done:true}]);}
+   assert.equal(q.structuredQuery.limit,199);assert.ok(marker(q).every(id=>archived.has(id)&&!sing.some(s=>s.id===id)));return proof([]);
+ },()=>now,signal());
+ const hintOnlyPlan=await readDailyEditorialCohorts(hintOnlyMeter,rotation,sing,day+1,true,new Set(),archived);
+ assert.equal(hintOnlyCalls.length,2);assert.deepEqual(hintOnlyPlan.primary.read?.evidence.completeSiteIds,sing.map(s=>s.id));
+ assert.equal(hintOnlyPlan.secondary.read?.evidence.status,'unavailable');
+ assert.equal(await hintOnlyMeter.read([scope('unexpected-third')]),null);
  let incompleteCalls=0;
  const incomplete=createEditorialCohortReadBudget(async q=>{incompleteCalls++;assert.deepEqual(marker(q),chosen.map(s=>s.id));assert.equal(q.structuredQuery.limit,200);return proof([{readTime:at,done:true}]);},()=>now,signal());
  await readDailyEditorialCohorts(incomplete,rotation,chosen,day,false,demand,archived);
