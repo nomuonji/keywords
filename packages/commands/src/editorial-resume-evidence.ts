@@ -95,13 +95,14 @@ export function ownedScope(s:SourceIdentity,t:any,o:OwnerScope,sameTask:boolean,
      !Array.isArray(r.articleIds)||r.articleIds.some((x:any)=>typeof x!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(x))||
      !Array.isArray(r.targetUrls)||!r.targetUrls.length||!Array.isArray(r.legacySourceTargets)||
      r.legacySourceTargets.length!==r.targetUrls.length||new Set(r.legacySourceTargets).size!==r.legacySourceTargets.length)return false;
+   // A global list of unrelated paths is not an authoritative per-row
+   // path proof. A bound legacy row with no recorded checkpoint remains
+   // visible in the snapshot, but cannot establish a resumable owner scope.
    const cp=r.checkpoint;
-   if(!exact(cp,['state'])||cp.state!=='none'){
-     if(!exact(cp,['state','phase','paths'])||cp.state!=='recorded'||!['handoff_intent','handed_off','started'].includes(cp.phase)||
-       !Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||new Set(cp.paths).size!==cp.paths.length||
-       cp.paths.some((p:any)=>!pathOK(p)||/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)||/[\x00-\x1f\x7f]/.test(p)||p.split('/').some((part:string)=>part.toLowerCase()==='.git')||!o.knownOwnedPaths.includes(p))||
-       cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return false;
-   }
+   if(!exact(cp,['state','phase','paths'])||cp.state!=='recorded'||!['handoff_intent','handed_off','started'].includes(cp.phase)||
+     !Array.isArray(cp.paths)||!cp.paths.length||cp.paths.length>50||new Set(cp.paths).size!==cp.paths.length||
+     cp.paths.some((p:any)=>!pathOK(p)||/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(p)||/[\x00-\x1f\x7f]/.test(p)||p.split('/').some((part:string)=>part.toLowerCase()==='.git')||!o.knownOwnedPaths.includes(p))||
+     cp.paths.some((p:string,i:number)=>cp.paths.some((q:string,j:number)=>i!==j&&q.startsWith(p+'/'))))return false;
    try{
      const sourceOrigins=new Set<string>(),paths=new Set<string>(),keys=new Set<string>();
      for(const [i,old] of r.legacySourceTargets.entries()){

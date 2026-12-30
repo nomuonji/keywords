@@ -66,7 +66,10 @@ const own={taskId:id,status:'ready',targetUrls:[url],articleIds:[articleId],targ
    assert.equal(ownedScope(source,candidate,scope([own],-1000),true,now),true);
    assert.equal(accept(alias),true);
    assert.equal(accept({...alias,articleIds:['another-article']}),true);
-   assert.equal(accept({...alias,checkpoint:{state:'none'}}),true);
+   // A prior alias with no checkpoint may use the exact same shared source
+   // as this candidate. An unrelated globally listed path cannot resolve it.
+   assert.equal(accept({...alias,checkpoint:{state:'none'}},['content/unrelated.md']),false);
+   assert.equal(accept({...alias,checkpoint:{state:'none'},articleIds:['different-id']},[priorPath]),false);
    const pair={...alias,targetUrls:[mapped,origin+'/articles/another/'],legacySourceTargets:[old,'https://fixture-repo.pages.dev/articles/another/']};
    assert.equal(accept(pair),true);
    assert.equal(ownedScope(source,candidate,{...scope([alias],-1000),knownOwnedPaths:[priorPath]},false,now),true);
