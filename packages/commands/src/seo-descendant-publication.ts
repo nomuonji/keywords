@@ -269,7 +269,8 @@ export function noEditIntroduction(event:unknown):{sha:string;before:string}|nul
 const noEditIntroFiles=[
  'packages/commands/src/seo-descendant-publication.ts','packages/db/src/site-operations-schema.ts','packages/commands/src/remote-site-operations.ts',
  'scripts/seo-publication-verifier.ts','scripts/seo-delivery-controller.ts','packages/commands/src/editorial-site-worklist.ts',
- 'packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts'
+ 'packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts',
+ 'packages/commands/src/seo-miai-merged-recovery.ts','scripts/editorial-draft-coordinator-smoke.ts'
 ];
 export function noEditIntroductionCommit(h:{sha:string;before:string},metadata:unknown):boolean{
  if(!obj(metadata)||!sha(h.sha)||!sha(h.before)||metadata.sha!==h.sha||!Array.isArray(metadata.parents)||metadata.parents.length!==1||
