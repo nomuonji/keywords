@@ -374,7 +374,34 @@ async function queryByField(collection: string, fieldPath: string, expected: unk
   return queryByEqualities(collection, [[fieldPath, expected]], limit);
 }
 
-async function queryByEqualities(collection: string, matches: Array<[string, unknown]>, limit = 500) {
+// REST RunQuery can finish with a control row, optionally carrying readTime.
+// This guard requests neither an offset, transaction nor explain metrics.
+// Accept only complete, typed document/progress responses for this query.
+function strictPendingOptimizationDocuments(result: unknown): any[] {
+  const invalid = () => { throw new Error('Invalid pending optimization query response'); };
+  if (!Array.isArray(result) || !result.length) return invalid();
+  const documents: any[] = [];
+  let hasReadTime = false;
+  for (let index = 0; index < result.length; index++) {
+    const row = result[index];
+    if (!row || typeof row !== 'object' || Array.isArray(row) ||
+        Object.keys(row).some(key => !['document', 'readTime', 'skippedResults', 'done'].includes(key))) return invalid();
+    if ('done' in row && (row.done !== true || index !== result.length - 1)) return invalid();
+    if ('skippedResults' in row && row.skippedResults !== 0) return invalid();
+    const validTime = 'readTime' in row && isoTime.safeParse(row.readTime).success && Number.isFinite(Date.parse(row.readTime));
+    if ('readTime' in row && !validTime) return invalid();
+    hasReadTime ||= validTime;
+    if ('document' in row) {
+      if (!row.document || typeof row.document !== 'object' || Array.isArray(row.document) || !validTime) return invalid();
+      documents.push(row.document);
+    } else if (!validTime && row.done !== true) return invalid();
+  }
+  // An empty answer still requires the documented readTime witness.
+  if (!hasReadTime) return invalid();
+  return documents;
+}
+
+async function queryByEqualities(collection: string, matches: Array<[string, unknown]>, limit = 500, strictResult = false) {
   const filters = matches.map(([fieldPath, expected]) => ({
     fieldFilter: { field: { fieldPath }, op: 'EQUAL', value: field(expected) }
   }));
@@ -386,6 +413,7 @@ async function queryByEqualities(collection: string, matches: Array<[string, unk
     where: filters.length === 1 ? filters[0] : { compositeFilter: { op: 'AND', filters } },
     limit: Math.max(1, Math.min(limit, 1000))
   } }) });
+  if (strictResult) return strictPendingOptimizationDocuments(result);
   return (Array.isArray(result) ? result : []).flatMap((row: any) => row.document ? [row.document] : []);
 }
 
@@ -561,10 +589,39 @@ function normalizeImplementedEvent<T extends OptimizationEvent>(event: T, forceP
   return { ...event, changedAt, evaluateAfter, result: forcePending ? 'pending' : event.result };
 }
 
+function optimizationEventDocumentId(doc: any): string {
+  const prefix = firestoreDocumentName('optimizationEvents') + '/';
+  if (!doc || typeof doc.name !== 'string' || !doc.name.startsWith(prefix)) throw new Error('Invalid optimization event document identity');
+  const id = doc.name.slice(prefix.length);
+  if (!entityId.safeParse(id).success || !doc.fields || typeof doc.fields !== 'object' || Array.isArray(doc.fields))
+    throw new Error('Invalid optimization event document identity');
+  // A legacy missing ID decodes to the physical name. A conflicting payload
+  // ID must never exclude another physical document or redirect a mutation.
+  const storedId = doc.fields.id;
+  if (storedId !== undefined && (!storedId || Object.keys(storedId).length !== 1 || storedId.stringValue !== id))
+    throw new Error('Optimization event stored ID does not match its document identity');
+  return id;
+}
+
 async function assertNoPendingImplementedChange(siteId: string, articleId: string, excludeId?: string) {
-  const events = await queryBySite('optimizationEvents', siteId, 500);
-  const pending = events.find((event: any) => event.id !== excludeId && event.articleId === articleId && event.phase === 'implemented' && event.result === 'pending');
-  if (pending) throw new Error(`Article has an unevaluated optimization (${pending.id}); evaluate or cancel it before another implemented change`);
+  // Read only exact potentially conflicting events; malformed or capped
+  // responses must never silently authorize another implemented change.
+  const limit = 500;
+  const matches: Array<[string, unknown]> = [['siteId', siteId], ['articleId', articleId], ['phase', 'implemented'], ['result', 'pending']];
+  const docs = await queryByEqualities('optimizationEvents', matches, limit, true);
+  const seen = new Set<string>();
+  for (const doc of docs) {
+    const id = optimizationEventDocumentId(doc);
+    if (seen.has(id)) throw new Error('Duplicate optimization event document identity');
+    seen.add(id);
+    if (matches.some(([key, expected]) => {
+      const v = doc.fields[key as string];
+      return !v || Object.keys(v).length !== 1 || v.stringValue !== expected;
+    })) throw new Error('Invalid pending optimization query match');
+  }
+  const pending = [...seen].find(id => id !== excludeId);
+  if (pending) throw new Error(`Article has an unevaluated optimization (${pending}); evaluate or cancel it before another implemented change`);
+  if (docs.length >= limit) throw new Error('Pending optimization coverage incomplete; review matching events before another implemented change');
 }
 
 export function remoteSitesStatus() {
@@ -1693,11 +1750,12 @@ export async function optimizationEventList(input: unknown) {
 
 export async function optimizationEventUpdate(input: unknown) {
   const args = optimizationUpdateSchema.parse(input); const previous = await readDocument('optimizationEvents', args.id); if (!previous) throw new Error('Optimization event not found');
+  if (optimizationEventDocumentId(previous) !== args.id) throw new Error('Optimization event document identity does not match the requested ID');
   const current = decoded(previous) as OptimizationEvent; if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: list optimization events and reapply the edit');
   const t = now(); const { expectedRevision, id: _id, ...patch } = args;
   let event: OptimizationEvent = { ...current, ...Object.fromEntries(Object.entries(patch).filter(([, item]) => item !== undefined)), revision: expectedRevision + 1, updatedAt: t } as OptimizationEvent;
   const becomingImplemented = event.phase === 'implemented' && current.phase !== 'implemented';
-  if (becomingImplemented || (event.phase === 'implemented' && current.result !== 'pending')) await assertNoPendingImplementedChange(event.siteId, event.articleId, event.id);
+  if (becomingImplemented || (event.phase === 'implemented' && current.result !== 'pending')) await assertNoPendingImplementedChange(event.siteId, event.articleId, args.id);
   event = normalizeImplementedEvent(event, becomingImplemented);
   if (event.result !== 'pending') {
     if (!event.changedAt || !event.evaluateAfter) throw new Error('Implemented/evaluation timestamps are required before recording a result');
