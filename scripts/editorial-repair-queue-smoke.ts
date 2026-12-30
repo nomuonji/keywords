@@ -1200,6 +1200,68 @@ for(const bad of [
    deploymentVerification:{status:'verified',productionUrl:publicTarget('held'),deployedCommitSha:'c'.repeat(40),checkedAt:at,detail:'done'},
    history:[...history,{event:'worker_claimed',at:iso(now-1500),actor:'worker',detail:'claim'},{event:'delivery_merged',at:doneAt,actor:'worker',detail:'done'}]};
  assert.equal(get(await loader([done],currentRaw))?.rows[0].priorOperationUnresolved,false);
+ // Reproduce the old direct receipt chronology: GitHub's merge/handoff
+ // time predates the caller's final handed_off checkpoint, which predates
+ // the same CAS server's handoff.updatedAt/completedAt. This is not a new
+ // scope, claim, or release: only a completed-path diagnostic.
+ const directId='legacy-direct-post-merge',actor='worker',oldRun='synthetic-old-direct-run';
+ const claimed=iso(now-50000),started=iso(now-49000),intent=iso(now-25000),gitMerged=iso(now-17000),postMergeCp=iso(now-3500);
+ const directDetail='Direct-Repo-Batch: v1\nSynthetic exact direct receipt only';
+ const directCP={...doneCP,branch:'seo/'+directId,runId:oldRun,detail:directDetail,updatedAt:postMergeCp,paths:['src/data/held.json']};
+ const directAfter={...done,id:directId,gitOperationCheckpoint:directCP,deliveryHandoff:{...merged,branch:directCP.branch,
+   handedOffAt:gitMerged,validationSummary:directDetail},history:[
+   {event:'ready',at:iso(now-60000),actor:'planner',detail:'synthetic task'},
+   {event:'worker_claimed',at:claimed,actor,detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires '+iso(Date.parse(claimed)+45*60000)+'.'},
+   {event:'git_checkpoint_started',at:started,actor,detail:'synthetic started'},
+   {event:'git_checkpoint_handoff_intent',at:intent,actor,detail:'synthetic verified head'},
+   {event:'direct_repository_batch_merged',at:doneAt,actor,detail:'synthetic merged'},
+   {event:'production_verified',at,actor,detail:'synthetic deployed'}
+ ]};
+ const directReads=readCalls,directAliases=aliasCalls;
+ const directResult=await loader([directAfter],currentRaw);
+ const directRow=get(directResult)?.rows[0];assert.ok(directRow);
+ assert.equal(directRow.priorOperationUnresolved,false);
+ assert.equal(directRow.protectedScope,false);assert.equal(directRow.requiresPathProof,false);
+ assert.deepEqual(directRow.checkpoint,{state:'recorded',phase:'handed_off',paths:['src/data/held.json']});
+ assert.equal(readCalls,directReads+1);assert.equal(aliasCalls,directAliases);
+ const directBad=[
+   (t:any)=>{t.gitOperationCheckpoint.updatedAt=iso(now+1000);},
+   (t:any)=>{t.gitOperationCheckpoint.updatedAt=at;}, // after completion
+   (t:any)=>{t.history[3].at=iso(now-10000);}, // intent after actual merge
+   (t:any)=>{t.gitOperationCheckpoint.detail='not a direct receipt';t.deliveryHandoff.validationSummary=t.gitOperationCheckpoint.detail;},
+   (t:any)=>{t.deliveryHandoff.validationSummary='different receipt';},
+   (t:any)=>{t.history[4].actor='foreign-actor';},
+   (t:any)=>{t.history[3].actor='foreign-actor';},
+   (t:any)=>{t.gitOperationCheckpoint.runId='foreign-claim';},
+   (t:any)=>{t.history[1].detail='Claimed execution with ephemeral run '+oldRun+'; lease expires '+iso(Date.parse(claimed)+1000)+'.';},
+   (t:any)=>{t.history.splice(2,0,{...t.history[1]});},
+   (t:any)=>{t.history.splice(2,0,{event:'allocation_classified',actor,at:claimed,detail:'unexpected prior history'});},
+   (t:any)=>{t.history.splice(4,0,{event:'authorization_denied',actor,at:intent,detail:'refused'});},
+   (t:any)=>{t.history[4].event='delivery_merged';},
+   (t:any)=>{t.history=[t.history[0],t.history[4]];},
+   (t:any)=>{t.history.push({...t.history[4],event:'worker_reclaimed'});},
+   (t:any)=>{const exactClaim=iso(Date.parse(doneAt)-45*60000);t.history[0].at=iso(Date.parse(exactClaim)-1000);t.history[1].at=exactClaim;t.history[1].detail='Claimed execution with ephemeral run '+oldRun+'; lease expires '+doneAt+'.';},
+   (t:any)=>{t.gitOperationCheckpoint.updatedAt=new Date(Date.parse(postMergeCp)+540*60000).toISOString().replace(/Z$/,'+09:00');},
+   (t:any)=>{t.deploymentVerification=pending(publicTarget('held'));},
+   (t:any)=>{t.deploymentVerification.deployedCommitSha='d'.repeat(40);},
+   (t:any)=>{t.deploymentVerification.checkedAt=gitMerged;},
+   (t:any)=>{t.deliveryHandoff.headSha='c'.repeat(40);},
+   (t:any)=>{t.deliveryHandoff.baseSha='d'.repeat(40);},
+   (t:any)=>{t.gitOperationCheckpoint.branch='seo/other';},
+   (t:any)=>{t.gitOperationCheckpoint.paths=['../outside'];},
+   (t:any)=>{t.executionClaim={actor,runId:oldRun,claimedAt:claimed,heartbeatAt:claimed,expiresAt:at};},
+   (t:any)=>{t.completedAt=iso(now-900);},
+ ];
+ for(const change of directBad){
+   const candidate=structuredClone(directAfter);change(candidate);
+   const row=get(await loader([candidate],currentRaw))?.rows[0];
+   assert.ok(!row||row.protectedScope&&row.priorOperationUnresolved&&row.requiresPathProof);
+ }
+ const oldDirectOrder={...directAfter,gitOperationCheckpoint:{...directCP,updatedAt:gitMerged}};
+ const oldDirectResult=await loader([oldDirectOrder],currentRaw);
+ assert.equal(get(oldDirectResult)?.rows[0].priorOperationUnresolved,false);
+ assert.deepEqual(oldDirectResult.activeReviewQueue,directResult.activeReviewQueue);assert.deepEqual(oldDirectResult.scopedRepairQueue,directResult.scopedRepairQueue);
+ console.log('Direct post-merge checkpoint chronology: exact completed-only legacy receipt, original order retained, malformed history/actor/claim/CP/release protected; one scope read');
  // A production old checkpoint used the valid explicit offset
  // 2026-10-25T18:48:43+09:00 (writer datetime offset:true). Its CP
  // had all nine expected keys and a single safe recorded source path.
