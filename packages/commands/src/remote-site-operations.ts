@@ -1499,6 +1499,8 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const rawCurrent = decoded(previous) as SeoTaskRecord;
+  if(internalDescendantObservation!==undefined&&(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||rawCurrent.id!==args.id))
+    throw Error('descendant publication binding requires exact routed current Task document');
   const current = normalizeSeoTask(rawCurrent);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
   // A capability gap in an external runner does not change the Task. Its

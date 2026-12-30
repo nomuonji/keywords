@@ -413,7 +413,7 @@ function descendantObservation(facts:DescendantFacts,proof:ProductionProof,mode:
 // ownership proof; never write a new release timestamp or a native score.
 export async function enrichExactImprovHistoricalOwnership(task:SeoTaskRecord):Promise<boolean>{
  if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='nomuonji/keywords'||
-  process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_WORKFLOW!=='seo-delivery-controller'||
+  process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_WORKFLOW!=='seo-delivery-controller'||process.env.SEO_DELIVERY_DRY_RUN==='1'||
   !exactImprovHistoricalCandidate(task))return false;
  const site=await siteRegistryGet({id:task.siteId});
  if(site.status!=='active'||site.repository!==task.repo||site.productionUrl!=='https://miai.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')return false;
