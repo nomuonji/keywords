@@ -1643,7 +1643,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
                 stages.push({kind:'local',outcome:{kind:'reuse',sample:{...s,...candidate},policy:p.samplePolicyVersion}});continue;
               }
               const sameBodyMigration=old?.fullSha===p.fullSha&&old.excerptSha!==p.excerptSha;
-              if(!(rawUnique||originalQs.length===0&&originalVs.length===0)||!signedObservationReusable(synchronized,originalQs[0],originalVs[0],at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
+              if(originalQs.length>1||originalVs.length>1||!signedObservationReusable(synchronized,originalQs[0],originalVs[0],at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
                 stages.push({kind:'local',outcome:{kind:'signed_hold',sample:{...s,...candidate}}});continue;
               }
               stages.push({kind:'local',outcome:{kind:'signed_reuse',sample:{...s,...candidate},observation:synchronized}});continue;

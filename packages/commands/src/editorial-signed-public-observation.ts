@@ -25,7 +25,7 @@ export type PublicClefReceiptPayload={
  standardRequestSha:string;standardResponseSha:string;providerRequestSha:string;providerResponseJsonSha:string;portalArgumentsSha:string;
 };
 export type SignedPublicClefReceipt={payload:PublicClefReceiptPayload;keyId:string;signature:string};
-export type SignedPublicObservation={receipt:SignedPublicClefReceipt;observedAt:string;scopeKind:'existing_queue'|'current_sitemap';previousExcerptShas:string[]};
+export type SignedPublicObservation={receipt:SignedPublicClefReceipt;observedAt:string;scopeKind:'existing_queue'|'current_sitemap';previousExcerptShas:string[];priorIdentitySha:string|null};
 export type PublicClefKeyring=ReadonlyMap<string,KeyObject>;
 
 const identityKeys=['version','issuer','model','rubricVersion','samplePolicyVersion','siteId','repository','canonicalUrl','fullSha','bodyExtractorVersion','excerptSha'] as const;
@@ -110,12 +110,12 @@ export function boundedSignedObservations(raw:unknown,keys:PublicClefKeyring,now
   if(!Array.isArray(raw)||raw.length>SIGNED_PUBLIC_OBSERVATION_LIMIT||Buffer.byteLength(JSON.stringify(raw))>SIGNED_PUBLIC_OBSERVATION_BYTES)return null;
   const urls=new Set<string>(),ids=new Set<string>(),out:SignedPublicObservation[]=[];
   for(const entry of raw){
-   if(!exact(entry,['receipt','observedAt','scopeKind','previousExcerptShas'])||!obj(entry)||!['existing_queue','current_sitemap'].includes(entry.scopeKind))return null;
+   if(!exact(entry,['receipt','observedAt','scopeKind','previousExcerptShas','priorIdentitySha'])||!obj(entry)||!['existing_queue','current_sitemap'].includes(entry.scopeKind)||!(entry.scopeKind==='existing_queue'?hex(entry.priorIdentitySha):entry.priorIdentitySha===null))return null;
    const receipt=verifySignedPublicClefReceipt(entry.receipt,keys,now,true),at=instant(entry.observedAt);
    if(!receipt||!(instant(receipt.payload.scoredAt)<=at&&at<=now)||urls.has(receipt.payload.canonicalUrl)||ids.has(receipt.payload.receiptId)||
     !Array.isArray(entry.previousExcerptShas)||entry.previousExcerptShas.length>8||!entry.previousExcerptShas.every(hex)||new Set(entry.previousExcerptShas).size!==entry.previousExcerptShas.length||entry.previousExcerptShas.includes(receipt.payload.excerptSha))return null;
    urls.add(receipt.payload.canonicalUrl);ids.add(receipt.payload.receiptId);
-   out.push({receipt,observedAt:entry.observedAt,scopeKind:entry.scopeKind,previousExcerptShas:[...entry.previousExcerptShas]});
+   out.push({receipt,observedAt:entry.observedAt,scopeKind:entry.scopeKind,previousExcerptShas:[...entry.previousExcerptShas],priorIdentitySha:entry.priorIdentitySha});
   }
   return out;
  }catch{return null;}
@@ -151,27 +151,52 @@ export function signedOverlayState(raw:unknown,keys:PublicClefKeyring|null,now=D
 /** Currentness comes from the last *writer-verified real HTTP body read*.
  * Later ordinary visits, even unavailable ones, supersede this observation.
  * An older remembered release time cannot be erased by an overlay. */
-/** Validate the original historical row identity before an overlay can
- * replace the grade. Both missing is a distinct, writer-proved sitemap lane;
- * a half row or malformed old timestamp cannot masquerade as that lane. */
-export function signedOriginalScope(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined):boolean{
- if(o.scopeKind==='current_sitemap')return !q&&!visit;
- if(!q||!visit||q.url!==o.receipt.payload.canonicalUrl||!hex(q.excerptSha)||!hex(visit.excerptSha)||!hex(visit.fullSha)||q.excerptSha!==visit.excerptSha||knownSamplePolicy(q.samplePolicyVersion)===null||knownSamplePolicy(q.samplePolicyVersion)!==knownSamplePolicy(visit.samplePolicyVersion)||(q.bodyExtractorVersion??null)!==(visit.bodyExtractorVersion??null))return false;
- const qAt=instant(q.observedAt),vAt=instant(visit.at),observed=instant(o.observedAt);
- return Number.isFinite(qAt)&&Number.isFinite(vAt)&&qAt<=vAt&&vAt<=observed;
+type RawSignedQ={url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string};
+type RawSignedV={at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string;lastNativeAttempt?:unknown;unavailable?:boolean;pendingScoreReason?:unknown;routingObservation?:{lastKnownReleaseAt?:number}};
+const releaseAt=(v:RawSignedV|undefined):number|null=>v?.routingObservation?.lastKnownReleaseAt??null;
+const releaseSafe=(v:RawSignedV|undefined,at:number)=>releaseAt(v)===null||Number.isSafeInteger(releaseAt(v))&&releaseAt(v)!>0&&releaseAt(v)!<=at;
+/** Immutable original q/v preimage. The ordinary renderer may update only
+ * visit at/unavailable/render reason and inventorySeenAt on a failed fetch.
+ * Every other grade, body, sample policy, attempt or release change invalidates
+ * this preimage. This witness is created only by the canonical sync writer. */
+export function signedHistoricalIdentity(q:RawSignedQ|undefined,v:RawSignedV|undefined):string|null{
+ if(!q||!v||!hex(q.excerptSha)||!hex(v.excerptSha)||!hex(v.fullSha)||q.excerptSha!==v.excerptSha||
+  knownSamplePolicy(q.samplePolicyVersion)===null||knownSamplePolicy(q.samplePolicyVersion)!==knownSamplePolicy(v.samplePolicyVersion)||(q.bodyExtractorVersion??null)!==(v.bodyExtractorVersion??null)||
+  !Number.isFinite(instant(q.observedAt))||!Number.isFinite(instant(v.at))||instant(q.observedAt)>instant(v.at))return null;
+ const immutable=Object.fromEntries(Object.entries(v).filter(([k])=>!['at','unavailable','pendingScoreReason','routingObservation'].includes(k)));
+ return signedPublicSha(signedPublicCanonicalJson({q,immutable,releaseAt:releaseAt(v)}));
 }
-export function currentSignedObservation(o:SignedPublicObservation|undefined,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;unavailable?:boolean;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,now:number):boolean{
- if(!o||!signedOriginalScope(o,q,visit))return false;
+function pureSitemapMiss(v:RawSignedV|undefined,observed:number):boolean{
+ if(!v||v.unavailable!==true||v.pendingScoreReason!=='render_unavailable'||!Number.isFinite(instant(v.at))||!releaseSafe(v,observed))return false;
+ return Object.keys(v).every(k=>['key','at','unavailable','pendingScoreReason','routingObservation'].includes(k));
+}
+/** Both historical rows absent is distinct from a pure renderer-miss placeholder
+ * created by normal triage for a previously unscored sitemap member. */
+export function signedOriginalScope(o:SignedPublicObservation,q:RawSignedQ|undefined,v:RawSignedV|undefined):boolean{
+ const observed=instant(o.observedAt);
+ if(o.scopeKind==='current_sitemap'){
+  return o.priorIdentitySha===null&&!q&&(!v||pureSitemapMiss(v,observed)&&instant(v.at)<=observed);
+ }
+ return !!q&&!!v&&q.url===o.receipt.payload.canonicalUrl&&hex(o.priorIdentitySha)&&signedHistoricalIdentity(q,v)===o.priorIdentitySha&&
+  instant(v.at)<=observed&&releaseSafe(v,observed);
+}
+export function currentSignedObservation(o:SignedPublicObservation|undefined,q:RawSignedQ|undefined,v:RawSignedV|undefined,now:number):boolean{
+ if(!o||!signedOriginalScope(o,q,v))return false;
  const observed=instant(o.observedAt);
  return observed<=now&&now-observed<2*86400000&&now-instant(o.receipt.payload.scoredAt)<=MAX_AGE;
 }
-/** The normal writer has freshly fetched the exact current sample again.
- * Local reuse may renew its observation time without native spend but never
- * override a later raw grade/attempt or an incompatible V3→V1 downgrade. */
-export function signedObservationReusable(o:SignedPublicObservation,q:{url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string}|undefined,visit:{at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string;lastNativeAttempt?:unknown}|undefined,now:number):boolean{
- if(!signedOriginalScope(o,q,visit)||now-instant(o.observedAt)>MAX_AGE||now-instant(o.receipt.payload.scoredAt)>MAX_AGE||now<instant(o.observedAt))return false;
- if(visit?.lastNativeAttempt!==undefined)return false;
- if(o.receipt.payload.samplePolicyVersion===V1&&(q?.samplePolicyVersion===V3||visit?.samplePolicyVersion===V3))return false;
+/** Fresh reread can recover a later pure render miss, but not supersede a
+ * newer native result/attempt, changed source, or later/erased release. */
+export function signedObservationReusable(o:SignedPublicObservation,q:RawSignedQ|undefined,v:RawSignedV|undefined,now:number):boolean{
+ const observed=instant(o.observedAt);
+ if(now-observed>MAX_AGE||now-instant(o.receipt.payload.scoredAt)>MAX_AGE||now<observed||v&&instant(v.at)>now)return false;
+ let valid=signedOriginalScope(o,q,v);
+ if(!valid&&v&&instant(v.at)>observed&&v.unavailable===true&&v.pendingScoreReason==='render_unavailable'&&releaseSafe(v,observed)){
+  valid=o.scopeKind==='current_sitemap'?!q&&o.priorIdentitySha===null&&pureSitemapMiss(v,observed):
+    !!q&&q.url===o.receipt.payload.canonicalUrl&&instant(q.observedAt)<=observed&&signedHistoricalIdentity(q,v)===o.priorIdentitySha;
+ }
+ if(!valid||v?.lastNativeAttempt!==undefined)return false;
+ if(o.receipt.payload.samplePolicyVersion===V1&&(q?.samplePolicyVersion===V3||v?.samplePolicyVersion===V3))return false;
  return true;
 }
 

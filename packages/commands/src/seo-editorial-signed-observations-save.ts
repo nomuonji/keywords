@@ -7,7 +7,7 @@ import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signe
 import { requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK } from './editorial-repair-queue.js';
 import { knownSamplePolicy, CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { verifySignedPublicClefReceipt, signedReceiptMatchesCurrentSample, publicClefKeys, boundedSignedObservations, sameSignedPublicReceipt,
-  signedPublicCanonicalJson, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
+  signedPublicCanonicalJson, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
   type SignedPublicClefReceipt, type SignedPublicObservation, type PublicClefKeyring } from './editorial-signed-public-observation.js';
 
 const MAX_HTML=500000;
@@ -82,7 +82,7 @@ export function createSignedPublicObservationsWriter(deps:{keys:()=>PublicClefKe
   }
   for(const q of triage.queue)if(typeof q?.excerptSha==='string')allSamples.add(q.excerptSha);
   for(const o of existing)for(const sha of [o.receipt.payload.excerptSha,...o.previousExcerptShas])allSamples.add(sha);
-  const results=new Map<string,Result>(),eligible:SignedPublicClefReceipt[]=[],kinds=new Map<string,SignedPublicObservation['scopeKind']>();
+  const results=new Map<string,Result>(),eligible:SignedPublicClefReceipt[]=[],kinds=new Map<string,SignedPublicObservation['scopeKind']>(),priorProofs=new Map<string,string|null>(),renewals=new Set<string>();
   let inventory:Promise<Set<string>|null>|undefined;
   const inCurrentInventory=async(u:string)=>{
    inventory??=deps.inventory(new URL(site.productionUrl).origin).then(i=>i.complete===true&&i.rejectedUrls===0&&Array.isArray(i.urls)&&i.urls.length<=10000?new Set(i.urls):null).catch(()=>null);
@@ -91,19 +91,31 @@ export function createSignedPublicObservationsWriter(deps:{keys:()=>PublicClefKe
   for(const r of incoming){
    const p=r.payload,u=p.canonicalUrl,k=canonicalKey(u),prior=byUrl.get(u);
    if(prior&&prior.previousExcerptShas.length>=8&&prior.receipt.payload.receiptId!==p.receiptId){results.set(p.receiptId,result(r,'held','signed_observation_history_capacity'));continue;}
-   if(prior?.receipt.payload.receiptId===p.receiptId){
-    results.set(p.receiptId,result(r,sameSignedPublicReceipt(prior.receipt,r)?'already_synced':'held',
-      sameSignedPublicReceipt(prior.receipt,r)?undefined:'same_version_receipt_conflict'));continue;
-   }
    const qs=triage.queue.filter((q:any)=>typeof q?.url==='string'&&canonicalKey(q.url)===k);
    const vs=triage.visits.filter((v:any)=>v?.key===k);
+   if(prior?.receipt.payload.receiptId===p.receiptId){
+    if(!sameSignedPublicReceipt(prior.receipt,r)||qs.length>1||vs.length>1||qs.length===1&&qs[0].url!==u){
+     results.set(p.receiptId,result(r,'held','same_version_receipt_conflict'));continue;
+    }
+    if(currentSignedObservation(prior,qs[0],vs[0],started)){
+     results.set(p.receiptId,result(r,'already_synced'));continue;
+    }
+    // Stale or later render-unavailable only: same immutable receipt, exact
+    // prior grade/body/attempt/release witness, freshly recheck live public.
+    // No native call and no append of the same excerpt to pending history.
+    if(!signedObservationReusable(prior,qs[0],vs[0],started)||
+      prior.scopeKind==='current_sitemap'&&!await inCurrentInventory(u)){
+     results.set(p.receiptId,result(r,'held','signed_observation_renewal_scope_unverified'));continue;
+    }
+    renewals.add(p.receiptId);eligible.push(r);kinds.set(p.receiptId,prior.scopeKind);priorProofs.set(p.receiptId,prior.priorIdentitySha);continue;
+   }
    // An unscored URL is admissible only via the same complete current sitemap
    // inventory as the ordinary daily task, fetched once per site batch.
    // A partial/conflicting historic identity is never repaired by a score.
    if(qs.length===0&&vs.length===0){
     if(!await inCurrentInventory(u)){results.set(p.receiptId,result(r,'held','current_complete_inventory_membership_unverified'));continue;}
     if(allSamples.has(p.excerptSha)||prior?.receipt.payload.fullSha===p.fullSha){results.set(p.receiptId,result(r,'held','already_assessed_or_attempted_sample'));continue;}
-    eligible.push(r);allSamples.add(p.excerptSha);kinds.set(p.receiptId,'current_sitemap');continue;
+    eligible.push(r);allSamples.add(p.excerptSha);kinds.set(p.receiptId,'current_sitemap');priorProofs.set(p.receiptId,null);continue;
    }
    if(qs.length!==1||qs[0].url!==u||vs.length!==1){results.set(p.receiptId,result(r,'held','existing_exact_queue_scope_unavailable'));continue;}
    const old=vs[0],q=qs[0],policy=verifiedNativeReceiptPolicy(q,old,Date.parse(triage.capturedAt));
@@ -117,11 +129,11 @@ export function createSignedPublicObservationsWriter(deps:{keys:()=>PublicClefKe
     old.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&!old.lastNativeAttempt&&old.excerptSha!==p.excerptSha)){
     results.set(p.receiptId,result(r,'held','same_body_policy_not_eligible'));continue;
    }
-   const observedAt=new Date(started).toISOString();
-   if(!signedOriginalScope({receipt:r,observedAt,scopeKind:'existing_queue',previousExcerptShas:[]},q,old)||old.lastNativeAttempt!==undefined||p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1&&(q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||old.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)){
+   const observedAt=new Date(started).toISOString(),priorIdentitySha=signedHistoricalIdentity(q,old);
+   if(!priorIdentitySha||!signedOriginalScope({receipt:r,observedAt,scopeKind:'existing_queue',previousExcerptShas:[],priorIdentitySha},q,old)||old.lastNativeAttempt!==undefined||p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V1&&(q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||old.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)){
     results.set(p.receiptId,result(r,'held','historical_row_identity_or_policy_unverified'));continue;
    }
-   eligible.push(r);allSamples.add(p.excerptSha);kinds.set(p.receiptId,'existing_queue');
+   eligible.push(r);allSamples.add(p.excerptSha);kinds.set(p.receiptId,'existing_queue');priorProofs.set(p.receiptId,priorIdentitySha);
   }
   // Bounded public reads, never another Firestore round trip per URL.
   let changed=0;
@@ -132,8 +144,8 @@ export function createSignedPublicObservationsWriter(deps:{keys:()=>PublicClefKe
     const p=r.payload;if(!ok||Date.parse(observedAt)<Date.parse(p.scoredAt)){results.set(p.receiptId,result(r,'held','current_canonical_sample_unverified'));continue;}
     const previous=byUrl.get(p.canonicalUrl);
     if(previous&&Date.parse(previous.observedAt)>Date.parse(observedAt)){results.set(p.receiptId,result(r,'held','newer_observation_exists'));continue;}
-    const previousExcerptShas=previous?[...previous.previousExcerptShas,previous.receipt.payload.excerptSha]:[];
-    byUrl.set(p.canonicalUrl,{receipt:r,observedAt,scopeKind:kinds.get(p.receiptId)!,previousExcerptShas});
+    const previousExcerptShas=previous?(renewals.has(p.receiptId)?[...previous.previousExcerptShas]:[...previous.previousExcerptShas,previous.receipt.payload.excerptSha]):[];
+    byUrl.set(p.canonicalUrl,{receipt:r,observedAt,scopeKind:kinds.get(p.receiptId)!,previousExcerptShas,priorIdentitySha:priorProofs.get(p.receiptId)??null});
     if(byUrl.size>SIGNED_PUBLIC_OBSERVATION_LIMIT||Buffer.byteLength(JSON.stringify([...byUrl.values()]))>SIGNED_PUBLIC_OBSERVATION_BYTES){
      if(previous)byUrl.set(p.canonicalUrl,previous);else byUrl.delete(p.canonicalUrl);
      results.set(p.receiptId,result(r,'held','signed_observation_capacity'));continue;

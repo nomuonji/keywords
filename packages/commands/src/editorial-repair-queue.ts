@@ -381,7 +381,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   const newSignedKeys=new Set<string>();
   const newSignedQueue=signedState.observations.flatMap(o=>{
    const key=keyForUrl(o.receipt.payload.canonicalUrl);
-   if(o.scopeKind!=='current_sitemap'||!key||rawKeys.has(key)||visits.has(key)||newSignedKeys.has(key))return [];
+   if(o.scopeKind!=='current_sitemap'||!key||rawKeys.has(key)||newSignedKeys.has(key)||visits.has(key)&&!currentSignedObservation(o,undefined,visits.get(key),now))return [];
    newSignedKeys.add(key);return [observationToNativeRows(o,key).q];
   });
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];

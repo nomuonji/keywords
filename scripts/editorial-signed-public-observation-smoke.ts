@@ -46,7 +46,7 @@ const oldScores=urls.map(u=>{
 });
 const scopeFlags={heldLookupComplete:true,releaseLookupComplete:true};
 const old=prepareEditorialQueueEvidence({status:'sampled',capturedAt:capture,cursor:null,inventoryCount:3,attempted:3,scored:3,queue:oldScores.map(r=>r.q),visits:oldScores.map(r=>r.v)},new Set(urls.map(canonicalKey)),new Set(),undefined,scopeFlags,true,canonicalKey);
-let counts={site:0,get:0,save:0,http:0,native:0,inventory:0},configured=true,failCas=false,inventoryComplete=false;
+let counts={site:0,get:0,save:0,http:0,native:0,inventory:0},configured=true,failCas=false,inventoryComplete=false,clockNow=now;
 const expectedName='projects/test/databases/(default)/documents/seoPlanningDigests/'+site.id;
 const makeDoc=(t:any,updateTime:string)=>({name:expectedName,updateTime,fields:{siteId:field(site.id),repository:field(site.repository),productionUrl:field(site.productionUrl),editorialTriage:field(t)}});
 let doc=makeDoc(old,capture),fetchVariant:'ok'|'redirect'|'noindex'='ok';
@@ -59,7 +59,7 @@ const fetcher:typeof fetch=async(input)=>{
 };
 const write=createSignedPublicObservationsWriter({keys:()=>configured?keys:null,site:async()=>{counts.site++;return site;},get:async()=>{counts.get++;return structuredClone(doc);},
  save:async(_id,t,ut)=>{counts.save++;assert.equal(ut,doc.updateTime);if(failCas)throw Error('stale CAS');doc=makeDoc(t,iso(now+counts.save));return structuredClone(doc);},
- expectedName:()=>expectedName,fetcher,clock:()=>now,inventory:async()=>{counts.inventory++;return {complete:inventoryComplete,rejectedUrls:0,urls:[...urls,unscored]};}});
+ expectedName:()=>expectedName,fetcher,clock:()=>clockNow,inventory:async()=>{counts.inventory++;return {complete:inventoryComplete,rejectedUrls:0,urls:[...urls,unscored]};}});
 const priorEnv=process.env[PUBLIC_CLEF_KEYS_ENV];process.env[PUBLIC_CLEF_KEYS_ENV]=keySpec;
 try{
  configured=false;await assert.rejects(write({siteId:site.id,receipts:[a]}),/verification key/);assert.equal(counts.get,0);configured=true;
@@ -108,5 +108,34 @@ try{
  assert.equal(firstOverlay.inventoryCount,old.inventoryCount);assert.equal(firstOverlay.capturedAt,capture);assert.equal(firstOverlay.queue.length,old.queue.length);
  const firstRoute=readEditorialRepairRouting(firstOverlay,canonicalKey,now);
  assert.equal(firstRoute.counts?.clefPassCurrent,2);assert.equal(firstRoute.signedPublicCurrent?.newInventory,1);assert.equal(firstRoute.coverage,'partial');
+
+ // A real failed ordinary render must not deadlock a durable signed receipt.
+ const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:'2027-01-01',ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});
+ const missFetch:typeof fetch=async input=>{assert.ok(bodies.has(String(input)));return new Response('',{status:503});};
+ const miss=await daily(ov,urls[0],now+1000,missFetch);
+ assert.equal(miss.visits?.find(v=>v.key===canonicalKey(urls[0]))?.pendingScoreReason,'render_unavailable');
+ assert.ok(miss.signedPublicObservations?.some(o=>o.receipt.payload.receiptId===a.payload.receiptId));
+ const restored=await daily(miss,urls[0],now+2000,fetcher);
+ assert.equal(restored.signedPublicReused,1);assert.equal(restored.scored,0);assert.equal(restored.queue.find(q=>q.url===urls[0])?.valueRisk,.14);
+ const changedPrior=structuredClone(miss);changedPrior.visits!.find(v=>v.key===canonicalKey(urls[0]))!.fullSha=hash('different prior source');
+ const prohibited=await daily(changedPrior,urls[0],now+2000,fetcher);
+ assert.equal(prohibited.signedPublicReused??0,0);assert.equal(prohibited.scored,0);assert.ok(prohibited.signedPublicObservations?.some(o=>o.receipt.payload.receiptId===a.payload.receiptId));
+ const unknownFirst=await daily(firstOverlay,unscored,now+1000,missFetch);
+ assert.equal(unknownFirst.visits?.find(v=>v.key===canonicalKey(unscored))?.pendingScoreReason,'render_unavailable');
+ const restoredFirst=await daily(unknownFirst,unscored,now+2000,fetcher);
+ assert.equal(restoredFirst.signedPublicReused,1);assert.equal(restoredFirst.scored,0);
+
+ // Stale same receipt renewal: one actual same-version GET + CAS, no native;
+ // then exact fresh replay is no-write. Use the real prior render-miss rows.
+ doc=makeDoc(miss,iso(now+1000));clockNow=now+2*86400000+2000;
+ const savesBefore=counts.save,httpBefore=counts.http;
+ assert.equal((await write({siteId:site.id,receipts:[a]})).synced,1);
+ assert.equal(counts.save,savesBefore+1);assert.equal(counts.http,httpBefore+1);
+ const renewed=value(doc.fields.editorialTriage) as EditorialTriage;
+ assert.equal(renewed.signedPublicObservations?.find(o=>o.receipt.payload.receiptId===a.payload.receiptId)?.observedAt,iso(clockNow));
+ const same=await write({siteId:site.id,receipts:[a]});assert.equal(same.results[0]?.status,'already_synced');assert.equal(counts.save,savesBefore+1);
+ assert.equal(counts.native,0);
+ doc=makeDoc(changedPrior,iso(now+1000));assert.equal((await write({siteId:site.id,receipts:[a]})).results[0]?.status,'held');assert.equal(counts.save,savesBefore+1);
+ clockNow=now+31*86400000;await assert.rejects(write({siteId:site.id,receipts:[a]}),/Invalid signed/);
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}
