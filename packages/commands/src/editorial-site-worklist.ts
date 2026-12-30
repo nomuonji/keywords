@@ -745,7 +745,7 @@ type OwnershipRowDiagnostic=
   |'ordinary_checkpoint_encoding'|'ordinary_checkpoint_shape'|'ordinary_checkpoint_paths'|'ordinary_claim_shape'|'ordinary_handoff_shape'
   |'legacy_alias_identity'|'legacy_alias_proof'|'legacy_alias_article_ids_missing'|'legacy_alias_article_ids_invalid'
   |'legacy_alias_article_ids_nonempty'|'legacy_alias_mapping'|'legacy_alias_refusal';
-type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic};
+type InvalidOwnershipRow={reason:'row_invalid';rowDiagnostic:OwnershipRowDiagnostic;rowTaskId?:string};
 const invalidOwnershipRow=(rowDiagnostic:OwnershipRowDiagnostic):InvalidOwnershipRow=>({reason:'row_invalid',rowDiagnostic});
 type OwnershipSnapshotOmission={reason:'scope_unconfirmed'|'exception';validatedDocCount:number}|
   (InvalidOwnershipRow&{validatedDocCount:number})|{reason:'size_limit';validatedDocCount:number;byteCount:number};
@@ -852,7 +852,20 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // target. All other foreign/alias/correction ambiguity omits the snapshot.
     let targetScope:OwnershipRow['targetScope']='same_origin';
     if(!t.targetUrls.every(exactUrl)){
-      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1)return invalidOwnershipRow('ordinary_target_scope');
+      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1){
+        // Diagnostic only: the private builder is called after the complete
+        // routed parent check, and this physical ID passed ordinary identity.
+        // Never reveal a foreign/legacy target, an unexpected projected field,
+        // malformed evidence or a stored id alias. This authorizes no action.
+        const local=t.targetUrls.every((u:unknown)=>{
+          try{if(typeof u!=='string')return false;const x=new URL(u);
+            return x.protocol==='https:'&&x.origin===origin&&!x.username&&!x.password&&!x.port;
+          }catch{return false;}
+        });
+        const exactProjection=!Object.hasOwn(rawFields,'id')&&Object.keys(rawFields).every(k=>
+          (EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION as readonly string[]).includes(k)&&validField(rawFields[k]));
+        return {...invalidOwnershipRow('ordinary_target_scope'),...(local&&exactProjection?{rowTaskId:taskId}:{})};
+      }
       targetScope='explicit_cancelled_wrong_target';
     } else {
       // Multiple spellings/aliases for one canonical path need a separate
@@ -1311,7 +1324,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
             const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold);
             if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
-            else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic};
+            else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic,
+              ...(built.rowTaskId!==undefined?{rowTaskId:built.rowTaskId}:{})};
             else ownershipDiagnostic={reason:built.reason,validatedDocCount};
           }catch{ownershipDiagnostic={reason:'exception',validatedDocCount};}
         }

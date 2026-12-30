@@ -72,6 +72,72 @@ import { canonicalKey } from '../packages/commands/src/editorial-public-triage.j
 import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 
+// The existing scoped lookup can accept a known canonical key while the
+// stricter ownership snapshot rejects its original URL spelling. Reveal one
+// already-proved physical Task ID only for this local diagnostic, not a new
+// owner/claim/release proof, and preserve the single-read scope contract.
+{
+ const site='wiki-job-world',repo='nomuonji/job-world',origin='https://job.antonbase.com/';
+ const url=origin+'jobs/rope-access-technician',badUrl='https://JOB.antonbase.com/jobs/rope-access-technician',key=canonicalKey(url);
+ const capture='2026-12-22T11:00:00Z',seenAt='2026-12-22T10:00:00Z',time='2026-12-22T12:00:00Z',clock=Date.parse(time),sha='a'.repeat(64);
+ const raw:any={status:'sampled',inventoryCount:1,capturedAt:capture,queue:[{url,observedAt:seenAt,excerptSha:sha,valueRisk:.2,claimRisk:.1}],
+   visits:[{key,at:seenAt,scoredAt:seenAt,fullSha:sha,excerptSha:sha,valueRisk:.2,claimRisk:.1,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:capture}}],
+   queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',capturedAt:capture,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+ const parent='projects/fixture/databases/(default)/documents/seoTasks/',id='unit-ordinary-target-1';
+ const delivery={state:'none',validationSummary:'',lastError:'',updatedAt:null,handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null};
+ const verification={status:'pending',checkedAt:null,productionUrl:url,deployedCommitSha:null,detail:'pending'};
+ const task={siteId:site,repo,status:'ready',targetUrls:[badUrl],resultCommitSha:null,history:[{event:'ready',at:seenAt,actor:'fixture',detail:'ready'}],
+   gitOperationCheckpoint:null,deploymentVerification:verification,executionClaim:null,deliveryHandoff:delivery,completedAt:null,acceptanceChecks:[],articleIds:[]};
+ const doc=(t:any=task,name=parent+id)=>({document:{name,fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime:time});
+ const physicalParent=(names:readonly string[])=>names.length>0&&names.every(n=>n.startsWith(parent)&&/^[^/]+$/.test(n.slice(parent.length)));
+ const before=JSON.stringify(raw);
+ let calls=0,aliasCalls=0;
+ const check=async(rows:any[],proven=true)=>{
+   const n=calls;
+   const answer:any=await siteEditorialWorklist(site,origin,raw,async q=>{
+     calls++;assert.equal(q.structuredQuery.limit,200);
+     assert.deepEqual(q.structuredQuery.select.fields.map((f:any)=>f.fieldPath),
+       ['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff','completedAt','acceptanceChecks','articleIds']);
+     return rows;
+   },clock,repo,async()=>{aliasCalls++;return null;},names=>proven&&physicalParent(names));
+   assert.equal(calls,n+1,'no additional Firestore read for row diagnostic');
+   assert.equal(JSON.stringify(raw),before);
+   return answer;
+ };
+ const bad=await check([doc()]);
+ assert.equal(bad.status,'site_tasks_verified');
+ assert.equal(bad.taskOwnershipSnapshot,undefined);
+ assert.deepEqual(bad.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:1,rowDiagnostic:'ordinary_target_scope',rowTaskId:id});
+ assert.equal(bad.scopedRepairQueue.counts.held,1);assert.deepEqual(bad.activeReviewQueue,[]);
+ const valid=await check([doc({...task,targetUrls:[url]})]);
+ assert.equal(valid.taskOwnershipDiagnostic,undefined);
+ assert.equal(valid.taskOwnershipSnapshot.rows[0].taskId,id);
+ assert.equal(valid.taskOwnershipSnapshot.rows[0].protectedScope,true);
+ assert.deepEqual(valid.scopedRepairQueue,bad.scopedRepairQueue);assert.deepEqual(valid.activeReviewQueue,bad.activeReviewQueue);
+ for(const r of [
+   await check([doc()],false),
+   await check([doc(task,'projects/foreign/databases/(default)/documents/seoTasks/'+id)]),
+   await check([doc(task,parent+'malformed#id')]),
+   await check([doc(task,parent+'x'.repeat(101))]),
+   await check([doc({...task,id:'stored-alias'})]),
+   await check([doc({...task,id})]),
+   await check([doc({...task,internalNote:'private raw projected field'})]),
+   await check([{...doc(),done:false}]),
+   await check([doc(),doc()]),
+   await check([doc({...task,siteId:'foreign-site'})])
+ ])assert.equal(r.taskOwnershipDiagnostic?.rowTaskId,undefined);
+ // A valid foreign neutral cancellation can reach the same typed reason
+ // (at most one such row admitted in a snapshot). Do not surface its ID.
+ const foreign='https://wrong.example.invalid/articles/one/';
+ const wrong={...task,status:'cancelled',targetUrls:[foreign],deploymentVerification:{...verification,productionUrl:foreign},
+   history:['ready','worker_claimed','cancelled_wrong_target'].map(event=>({event,at:seenAt,actor:'fixture',detail:'proved wrong target'}))};
+ const foreignScope=await check([doc(wrong,parent+'foreign-neutral-one'),doc(wrong,parent+'foreign-neutral-two')]);
+ assert.equal(foreignScope.status,'site_tasks_verified');assert.equal(foreignScope.taskOwnershipSnapshot,undefined);
+ assert.deepEqual(foreignScope.taskOwnershipDiagnostic,{reason:'row_invalid',validatedDocCount:2,rowDiagnostic:'ordinary_target_scope'});
+ assert.equal(aliasCalls,0);
+ console.log('ordinary target scope diagnostic: one verified physical local Task ID only, no read/hold/queue/owner change');
+}
+
 {
  const origin='https://test.antonbase.com',site='test',url=origin+'/articles/one/',key=canonicalKey(url);
  const seenAt='2026-12-22T10:00:00Z',capture='2026-12-22T11:00:00Z',time='2026-12-22T12:00:00Z',now=Date.parse(time),sha='1'.repeat(64);
