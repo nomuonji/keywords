@@ -448,7 +448,7 @@ const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:n
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
 type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
-  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true};
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true;j82RecoveryVerified?:true};
 export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   const neutralWitnesses=new Map<string,string[]>();
@@ -701,7 +701,7 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
     const id=(t as any)?.id;
     const reviewedAt=d&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
       isReviewedMergedRecoveryId(id)&&d.name===expectedParent+'/'+id&&
-      (id!==JOBWORLD_J82_RECOVERY_ID||!Object.hasOwn(d.fields??{},'id'))
+      (id!==JOBWORLD_J82_RECOVERY_ID||!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
       ?witnessedReviewedRecoveredReleaseAt({...decodeTask(d),id}):null;
     const matched=reviewedAt!==null&&witnessedReviewedRecoveredReleaseAt(t as any)===reviewedAt?reviewedAt:null;
     const e=taskEvidence(t,site,now,true,matched??undefined);
