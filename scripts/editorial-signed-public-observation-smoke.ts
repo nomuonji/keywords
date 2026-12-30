@@ -108,6 +108,11 @@ try{
  assert.equal(firstOverlay.inventoryCount,old.inventoryCount);assert.equal(firstOverlay.capturedAt,capture);assert.equal(firstOverlay.queue.length,old.queue.length);
  const firstRoute=readEditorialRepairRouting(firstOverlay,canonicalKey,now);
  assert.equal(firstRoute.counts?.clefPassCurrent,2);assert.equal(firstRoute.signedPublicCurrent?.newInventory,1);assert.equal(firstRoute.coverage,'partial');
+ const heldFirstOverlay=structuredClone(firstOverlay);heldFirstOverlay.queueRouting!.manualHoldKeys=[canonicalKey(unscored)];heldFirstOverlay.queueRouting!.heldInScope=1;
+ const heldFirstRoute=readEditorialRepairRouting(heldFirstOverlay,canonicalKey,now);
+ assert.equal(heldFirstRoute.counts?.clefPassCurrent,1);assert.equal(heldFirstRoute.counts?.held,1);assert.equal(heldFirstRoute.signedPublicCurrent?.newInventory,0);assert.equal(heldFirstRoute.signedPublicCurrent?.heldNewInventoryEvidence,1);
+ const opaqueHeld=structuredClone(heldFirstOverlay);opaqueHeld.queueRouting!.manualHoldKeys=[];
+ const opaqueRoute=readEditorialRepairRouting(opaqueHeld,canonicalKey,now);assert.equal(opaqueRoute.counts?.clefPassCurrent,1);assert.equal(opaqueRoute.signedPublicCurrent?.heldNewInventoryEvidence,1);
 
  // A real failed ordinary render must not deadlock a durable signed receipt.
  const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:'2027-01-01',ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});

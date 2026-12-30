@@ -1,4 +1,4 @@
-export const SITES_MCP_SERVER_VERSION = '0.27.0';
+export const SITES_MCP_SERVER_VERSION = '0.28.0';
 
 export const SITES_MCP_TOOL_NAMES = [
   'remote_sites_status',

@@ -258,7 +258,7 @@ type Routing = {
   recheckEvidence: RecheckEvidence | null;
   evidenceCoverage: RoutingEvidenceCoverage | null;
   samplePolicyBreakdown: SamplePolicyBreakdown | null;
-  signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number};
+  signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number;heldNewInventoryEvidence:number};
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -379,9 +379,20 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   // unscored inventory/coverage or a claim to edit ownership.
   const rawKeys=new Set(raw.queue.map(q=>keyForUrl(q.url)));
   const newSignedKeys=new Set<string>();
+  const manual=e.manualHoldKeys;
+  const signedManualHolds=Array.isArray(manual)&&manual.every(k=>typeof k==='string'&&keyShape.test(k))&&new Set(manual).size===manual.length?new Set(manual):null;
+  const unscoredHoldUncertain=!e.heldLookupComplete||e.heldInScope>e.heldScoreKeys.length||!signedManualHolds;
+  let heldNewInventoryEvidence=0;
   const newSignedQueue=signedState.observations.flatMap(o=>{
    const key=keyForUrl(o.receipt.payload.canonicalUrl);
    if(o.scopeKind!=='current_sitemap'||!key||rawKeys.has(key)||newSignedKeys.has(key)||visits.has(key)&&!currentSignedObservation(o,undefined,visits.get(key),now))return [];
+   // Unscored held remainder has no exact per-URL scored-key attribution.
+   // Preserve independently observed quality but never double-count it as
+   // canonical pass/actionable or erase the pre-existing held aggregate.
+   if(unscoredHoldUncertain||signedManualHolds?.has(key)||held.has(key)){
+    if(currentSignedObservation(o,undefined,visits.get(key),now))heldNewInventoryEvidence++;
+    return [];
+   }
    newSignedKeys.add(key);return [observationToNativeRows(o,key).q];
   });
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
@@ -484,6 +495,6 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
     activeReviewQueue, recheckSample, recheckEvidence, samplePolicyBreakdown:samplePolicyVerifiable?samplePolicyBreakdown:null,
     evidenceCoverage:{inventoryComplete:!inventoryStale&&e.inventoryComplete,heldLookupComplete:!inventoryStale&&e.heldLookupComplete,releaseLookupComplete:!inventoryStale&&e.releaseLookupComplete},
-    ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt,newInventory:signedNewInventory,newInventoryFail:signedNewInventoryFail}}:{}) ,
+    ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt,newInventory:signedNewInventory,newInventoryFail:signedNewInventoryFail,heldNewInventoryEvidence}}:{}) ,
   };
 }

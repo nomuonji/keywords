@@ -1433,7 +1433,7 @@ try {
   assert.equal(portfolioReceipt.structuredContent.reason, 'receipt_not_found');
 
   const oauthStatus = await call('tools/call', { name: 'remote_sites_status', arguments: {} }, signedAccess);
-  assert.equal(oauthStatus.structuredContent.serverVersion, '0.27.0');
+  assert.equal(oauthStatus.structuredContent.serverVersion, '0.28.0');
   assert.equal(oauthStatus.structuredContent.evaluationRegistry.version, '1.3.0');
 
   // Neither common credential identifies a Manager. Keep the writer absent
