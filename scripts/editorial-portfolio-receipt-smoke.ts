@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {
   createPublicScoreObservation,
   buildEditorialPortfolioReceipt,
+  editorialCoverageDemand,
   readEditorialPortfolioReceipt,
   persistEditorialPortfolioReceipt,
   EDITORIAL_PORTFOLIO_RECEIPT_PATH,
@@ -30,6 +31,49 @@ assert.equal(receipt.observation,'latest_completed_triage_snapshot_not_live_stat
 assert.equal(receipt.activeSiteIds.length,25);
 assert.equal(receipt.rosterScope,'active_site_registry_query_only');
 assert.deepEqual(receipt.unobservedStatuses,['planned','building','paused','archived']);
+
+// Archive hint demand is a bounded observed scheduling count, never an
+// editorial grade or a replacement for current queue/coverage evidence.
+const hintObservedAt='2026-12-22T18:30:00.000Z',hintObservation={observedAt:hintObservedAt,pending:9,due:3};
+const mkHint=(o=observations.map((x,i)=>i===0?{...x,recheckHintDemand:hintObservation}:x),r=roster)=>buildEditorialPortfolioReceipt({
+  runId:'hint-demand',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster:r,observations:o
+});
+const hintReceipt=mkHint();
+assert.deepEqual(hintReceipt.totals,receipt.totals);
+assert.deepEqual(hintReceipt.sites[0].recheckHintDemand,hintObservation);
+await assert.rejects(()=>persistEditorialPortfolioReceipt(hintReceipt,async()=>({updateTime:'old'}),async()=>({
+  updateTime:'new',receipt:{...hintReceipt,sites:hintReceipt.sites.map((s,i)=>i===0?{...s,recheckHintDemand:{...hintObservation,due:2}}:s)}
+})),/portfolio_receipt_write_not_confirmed/);
+assert.deepEqual([...editorialCoverageDemand(hintReceipt,roster,now,'recheckHints')],[roster[0].id]);
+assert.equal(editorialCoverageDemand(receipt,roster,now,'recheckHints').size,0,'legacy receipt is unknown, not inferred due');
+assert.deepEqual([...editorialCoverageDemand(hintReceipt,roster,now)],[...editorialCoverageDemand(receipt,roster,now)]);
+assert.equal(editorialCoverageDemand(hintReceipt,roster,now+2*86400000+1,'recheckHints').size,0);
+assert.equal(editorialCoverageDemand(hintReceipt,roster,Date.parse('2026-12-22T18:59:59.000Z'),'recheckHints').size,0);
+assert.equal(editorialCoverageDemand(hintReceipt,roster.map((r,i)=>i===0?{...r,repository:'owner/changed'}:r),now,'recheckHints').size,0);
+const aliased=roster.map((r,i)=>i===1?{...r,productionUrl:roster[0].productionUrl}:r);
+assert.equal(editorialCoverageDemand(mkHint(undefined,aliased),aliased,now,'recheckHints').size,0);
+const collidingRepo=roster.map((r,i)=>i===1?{...r,repository:roster[0].repository}:r);
+assert.equal(editorialCoverageDemand(mkHint(undefined,collidingRepo),collidingRepo,now,'recheckHints').size,0);
+const cooled=mkHint(observations.map((x,i)=>i===0?{...x,recheckHintDemand:{...hintObservation,due:0}}:x));
+assert.equal(editorialCoverageDemand(cooled,roster,now,'recheckHints').size,0);
+for(const bad of [
+ {...hintObservation,pending:65},{...hintObservation,due:10},{...hintObservation,due:-1},{...hintObservation,due:1.1},
+ {...hintObservation,observedAt:'2026-12-22T19:00:00.001Z'},{...hintObservation,observedAt:'2026-12-22T17:59:59.999Z'},
+ {...hintObservation,observedAt:'2026-12-23T03:30:00.000+09:00'},{...hintObservation,url:'https://private.example/'},
+ {pending:1,due:1}
+]){
+ assert.throws(()=>mkHint(observations.map((x,i)=>i===0?{...x,recheckHintDemand:bad as any}:x)),/invalid_recheck_hint_demand/);
+ const tampered={...hintReceipt,sites:hintReceipt.sites.map((x,i)=>i===0?{...x,recheckHintDemand:bad}:x)};
+ assert.equal(editorialCoverageDemand(tampered,roster,now,'recheckHints').size,0);
+ assert.equal((await readEditorialPortfolioReceipt(async()=>({fields:{portfolioReceipt:tampered}}),now)).status,'unavailable');
+}
+const observedDespiteFailure=buildEditorialPortfolioReceipt({
+  runId:'hint-scope-unavailable',startedAt:'2026-12-22T18:00:00.000Z',completedAt:'2026-12-22T19:00:00.000Z',roster,
+  observations:[{siteId:roster[0].id,status:'failed',coverage:'unavailable',capturedAt:null,counts:null,recheckHintDemand:hintObservation}]
+});
+assert.equal(observedDespiteFailure.status,'partial');assert.equal(observedDespiteFailure.totals,null);
+assert.deepEqual([...editorialCoverageDemand(observedDespiteFailure,roster,now,'recheckHints')],[roster[0].id]);
+
 
 // A full list performs 25 document reads; the routine receipt path performs
 // exactly one read and never fetches or materializes the per-site digests.
