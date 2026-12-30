@@ -1593,6 +1593,27 @@ try {
   guardDelete('guard-response-row');
   const readTime='2026-12-30T04:45:00.000Z';
   const goodRow={document:responseDoc,readTime};
+  for(const [index,wire] of [
+    [{readTime}],
+    [{readTime,skippedResults:0}],
+    [{readTime,done:true}],
+    [{readTime},{done:true}],
+    [{readTime,skippedResults:0},{readTime,done:true,skippedResults:0}]
+  ].entries()){
+    optimizationEventResponseOverride=wire;
+    const id='guard-empty-response-'+index;
+    assert.equal((await optimizationEventCreate({...guardInput,id,phase:'implemented'})).phase,'implemented');
+    guardDelete(id);
+  }
+  for(const wire of [
+    [goodRow,{done:true}],
+    [goodRow,{readTime}],
+    [goodRow,{readTime,done:true,skippedResults:0}],
+    [{readTime},goodRow,{done:true}]
+  ]){
+    optimizationEventResponseOverride=wire;
+    await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/unevaluated optimization \(guard-response-row\)/);
+  }
   for(const [wire,reason] of [
     [{},/Invalid pending optimization query response/],
     [[],/Invalid pending optimization query response/],
@@ -1600,6 +1621,12 @@ try {
     [[{readTime,done:false}],/Invalid pending optimization query response/],
     [[{document:null,readTime}],/Invalid pending optimization query response/],
     [[{document:responseDoc,readTime,done:false}],/Invalid pending optimization query response/],
+    [[{done:true}],/Invalid pending optimization query response/],
+    [[{readTime,done:true},goodRow],/Invalid pending optimization query response/],
+    [[goodRow,{done:true},{readTime}],/Invalid pending optimization query response/],
+    [[{readTime,skippedResults:1}],/Invalid pending optimization query response/],
+    [[goodRow,{done:true,skippedResults:1}],/Invalid pending optimization query response/],
+    [[goodRow,{readTime,explainMetrics:{}}],/Invalid pending optimization query response/],
     [[{document:{...responseDoc,name:root+'wrongCollection/guard-response-row'},readTime}],/Invalid optimization event document identity/],
     [[{document:{...responseDoc,fields:{...responseDoc.fields,articleId:field('not-target')}},readTime}],/Invalid pending optimization query match/],
     [[goodRow,goodRow],/Duplicate optimization event document identity/]
