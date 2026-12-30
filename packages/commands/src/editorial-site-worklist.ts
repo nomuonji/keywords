@@ -664,8 +664,11 @@ export async function readDailyEditorialCohorts<T extends Scope>(
   const primaryOrder=primary.length>1?editorialCohortOrder(rotation.length,utcDay):undefined;
   let first:Read=null,second:Read=null,secondary:T[]=[],secondaryOrder:CohortOrder|undefined;
   const split=editorialCohortSplitGroup(rotation,primary,utcDay,taskLookupComplete);
-  const probe=taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand,hintDemand):[];
-  const prioritySplit=!!split&&probe.length>0,firstSites=prioritySplit?probe:split?.[0]??primary;
+  const ordinaryProbe=taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand,new Set()):[];
+  const probe=hintDemand.size&&taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand,hintDemand):ordinaryProbe;
+  // A hint may rank the already authorized bonus-first lane; it cannot
+  // create that lane on a day whose original split needs both scope slots.
+  const prioritySplit=!!split&&ordinaryProbe.length>0,firstSites=prioritySplit?probe:split?.[0]??primary;
   try{if(firstSites.length)first=await budget.read(firstSites,primaryOrder,prioritySplit?16:split?Math.floor(EDITORIAL_COHORT_LIMIT/2):undefined);}catch{/* preserve ordinary unavailable primary */}
   const reserved=budget.state();
   if(split){
@@ -681,8 +684,11 @@ export async function readDailyEditorialCohorts<T extends Scope>(
       // Unknown registry records remain on their ordinary primary turn,
       // not a discretionary second read. Do not search another group or
       // refill an overlap after the deterministic next turn is exhausted.
-      const next=probe.length?probe:refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,nextDay)).sites
+      const ordinaryNext=ordinaryProbe.length?ordinaryProbe:refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,nextDay)).sites
         .filter(s=>!primaryIds.has(s.id)&&nativeCohortOrigin(s)==='supported');
+      // Rank only an already existing second opportunity, even when hint
+      // demand is positive and the original fallback has no disjoint site.
+      const next=ordinaryNext.length?(probe.length?probe:ordinaryNext):[];
       if(next.length){
         const order=next.length>1?editorialCohortOrder(rotation.length,nextDay):undefined;
         const result=await budget.read(next,order);
