@@ -418,6 +418,10 @@ for(const r of [
 ])assert.equal(exactJobWorldNoEditOwnershipRow(r,auditSite.id,auditSite.repository,auditNow),false);
 const auditMixed=editorialMixedTaskEvidence(audited,auditSite,auditNow,auditDoc(audited),auditParent);
 assert.equal(auditMixed?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(editorialMixedTaskEvidence(auditScope,auditSite,auditNow,auditDoc(audited),auditParent),null);
+assert.equal(editorialMixedTaskEvidence(audited,auditSite,auditNow,auditDoc(auditScope),auditParent),null);
+assert.equal(editorialMixedTaskEvidence(auditScope,auditSite,auditNow,auditDoc(auditScope),auditParent)?.releases.get(canonicalKey(auditUrl)),Date.parse(auditScope.deploymentVerification.checkedAt));
+
 const auditDaily=readEditorialCohort([{document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead}],
  [auditSite],auditNow,Date.parse(auditRead),editorialCohortQuery([auditSite.id]),auditParent,true);
 assert.equal(auditDaily.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
