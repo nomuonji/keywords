@@ -61,6 +61,10 @@ globalThis.fetch = async (input, init) => {
         decodeField(doc.fields?.[filter.field.fieldPath]) === decodeField(filter.value)))
       .slice(0, Number(query.limit ?? 500))
       .map(document => ({ document }));
+    if(collection==='optimizationEvents'){
+      const readTime='2026-12-30T04:45:00.000Z';
+      return Response.json(result.length ? result.map(row=>({...row,readTime})) : [{readTime}]);
+    }
     return Response.json(result);
   }
 
