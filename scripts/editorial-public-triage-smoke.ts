@@ -2096,6 +2096,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.notEqual(readingChanged,fixture);assert.notEqual(legacyKokeniwaReadingBodySha(readingChanged,url),old);
   const invalid=[
     fixture.replace('class="ke-article-grid"','class="not-ke-article-grid"'),
+    fixture.replace('</header>','</header><section>Unexpected additional reading</section>'),
     fixture.replace('<div class="article-body">','<div class="article-body"><div class="article-body"></div>'),
     fixture.replace('<div class="article-body">','<div class="article-body"><p hidden>unknown</p>'),
     fixture.replace('<div class="article-body">','<div class="article-body"><p style="display:none">unknown</p>'),

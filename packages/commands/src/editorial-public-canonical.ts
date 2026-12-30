@@ -261,6 +261,8 @@ export function legacyKokeniwaReadingBodySha(html: string, expected: string): st
       main.parentNode?.tagName!=='body' || grids.length!==1 || grid.tagName!=='div' || grid.parentNode!==article ||
       !exactAttrs(grid,{class:'ke-article-grid'}) || bodies.length!==1 || body.tagName!=='div' ||
       body.parentNode!==grid || !exactAttrs(body,{class:'article-body'})) return false;
+    const articleChildren=children(article),header=articleChildren?.[0];
+    if(!articleChildren||articleChildren.length!==2||header?.tagName!=='header'||!exactAttrs(header,{class:'article-header'})||articleChildren[1]!==grid)return false;
     const g=children(grid);
     if(!g || !(g.length===1 && g[0]===body || g.length===2 && g[1]===body && g[0].tagName==='nav' &&
       exactAttrs(g[0],{class:'ke-toc','aria-label':'On this page'}))) return false;
