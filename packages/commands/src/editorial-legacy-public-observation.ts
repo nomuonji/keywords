@@ -52,10 +52,18 @@ export function legacyOwnerObservations(raw:unknown,now=Date.now()):LegacyOwnerO
 export function legacyOwnerScopeMatches(observations:readonly LegacyOwnerObservation[],site:{siteId:string;repository:string;origin:string}):boolean{
  return observations.every(o=>o.record.siteId===site.siteId&&o.record.repository===site.repository&&new URL(o.record.canonicalUrl).origin===site.origin);
 }
+// A publication check time is not a scoring timestamp. Unknown chronology
+// cannot displace an actual native attempt, even when full body hash matches.
+export function legacyNativeAttemptSafe(r:LegacyOwnerRecord,v:RawSignedV|undefined):boolean{
+ if(v?.lastNativeAttempt===undefined)return true;
+ if(!obj(v.lastNativeAttempt)||r.sourceScoredAt===null)return false;
+ const attempted=instant(v.lastNativeAttempt.at),scored=instant(r.sourceScoredAt);
+ return Number.isFinite(attempted)&&Number.isFinite(scored)&&attempted<scored;
+}
 export function currentLegacyOwnerObservation(o:LegacyOwnerObservation|undefined,q:RawSignedQ|undefined,v:RawSignedV|undefined,now:number):boolean{
- if(!o||o.invalidatedAt!==null||!publicObservationOriginalScope(scope(o),q,v))return false;
+ if(!o||o.invalidatedAt!==null||!legacyNativeAttemptSafe(o.record,v)||!publicObservationOriginalScope(scope(o),q,v))return false;
  const observed=instant(o.observedAt);return observed<=now&&now-observed<2*86400000;
 }
 export function legacyOwnerObservationReusable(o:LegacyOwnerObservation,q:RawSignedQ|undefined,v:RawSignedV|undefined,now:number):boolean{
- return publicObservationScopeReusable(scope(o),q,v,now);
+ return legacyNativeAttemptSafe(o.record,v)&&publicObservationScopeReusable(scope(o),q,v,now);
 }

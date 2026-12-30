@@ -196,6 +196,30 @@ try{
  doc=makeDoc(next,iso(now+30000));clockNow=now+60000;
  const conflict=await write({siteId:site.id,receipts:[l1]});assert.equal(conflict.results[0]?.status,'held');assert.equal(conflict.results[0]?.reason,'formal_same_body_conflict');
  assert.equal(value(doc.fields.editorialTriage).legacyPublicObservations,undefined);
+
+ // Unknown or newer native attempt is not displaced by a publication check
+ // timestamp; actual source score time takes precedence when recorded.
+ doc=makeDoc(old,capture);clockNow=now;
+ const attemptedPrior=structuredClone(old);
+ attemptedPrior.visits![0].lastNativeAttempt={at:iso(now-50000),fullSha:hash('previous attempted body'),excerptSha:hash('previous attempted body'),samplePolicyVersion:V3,outcome:'response_unknown'} as any;
+ doc=makeDoc(attemptedPrior,capture);
+ const attemptBefore=counts.save;
+ assert.equal((await write({siteId:site.id,receipts:[l1]})).results[0]?.reason,'native_attempt_precedence_unverified');
+ assert.equal((await write({siteId:site.id,receipts:[{...l1,sourceScoredAt:iso(now-100000)}]})).results[0]?.reason,'native_attempt_precedence_unverified');
+ assert.equal(counts.save,attemptBefore);
+ const unknownNative=structuredClone(old);unknownNative.queue[0].excerptSha=l1.fullSha;unknownNative.queue[0].samplePolicyVersion=V3;
+ unknownNative.visits![0].fullSha=l1.fullSha;unknownNative.visits![0].excerptSha=l1.fullSha;unknownNative.visits![0].samplePolicyVersion=V3;
+ doc=makeDoc(unknownNative,capture);
+ assert.equal((await write({siteId:site.id,receipts:[l1]})).results[0]?.reason,'existing_same_body_formal_unverified');
+ assert.equal(counts.save,attemptBefore);
+ // A legacy owner's current fail must not promote the prior different-body
+ // formal pass into a current native pass.
+ const oldPassed=structuredClone(old);oldPassed.queue[0].valueRisk=.10;oldPassed.visits![0].valueRisk=.10;
+ doc=makeDoc(oldPassed,capture);
+ const legacyFail=await write({siteId:site.id,receipts:[{...l1,valueRisk:.20}]});assert.equal(legacyFail.legacyImported,1);
+ const failRoute=readEditorialRepairRouting(value(doc.fields.editorialTriage) as EditorialTriage,canonicalKey,now);
+ assert.equal(failRoute.legacyOwnerCurrent?.legacy_owner_fail_current,1);assert.equal(failRoute.counts?.clefPassCurrent,0);
+ assert.equal(failRoute.recheckEvidence?.historicalNativeAtOrBelowThreshold,1);
  console.log('legacy owner current complete V3 migration: separate historical summary, no formal pass or repeat native, one CAS, changed/held/newer proof PASS');
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}

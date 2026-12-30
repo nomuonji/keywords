@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { LEGACY_OWNER_KIND,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
+import { LEGACY_OWNER_KIND,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,legacyNativeAttemptSafe,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
 // Vercel serverless tracing compiles relative workspace source as .js; a
 // package-export .ts target is absent from the production function bundle.
 import { fetchSitemapUrls } from '../../research/src/sitemap.js';
@@ -103,9 +103,13 @@ async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknow
    out(v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?'already_native':'held',
        v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?undefined:'formal_same_body_conflict');continue;
   }
-  const sourceAt=Date.parse(r.sourceCheckedAt??r.sourceScoredAt??'');
-  const formalAt=policy?Date.parse(v.scoredAt??''):NaN,attemptAt=Date.parse(v?.lastNativeAttempt?.at??'');
-  if(Number.isFinite(sourceAt)&&(Number.isFinite(formalAt)&&formalAt>sourceAt||Number.isFinite(attemptAt)&&attemptAt>sourceAt)){out('held','newer_formal_observation_or_attempt');continue;}
+  if(v?.fullSha===r.fullSha&&(v.scoreRubricVersion!==undefined||v.nativeSampleReceipt!==undefined||v.scoredAt!==undefined)){
+   out('held','existing_same_body_formal_unverified');continue;
+  }
+  if(!legacyNativeAttemptSafe(r,v)){out('held','native_attempt_precedence_unverified');continue;}
+  const sourceAt=Date.parse(r.sourceScoredAt??r.sourceCheckedAt??'');
+  const formalAt=policy?Date.parse(v.scoredAt??''):NaN;
+  if(Number.isFinite(sourceAt)&&Number.isFinite(formalAt)&&formalAt>sourceAt){out('held','newer_formal_observation');continue;}
   const observedAt=new Date(started).toISOString(),bodyExtractorVersion=requiredPublicExtractorVersion(u)??null;
   let scopeKind:LegacyOwnerObservation['scopeKind'],priorIdentitySha:string|null;
   if(existing){

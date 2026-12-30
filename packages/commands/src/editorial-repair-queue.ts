@@ -424,9 +424,20 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     if(held.has(key)||ownerCurrent&&signedManualHolds?.has(key)){if(ownerCurrent)legacyHeld++;continue;}
     if(ownerLegacy){
       if(!ownerCurrent)legacyOther++;
-      else if(!e.heldLookupComplete||!signedManualHolds){legacyHeld++;}
+      else if(!e.heldLookupComplete||!signedManualHolds){legacyHeld++;recheck++;recheckEvidence.unknownOrIncompatible++;continue;}
       else if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK){legacyPassUrls.push(q.url);continue;}
-      else legacyFails++;
+      else {
+        // The exact current owner record fails, so the old native score is
+        // historical even when it was a pass. Do not claim a new native fail
+        // either; retain the separate owner fail and recheck classification.
+        legacyFails++;recheck++;
+        const oldPolicy=verifiedNativeReceiptPolicy(q,vOriginal,captured);
+        if(oldPolicy===null)recheckEvidence.unknownOrIncompatible++;
+        else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)recheckEvidence.historicalNativeAboveThreshold++;
+        else recheckEvidence.historicalNativeAtOrBelowThreshold++;
+        if(recheckSample.length<24)recheckSample.push({url:q.url,reason:'rubric_unconfirmed'});
+        continue;
+      }
     }
     let v = vOriginal;
     const scoped=signedByUrl.get(q.url);
