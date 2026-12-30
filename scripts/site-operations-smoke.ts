@@ -42,6 +42,7 @@ let seoTaskDocumentsRead = 0;
 let optimizationEventDocumentsRead = 0;
 let optimizationEventQueryCount = 0;
 let rejectOptimizationEventQuery = false;
+let optimizationEventResponseOverride: unknown = undefined;
 let articleRegistryQueries = 0;
 const seoTaskStatusQueries: string[] = [];
 const firestorePointReads: string[] = [];
@@ -83,6 +84,7 @@ globalThis.fetch = async (input, init) => {
     if(collection==='optimizationEvents'){
       optimizationEventQueryCount++;
       if(rejectOptimizationEventQuery)return Response.json({error:{message:'daily quota exceeded'}},{status:429});
+      if(optimizationEventResponseOverride!==undefined)return Response.json(optimizationEventResponseOverride);
     }
     if (collection === 'articles') articleRegistryQueries++;
     const filters = query.where.compositeFilter?.filters ?? [query.where];
@@ -94,6 +96,10 @@ globalThis.fetch = async (input, init) => {
       .map(document => ({ document }));
     if (collection === 'seoTasks') seoTaskDocumentsRead += rows.length;
     if (collection === 'optimizationEvents') optimizationEventDocumentsRead += rows.length;
+    if(collection==='optimizationEvents'){
+      const readTime='2026-12-30T04:45:00.000Z';
+      return Response.json(rows.length ? rows.map(row=>({...row,readTime})) : [{readTime}]);
+    }
     return Response.json(rows);
   }
 
@@ -1557,35 +1563,52 @@ try {
   await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),/unevaluated optimization \(guard-first\)/);
   assert.equal(optimizationEventDocumentsRead-guardReadBefore,1,'update shares the same exact guard');
   guardDelete('guard-first');
-  // A missing legacy payload id falls back to the document name; null does not
-  // equal a string exclusion. These real pending rows must still block.
-  for(const [id,payloadId,expected] of [['guard-missing-id',undefined,/unevaluated optimization \(guard-missing-id\)/],['guard-null-id',null,/unevaluated optimization \(null\)/]] as const){
-    guardRow(id,{id:payloadId});
-    await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),expected);
+  // A missing legacy payload id falls back to the physical document name.
+  guardRow('guard-missing-id',{id:undefined});
+  await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),/unevaluated optimization \(guard-missing-id\)/);
+  guardDelete('guard-missing-id');
+  // A null or conflicting stored ID must never authorize another change.
+  for(const [id,storedId] of [['guard-null-id',null],['guard-conflicting-id','guard-proposed']] as const){
+    guardRow(id,{id:storedId});
+    await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),/stored ID does not match/);
     guardDelete(id);
   }
-  // A malformed duplicate legacy payload id may equal excludeId. Preserve
-  // that existing exclusion, but a saturated exact query must fail closed.
-  guardRow('guard-excluded-one',{id:'guard-proposed'});
+  const proposedDoc=docs.get(root+'optimizationEvents/guard-proposed');
+  docs.set(proposedDoc.name,{...proposedDoc,fields:{...proposedDoc.fields,id:field('different-physical-identity')}});
+  await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),/stored ID does not match/);
+  docs.set(proposedDoc.name,proposedDoc);
   const guardUpdated=await optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'});
   assert.equal(guardUpdated.phase,'implemented');
-  guardDelete('guard-proposed');guardDelete('guard-excluded-one');
+  guardDelete('guard-proposed');
   await optimizationEventCreate({...guardInput,id:'guard-cap-target',phase:'proposed'});
-  for(let i=0;i<500;i++)guardRow('guard-excluded-cap-'+i,{id:'guard-cap-target'});
+  for(let i=0;i<500;i++)guardRow('guard-cap-conflict-'+i);
   guardReadBefore=optimizationEventDocumentsRead;
-  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/Pending optimization coverage incomplete/);
-  assert.equal(optimizationEventDocumentsRead-guardReadBefore,500,'saturated all-excluded result cannot authorize another change');
-  for(let i=0;i<500;i++)guardDelete('guard-excluded-cap-'+i);
-  rejectOptimizationEventQuery=true;
-  const guardQueryBefore=optimizationEventQueryCount;
-  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/Firestore request failed \(429\)/);
-  assert.equal(optimizationEventQueryCount-guardQueryBefore,1,'guard propagates daily quota without retry or write');
-  rejectOptimizationEventQuery=false;
-  assert.equal(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.phase),'proposed');
-  assert.equal(Number(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.revision)),1);
-  for(const name of [...docs.keys()])if(name.startsWith(root+'optimizationEvents/guard-'))docs.delete(name);
-  docs.delete(guardSitePath);docs.delete(guardArticlePath);
-  console.log('Optimization guard: exact conflict, legacy IDs and strict fields, cap and quota fail-closed.');
+  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/unevaluated optimization/);
+  assert.equal(optimizationEventDocumentsRead-guardReadBefore,500,'saturated matching result remains blocked');
+  for(let i=0;i<500;i++)guardDelete('guard-cap-conflict-'+i);
+  // Verify malformed, truncated, wrong-scope and duplicate physical responses
+  // cannot be interpreted as zero matches by the generic query helper.
+  guardRow('guard-response-row');
+  const responseDoc=docs.get(root+'optimizationEvents/guard-response-row');
+  guardDelete('guard-response-row');
+  const readTime='2026-12-30T04:45:00.000Z';
+  const goodRow={document:responseDoc,readTime};
+  for(const [wire,reason] of [
+    [{},/Invalid pending optimization query response/],
+    [[],/Invalid pending optimization query response/],
+    [[{readTime:'invalid'}],/Invalid pending optimization query response/],
+    [[{readTime,done:false}],/Invalid pending optimization query response/],
+    [[{document:null,readTime}],/Invalid pending optimization query response/],
+    [[{document:responseDoc,readTime,done:false}],/Invalid pending optimization query response/],
+    [[{document:{...responseDoc,name:root+'wrongCollection/guard-response-row'},readTime}],/Invalid optimization event document identity/],
+    [[{document:{...responseDoc,fields:{...responseDoc.fields,articleId:field('not-target')}},readTime}],/Invalid pending optimization query match/],
+    [[goodRow,goodRow],/Duplicate optimization event document identity/]
+  ] as const){
+    optimizationEventResponseOverride=wire;
+    await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),reason);
+  }
+  optimizationEventResponseOverride=undefined;
+
   // Exact server-side event filters must retain legacy strict matching and presentation order.
   const eventSite='event-list-fixture';
   const eventSitePath=root+'sites/'+eventSite;
@@ -1627,9 +1650,17 @@ try {
   await assert.rejects(optimizationEventList(eventArgs),/filtered query exceeds 999 matches/);
   assert.equal(optimizationEventDocumentsRead-readBefore,1000,'exact cap fails closed');
   rejectOptimizationEventQuery=true;
+  const guardQueryBefore=optimizationEventQueryCount;
+  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/Firestore request failed \(429\)/);
+  assert.equal(optimizationEventQueryCount-guardQueryBefore,1,'guard propagates daily quota without retry or write');
+  assert.equal(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.phase),'proposed');
+  assert.equal(Number(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.revision)),1);
+  for(const name of [...docs.keys()])if(name.startsWith(root+'optimizationEvents/guard-'))docs.delete(name);
+  docs.delete(guardSitePath);docs.delete(guardArticlePath);
+  console.log('Optimization guard: exact conflict, legacy IDs and strict fields, cap and quota fail-closed.');
   const eventCallsBefore=optimizationEventQueryCount;
   await assert.rejects(optimizationEventList(eventArgs),/Firestore request failed \(429\)/);
-  assert.equal(optimizationEventQueryCount-eventCallsBefore,1,'daily quota is propagated without retry');
+  assert.equal(optimizationEventQueryCount-eventCallsBefore,0,'existing quota circuit stops the subsequent list without another query');
   console.log('Optimization Event list: exact server filters, legacy compatibility, cap and quota behavior verified.');
   console.log('site operations smoke passed: evaluator provenance, run leases, structured centralized delivery handoff, controller-owned completion, separate deployment verification, dedupe, normalized site/article identities, optimization cooldown and updated MCP contract');
 } finally {
