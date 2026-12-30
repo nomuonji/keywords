@@ -723,7 +723,10 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
       (!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
       ?witnessedJobWorldNoEdit({...decodeTask(d),id},now):null;
     const noEdit=noEditRaw&&noEditRaw.scopeDigest===witnessedJobWorldNoEdit(t,now)?.scopeDigest?noEditRaw:null;
-    if((t as any)?.deploymentVerification?.noEditPublicationBinding!=null&&!noEdit)return null;
+    const rawVerificationFields=d?.fields?.deploymentVerification?.mapValue?.fields;
+    const rawMarker=rawVerificationFields&&Object.hasOwn(rawVerificationFields,'noEditPublicationBinding')&&
+      (!validField(rawVerificationFields.noEditPublicationBinding)||value(rawVerificationFields.noEditPublicationBinding)!==null);
+    if(((t as any)?.deploymentVerification?.noEditPublicationBinding!=null||rawMarker)&&!noEdit)return null;
     const e=taskEvidence(t,site,now,true,matched??undefined,noEdit?completedInstant(noEdit.deployedAt)??undefined:undefined);
     if(!e.valid)return null;
     return e;
