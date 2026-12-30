@@ -562,9 +562,14 @@ function normalizeImplementedEvent<T extends OptimizationEvent>(event: T, forceP
 }
 
 async function assertNoPendingImplementedChange(siteId: string, articleId: string, excludeId?: string) {
-  const events = await queryBySite('optimizationEvents', siteId, 500);
-  const pending = events.find((event: any) => event.id !== excludeId && event.articleId === articleId && event.phase === 'implemented' && event.result === 'pending');
+  // The guard is an exact article/state lookup, not a feed of historical site events.
+  // Keep the legacy decoded ID exclusion and strict field checks. Never let a
+  // capped result silently authorize another change when older rows are unseen.
+  const limit = 500;
+  const docs = await queryByEqualities('optimizationEvents', [['siteId', siteId], ['articleId', articleId], ['phase', 'implemented'], ['result', 'pending']], limit);
+  const pending = docs.map(decoded).find((event: any) => event.id !== excludeId && event.articleId === articleId && event.phase === 'implemented' && event.result === 'pending');
   if (pending) throw new Error(`Article has an unevaluated optimization (${pending.id}); evaluate or cancel it before another implemented change`);
+  if (docs.length >= limit) throw new Error('Pending optimization coverage incomplete; review matching events before another implemented change');
 }
 
 export function remoteSitesStatus() {
