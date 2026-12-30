@@ -3,6 +3,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import {
   seoTaskGet,
   reconcileExactMiaiMergedRecovery,
+  reconcileExactJobWorldJ82MergedRecovery,
   seoTaskList,
   seoTaskUpdate,
   siteRegistryList,
@@ -10,7 +11,7 @@ import {
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { MIAI_MERGED_RECOVERY_ID, exactMiaiRecoveryCandidate, miaiRecoveryIntroduction, miaiRecoveryIntroductionCommit } from '../packages/commands/src/seo-miai-merged-recovery.js';
+import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, exactMiaiRecoveryCandidate, exactJobWorldJ82RecoveryCandidate, miaiRecoveryIntroduction, miaiRecoveryIntroductionCommit, j82RecoveryIntroduction, j82RecoveryIntroductionCommit } from '../packages/commands/src/seo-miai-merged-recovery.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
@@ -1091,35 +1092,42 @@ async function main() {
   // already existing push run. The event is a wake hint, not authorization.
   // Reuse the scoped first snapshot or, if it lacks the exact ID, permit one
   // exact point read inside the verifier. No additional global query/poll.
-  let miaiIntro=false;
+  let historicalIntro:'miai'|'j82'|null=null;
   if(!dryRun&&process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH){
     try{
-      const hint=miaiRecoveryIntroduction(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')));
-      if(hint&&hint.sha===process.env.GITHUB_SHA){
-        // The Actions event does not carry commit file lists. One exact
-        // central-repo read with its existing contents-read token, never
-        // another credential after denial.
+      const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+      const miaiHint=miaiRecoveryIntroduction(event),j82Hint=j82RecoveryIntroduction(event);
+      const hint=miaiHint??j82Hint;
+      if(hint&&!(miaiHint&&j82Hint)&&hint.sha===process.env.GITHUB_SHA){
+        // One exact central-repo metadata read with its existing credential.
         const commitToken=process.env.SEO_PUBLICATION_GITHUB_TOKEN?.trim()||token;
         const response=await fetch(api('nomuonji/keywords','/commits/'+hint.sha),{
           method:'GET',headers:{...ghHeaders,authorization:'Bearer '+commitToken},redirect:'error',signal:AbortSignal.timeout(12_000)
         });
-        if(response.ok&&!response.headers.get('link')?.includes('rel="next"'))
-          miaiIntro=miaiRecoveryIntroductionCommit(hint,await response.json());
-        if(!miaiIntro)console.log('Miai introduction commit proof unavailable; no recovery attempted.');
+        if(response.ok&&!response.headers.get('link')?.includes('rel="next"')){
+          const metadata=await response.json();
+          if(miaiHint&&miaiRecoveryIntroductionCommit(hint,metadata))historicalIntro='miai';
+          if(j82Hint&&j82RecoveryIntroductionCommit(hint,metadata))historicalIntro='j82';
+        }
+        if(!historicalIntro)console.log('Historical introduction commit proof unavailable; no recovery attempted.');
       }
-    }catch{console.log('Miai introduction wake evidence unavailable; no recovery attempted.');}
+    }catch{console.log('Historical introduction wake evidence unavailable; no recovery attempted.');}
   }
-  if(miaiIntro){
-    const known=initialInProgress.find(task=>task.id===MIAI_MERGED_RECOVERY_ID);
-    if(!known||exactMiaiRecoveryCandidate(known)){
+  if(historicalIntro){
+    const j82=historicalIntro==='j82',id=j82?JOBWORLD_J82_RECOVERY_ID:MIAI_MERGED_RECOVERY_ID;
+    const label=j82?'Job World J82':'Miai';
+    const candidate=j82?exactJobWorldJ82RecoveryCandidate:exactMiaiRecoveryCandidate;
+    const reconcile=j82?reconcileExactJobWorldJ82MergedRecovery:reconcileExactMiaiMergedRecovery;
+    const known=initialInProgress.find(task=>task.id===id);
+    if(!known||candidate(known)){
       try {
-        const settled=await reconcileExactMiaiMergedRecovery(MIAI_MERGED_RECOVERY_ID,known?.revision??4);
-        if(settled)console.log('Exact already-merged Miai Task settled with verified publication; no Clef score changed.');
-        else console.log('Exact Miai recovery evidence unavailable or changed; prior owner retained.');
+        const settled=await reconcile(id,known?.revision??4);
+        if(settled)console.log('Exact already-merged '+label+' Task settled with verified publication; no Clef score changed.');
+        else console.log('Exact '+label+' recovery evidence unavailable or changed; prior owner retained.');
       } catch(error) {
         if(firestoreRateLimited(error))throw error;
         // No fallback transport or repeated recovery after a failed observation.
-        console.warn('Exact Miai historical recovery not settled: '+(error instanceof Error?error.message:'unknown'));
+        console.warn('Exact '+label+' historical recovery not settled: '+(error instanceof Error?error.message:'unknown'));
       }
     }
   }

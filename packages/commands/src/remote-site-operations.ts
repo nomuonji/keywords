@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { dispatchSeoDelivery } from './seo-delivery-dispatch.js';
-import { MIAI_MERGED_RECOVERY_ID, MIAI_MERGED_RECOVERY_EVENT, exactMiaiRecoveryCandidate, exactMiaiRecoverySite, observeMiaiMergedRecovery, settledMiaiRecoveryRecord, witnessedMiaiRecoveredCompletion } from './seo-miai-merged-recovery.js';
+import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedRecoveryEvent, exactMiaiRecoveryCandidate, exactMiaiRecoverySite, observeMiaiMergedRecovery, settledMiaiRecoveryRecord, witnessedMiaiRecoveredCompletion, exactJobWorldJ82RecoveryCandidate, exactJobWorldJ82RecoverySite, observeJobWorldJ82MergedRecovery, settledJobWorldJ82RecoveryRecord, witnessedJobWorldJ82RecoveredCompletion } from './seo-miai-merged-recovery.js';
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
@@ -1434,45 +1434,66 @@ export async function seoTaskHeartbeat(input: unknown) {
  * never accepted from input, never renews an expired lease, and makes no Git
  * writes. The same-document Firestore precondition is the only mutation. */
 export async function reconcileExactMiaiMergedRecovery(id:string, expectedRevision:number) {
-  if(id!==MIAI_MERGED_RECOVERY_ID||expectedRevision!==4||
+  if(id!==MIAI_MERGED_RECOVERY_ID)return null;
+  return reconcileReviewedMergedRecovery(id,expectedRevision);
+}
+export async function reconcileExactJobWorldJ82MergedRecovery(id:string, expectedRevision:number) {
+  if(id!==JOBWORLD_J82_RECOVERY_ID)return null;
+  return reconcileReviewedMergedRecovery(id,expectedRevision);
+}
+/** Same runtime, credentials and exact same-document CAS for two code-owned
+ * reviewed IDs only. No caller may choose a repository or proof. */
+async function reconcileReviewedMergedRecovery(id:string, expectedRevision:number) {
+  if((id!==MIAI_MERGED_RECOVERY_ID&&id!==JOBWORLD_J82_RECOVERY_ID)||expectedRevision!==4||
     process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='nomuonji/keywords'||
     process.env.GITHUB_WORKFLOW!=='seo-delivery-controller'||process.env.GITHUB_EVENT_NAME!=='push'||
     process.env.GITHUB_REF!=='refs/heads/main'||process.env.SEO_DELIVERY_DRY_RUN==='1')return null;
+  const j82=id===JOBWORLD_J82_RECOVERY_ID;
+  const exactCandidate=j82?exactJobWorldJ82RecoveryCandidate:exactMiaiRecoveryCandidate;
+  const exactSite=j82?exactJobWorldJ82RecoverySite:exactMiaiRecoverySite;
+  const witnessed=j82?witnessedJobWorldJ82RecoveredCompletion:witnessedMiaiRecoveredCompletion;
+  const label=j82?'Job World J82':'Miai';
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token)return null;
   const previous=await readDocument('seoTasks',id);
   if(!previous||previous.name!==firestoreDocumentName('seoTasks/'+id)||typeof previous.updateTime!=='string')return null;
   const current=decoded(previous) as SeoTaskRecord;
-  if(current.revision!==expectedRevision||!exactMiaiRecoveryCandidate(current))return null;
+  if(current.revision!==expectedRevision||!exactCandidate(current))return null;
   const site=await siteRegistryGet({id:current.siteId});
-  if(!exactMiaiRecoverySite(site))return null;
-  // Existing checked-in helpers, import safe (no publication sweep on import).
-  const {productionDeployment,publicEvidence}=await import('../../../scripts/seo-publication-verifier.js');
+  if(!exactSite(site))return null;
+  const {productionDeployment,publicEvidence,jobWorldJ82PublicEvidence}=await import('../../../scripts/seo-publication-verifier.js');
   const read=async (suffix:string):Promise<unknown>=>{
-    const response=await fetch('https://api.github.com/repos/nomuonji/miai-no-atode'+suffix,{
+    const response=await fetch('https://api.github.com/repos/'+(j82?'nomuonji/job-world':'nomuonji/miai-no-atode')+suffix,{
       method:'GET',headers:{accept:'application/vnd.github+json',authorization:'Bearer '+token,'x-github-api-version':'2022-11-28'},
       redirect:'error',signal:AbortSignal.timeout(12_000)
     });
-    if(!response.ok)throw Error('Miai exact recovery GitHub HTTP '+response.status);
-    if(response.headers.get('link')?.includes('rel="next"'))throw Error('Miai recovery GitHub evidence incomplete');
+    if(!response.ok)throw Error(label+' exact recovery GitHub HTTP '+response.status);
+    if(response.headers.get('link')?.includes('rel="next"'))throw Error(label+' recovery GitHub evidence incomplete');
     return response.json();
   };
-  const proof=await observeMiaiMergedRecovery(current,site,read,(task,s)=>productionDeployment(task,s,true),publicEvidence,Date.now());
-  if(!proof||!exactMiaiRecoverySite(await siteRegistryGet({id:current.siteId})))return null;
-  const record=settledMiaiRecoveryRecord(current,proof,now());
-  if(!record||!witnessedMiaiRecoveredCompletion(record))return null;
-  // No article-link expansion: exact existing raw articleIds, identity and
-  // acceptance checks are preserved. A concurrent change makes this CAS fail.
-  await auditWrite('seo_miai_merged_recovery',record.id,{__write:{collection:'seoTasks',id:record.id,fields:record}},previous);
+  let record:SeoTaskRecord|null;
+  if(j82){
+    const proof=await observeJobWorldJ82MergedRecovery(current,site,read,(task,s)=>productionDeployment(task,s,true),jobWorldJ82PublicEvidence,Date.now());
+    if(!proof||!exactSite(await siteRegistryGet({id:current.siteId})))return null;
+    record=settledJobWorldJ82RecoveryRecord(current,proof,now());
+  }else{
+    const proof=await observeMiaiMergedRecovery(current,site,read,(task,s)=>productionDeployment(task,s,true),publicEvidence,Date.now());
+    if(!proof||!exactSite(await siteRegistryGet({id:current.siteId})))return null;
+    record=settledMiaiRecoveryRecord(current,proof,now());
+  }
+  if(!record||!witnessed(record))return null;
+  // No article-link expansion, new claim or score. The original raw Task's
+  // entire updateTime is the CAS precondition, including any concurrent hold.
+  await auditWrite(j82?'seo_jobworld_j82_merged_recovery':'seo_miai_merged_recovery',record.id,{__write:{collection:'seoTasks',id:record.id,fields:record}},previous);
   const saved=await seoTaskGet({id:record.id});
-  if(saved.revision!==record.revision||!witnessedMiaiRecoveredCompletion(saved))
-    throw Error('Miai exact recovery receipt changed after CAS');
+  if(saved.revision!==record.revision||!witnessed(saved))
+    throw Error(label+' exact recovery receipt changed after CAS');
   return saved;
 }
 
 export async function seoTaskUpdate(input: unknown, internalAliasBinding?: LegacyPagesAliasBinding) {
   const args = seoTaskUpdateSchema.parse(input);
-  if(args.appendHistory?.event===MIAI_MERGED_RECOVERY_EVENT)
+  if(isReservedMergedRecoveryEvent(args.appendHistory?.event))
     throw Error('This historical merged recovery receipt is reserved for the internal verified controller');
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');

@@ -1,4 +1,8 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
+import { createHash } from 'node:crypto';
+import { jobWorldProfileText } from '../packages/commands/src/editorial-job-profile.js';
+import { requiredPublicExtractorVersion } from '../packages/commands/src/editorial-repair-queue.js';
+import { JOBWORLD_J82_RECOVERY_ID, type JobWorldJ82PublicEvidence } from '../packages/commands/src/seo-miai-merged-recovery.js';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -262,7 +266,10 @@ export async function hasCompleteVerifiedReceipt(
   }
 }
 
-export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string, observedAliases?: {sourceUrl:string;targetUrl:string}[]): Promise<string> {
+type PublicHtmlObserver=(target:string,html:string,finalUrl:URL,response:Response)=>void;
+// Optional internal observer consumes the SAME actual public response; none
+// of the existing callers opt in. The J82 wrapper alone requests it.
+export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks' | 'targetUrls'> & Partial<Pick<SeoTaskRecord, 'id' | 'repo' | 'siteId'>>, productionUrl: string, legacyPagesOrigin?: string, observedAliases?: {sourceUrl:string;targetUrl:string}[], observeHtml?: PublicHtmlObserver): Promise<string> {
   const checks = task.acceptanceChecks ?? [];
   if (!task.targetUrls.length) throw Error('missing_target_urls');
   const origin = new URL(productionUrl).origin;
@@ -295,7 +302,9 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
     // and canonical anyway; optional text/link assertions run when provided.
     const { response, finalUrl } = await fetchPublicTarget(url);
     if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw Error(`public_http_${response.status}`);
-    const html = (await response.text()).slice(0, 2_000_000);
+    const fullHtml = await response.text();
+    const html = fullHtml.slice(0, 2_000_000);
+    if(observeHtml&&fullHtml.length!==html.length)throw Error('historical_full_public_body_truncated');
     if (html.length < 300 || !/<(?:main|article|body)\b/i.test(html)) throw Error('public_body_missing');
     const actual = canonical(html);
     if (!actual || new URL(actual, finalUrl).href !== finalUrl.href) throw Error('public_canonical_mismatch');
@@ -308,12 +317,33 @@ export async function publicEvidence(task: Pick<SeoTaskRecord, 'acceptanceChecks
         if (!expected || !destinations.has(expected)) throw Error('public_internal_link_missing');
       }
     }
+    observeHtml?.(raw,html,finalUrl,response);
   }
   if (sitemapCount) verifySitemapCompanions(sitemapPages, companions, task);
   observedAliases?.push(...exactMappings);
   const aliasReceipt = mapped.length ? '; bound legacy Pages HTML targets: ' + mapped.join(', ') : '';
   return `public HTTP/body/canonical passed for ${companions.length} HTML target(s); ${sitemapCount} sitemap XML target(s) checked; ${checks.length ? 'explicit text/link acceptance checked' : 'no manager text assertions configured'}` + aliasReceipt;
 }
+/** Exact two-profile delivery identity; never scores, and captures each
+ * canonical body from the same one HTTP read used for acceptance. */
+export async function jobWorldJ82PublicEvidence(task:SeoTaskRecord,origin:string):Promise<JobWorldJ82PublicEvidence>{
+  const urls=['https://job.antonbase.com/jobs/rope-access-technician','https://job.antonbase.com/jobs/sewer-pipe-inspector'];
+  if(task.id!==JOBWORLD_J82_RECOVERY_ID||task.siteId!=='wiki-job-world'||task.repo!=='nomuonji/job-world'||
+    origin!=='https://job.antonbase.com/'||JSON.stringify(task.targetUrls)!==JSON.stringify(urls))
+    throw Error('historical_public_scope_mismatch');
+  const bodyHashes:Record<string,string>={};
+  const detail=await publicEvidence(task,origin,undefined,undefined,(raw,html,finalUrl,response)=>{
+    if(!urls.includes(raw)||Object.hasOwn(bodyHashes,raw)||finalUrl.href!==raw||response.status!==200||
+      robotsNoindex(html)||/(?:^|[\s,;])(?:noindex|none)(?:$|[\s,;])/i.test(response.headers.get('x-robots-tag')??'')||
+      requiredPublicExtractorVersion(raw)!=='job-world-profile-v1')throw Error('historical_public_identity_mismatch');
+    const text=jobWorldProfileText(html,raw);
+    if(!text)throw Error('historical_public_reading_body_unproven');
+    bodyHashes[raw]=createHash('sha256').update(text).digest('hex');
+  });
+  if(!urls.every(u=>Object.hasOwn(bodyHashes,u)))throw Error('historical_public_body_missing');
+  return {detail,bodyHashes,bodyExtractorVersion:'job-world-profile-v1'};
+}
+
 
 async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
   for (const articleId of task.articleIds.slice(0, 5)) {
