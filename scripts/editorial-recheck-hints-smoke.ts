@@ -67,17 +67,23 @@ assert.equal(settleEditorialRecheckHints(same,changedResult,changed.observed,can
 for(const options of [
  {...complete,blockedKeys:new Set([canonicalKey(url)])},
  {...complete,queueRouting:{heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set([canonicalKey(url)])}},
- {...complete,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}},
- {...complete,reserveFullPolicyStorage:()=>false}
+ {...complete,queueRouting:{heldLookupComplete:false,releaseLookupComplete:false}}
 ]){
  const f=fixture(date,()=>html(url));await f.run([url],initial,{...options,recheckHints:same});
  assert.deepEqual(f.fetched,[]);assert.equal(f.requests.length,0);assert.equal(f.observed.size,0);
 }
+const noCapacity=fixture(date,()=>html(url,body+' New public correction.'));const unattempted=await noCapacity.run([url],initial,{...complete,recheckHints:same,reserveFullPolicyStorage:()=>false});
+assert.deepEqual(noCapacity.fetched,[url]);assert.equal(noCapacity.requests.length,0);assert.equal(noCapacity.observed.size,0);
+assert.deepEqual(settleEditorialRecheckHints(same,unattempted,noCapacity.observed,canonicalKey),same);
 const urls=['a','b','c','d','z1','z2'].map(u=>origin+'/articles/'+u+'/');
 const selected=fixture(date),selectedHints=add([{url:urls[5]},{url:urls[4]}]);
 const selectedResult=await selected.run(urls,undefined,{...complete,recheckHints:selectedHints});
 assert.deepEqual(selected.fetched.slice(0,2),[urls[5],urls[4]]);
 assert.equal(selected.fetched.length,4);assert.equal(selectedResult.scored,4);
+let reservations=0;const partialBudget=fixture(date);
+await partialBudget.run(urls,undefined,{...complete,recheckHints:selectedHints,reserveFullPolicyStorage:()=>++reservations===1});
+assert.ok(partialBudget.fetched.includes(urls[4]));assert.equal(partialBudget.requests.length,1);
+assert.ok(partialBudget.observed.has(urls[5]));assert.ok(!partialBudget.observed.has(urls[4]));
 const release=fixture(date);await release.run(urls,undefined,{...complete,recheckHints:selectedHints,recentVerifiedAt:new Map([[canonicalKey(urls[0]),before.getTime()]])});
 assert.deepEqual(release.fetched.slice(0,2),[urls[0],urls[5]]);assert.equal(release.fetched.length,4);
 
