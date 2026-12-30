@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
-import { exactScopeCanonical } from '../packages/commands/src/editorial-public-canonical.js';
+import { exactScopeCanonical, legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { signedPublicHtmlIdentity } from '../packages/commands/src/editorial-signed-public-render.js';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,samplePlainBody,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 import {requiredPublicExtractorVersion,readEditorialRepairRouting,prepareEditorialQueueEvidence,CLEF_REPAIR_RUBRIC} from '../packages/commands/src/editorial-repair-queue.js';
@@ -2077,4 +2077,45 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
   assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
   console.log('Kokeniwa exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
+}
+
+// Reduced from the actual #63 public Kokeniwa Japanese source (article
+// markup is exact; unrelated site shell omitted). The historical grid/body
+// SHA is not the official V3 SHA; both must stay distinct.
+{
+  const url="https://ja.kokeniwa.net/blog/japanese-counters/", origin=new URL(url).origin;
+  const fixture="<!DOCTYPE html><html><head><meta charset=\"utf-8\"><link rel=\"canonical\" href=\"https://ja.kokeniwa.net/blog/japanese-counters/\"><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap\" media=\"print\" onload=\"this.media='all'\">\n<noscript><link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap\"></noscript></head><body><main tabindex=\"-1\" id=\"main\" class=\"container container-wide\"><article class=\"topic-reading ke-article\">\n<header class=\"article-header\">\n<div class=\"post-head\"><a class=\"post-topic-link\" href=\"/blog/category/japanese-words/\"><span class=\"post-topic\">🈁 Japanese Words</span></a><span class=\"post-meta\"><time datetime=\"2026-08-20\">2026-08-20</time><span class=\"dot\" aria-hidden=\"true\">·</span>2 min read · Updated <time datetime=\"2026-12-30\">2026-12-30</time></span></div>\n<h1>Japanese Counters Made Manageable: 10 You Need for Real Life</h1>\n<p class=\"ke-dek\">Japanese counters feel irregular because they classify objects. Learn the ten counters you will hear in shops, restaurants, travel, and everyday conversation.</p>\n</header>\n<div class=\"ke-article-grid\">\n<nav class=\"ke-toc\" aria-label=\"On this page\"><details><summary>On this page</summary><ol><li class=\"ke-toc-level-2\"><a href=\"#section-415e9fcbce5b\">Match the counter to the object</a></li><li class=\"ke-toc-level-2\"><a href=\"#section-861e9fc7dfec\">Say one, two and three aloud</a></li><li class=\"ke-toc-level-2\"><a href=\"#section-3f69fb717a65\">Ask for a quantity</a></li><li class=\"ke-toc-level-2\"><a href=\"#section-a65b4c8bd22a\">Check your choices</a></li></ol></details></nav>\n<div class=\"article-body\">\n<p>When you order three coffees or buy two tickets, Japanese usually puts a counter after the number. A counter is called 助数詞 (josūshi). Choose it by what you are counting, then check how the number and counter sound together.</p>\n<h2 id=\"section-415e9fcbce5b\">Match the counter to the object</h2>\n<ul>\n<li>個 (ko) counts individual small items. Three eggs are 卵三個 (tamago san-ko).</li>\n<li>本 (hon) counts long objects such as pencils and umbrellas. Two umbrellas are 傘二本 (kasa ni-hon).</li>\n<li>枚 (mai) counts flat items such as tickets, sheets of paper and shirts. Three tickets are チケット三枚 (chiketto san-mai).</li>\n<li>冊 (satsu) counts bound books and notebooks. One book is 本一冊 (hon issatsu).</li>\n<li>台 (dai) counts vehicles and machines. Two bicycles are 自転車二台 (jitensha ni-dai).</li>\n<li>杯 (hai) counts servings in cups or glasses. Three cups of tea are お茶三杯 (ocha san-bai).</li>\n<li>人 (nin) counts people. One and two are 一人 (hitori) and 二人 (futari). Three is 三人 (san-nin).</li>\n<li>匹 (hiki) is often used for small animals. Two cats are 猫二匹 (neko ni-hiki).</li>\n<li>頭 (tō) is used for animals such as cattle and elephants. Animal counters can vary with the species and context.</li>\n<li>回 (kai) counts how many times something happens. Three visits are 三回 (san-kai).</li>\n</ul>\n<h2 id=\"section-861e9fc7dfec\">Say one, two and three aloud</h2>\n<p>本 changes from 一本 (ippon) to 二本 (ni-hon) to 三本 (san-bon). 匹 follows a similar pattern with 一匹 (ippiki), 二匹 (ni-hiki) and 三匹 (san-biki). 枚 stays regular in these examples with 一枚 (ichi-mai), 二枚 (ni-mai) and 三枚 (san-mai). Practise each group aloud before moving to a new counter.</p>\n<h2 id=\"section-3f69fb717a65\">Ask for a quantity</h2>\n<p>At a ticket desk, 何枚ですか (nan-mai desu ka) asks how many flat items. If you need two tickets, say チケットを二枚ください (chiketto o ni-mai kudasai). At a restaurant, 二人です (futari desu) tells the staff there are two people in your party.</p>\n<p>For some everyday items, the general series ひとつ, ふたつ, みっつ (hitotsu, futatsu, mittsu) can be useful. For example, you can ask for two cakes with ケーキを二つください. The つ series has its own readings through ten. For larger numbers, use the appropriate counter or another suitable counting expression.</p>\n<h2 id=\"section-a65b4c8bd22a\">Check your choices</h2>\n<p>You have one pencil, three books and two tickets. Say the quantities before reading the answers. The forms are 一本 (ippon), 三冊 (san-satsu) and 二枚 (ni-mai). If you chose 本 for the books, remember that 本 as a noun means “book,” while the counter 本 is used for long objects. Books take 冊.</p>\n<p>The Japan Foundation’s <a href=\"https://www.kyozai.jpf.go.jp/kyozai/material/BTS00021/ja/render.do\">counter grammar notes</a> explain word order and question forms. Its <a href=\"https://www.kyozai.jpf.go.jp/kyozai/material/BTS00010/ja/render.do\">counter chart</a> lists readings by number. Try the <a href=\"/quiz/category/counters/\">counter quizzes</a> to practise choosing forms.</p>\n<aside class=\"vocab-box\" aria-label=\"Vocabulary from this article\"><h2>Vocabulary from this article <span class=\"jp-sub\">この記事の単語</span></h2><ul class=\"vocab-list\"><li><ruby>助数詞<rt>じょすうし</rt></ruby> <span class=\"vocab-gloss\">— josūshi · counter word</span></li><li><ruby>個<rt>こ</rt></ruby> <span class=\"vocab-gloss\">— ko · small item counter</span></li><li><ruby>本<rt>ほん</rt></ruby> <span class=\"vocab-gloss\">— hon · long object counter</span></li><li><ruby>枚<rt>まい</rt></ruby> <span class=\"vocab-gloss\">— mai · flat item counter</span></li><li><ruby>匹<rt>ひき</rt></ruby> <span class=\"vocab-gloss\">— hiki · animal counter</span></li><li><ruby>台<rt>だい</rt></ruby> <span class=\"vocab-gloss\">— dai · machine or vehicle counter</span></li><li><ruby>冊<rt>さつ</rt></ruby> <span class=\"vocab-gloss\">— satsu · book counter</span></li></ul><p class=\"vocab-cta\">Every Japanese word above appears in the article with its reading and meaning — drill these and more with the <a href=\"/vocab/\">free JLPT flashcards →</a></p></aside>\n</div>\n</div>\n</article></main></body></html>";
+  const old="9da4206010083759d13f120fce77f407b8a5e1c6a0dfad0f0475abb0f38572d5", official="1c54dd221f2ce882c3893d67f822140292d0563bea7e5f52747c201ec2eefbb2";
+  assert.equal(legacyKokeniwaReadingBodySha(fixture,url),old);
+  const v3=finalDraftSample(url,origin,fixture,'full-article-if-fits-v3');
+  assert.ok(v3);assert.equal(v3.fullSha,official);assert.notEqual(old,official);
+  const headerChanged=fixture.replace('Japanese counters feel irregular because they classify objects.','This new introduction changes the official reading scope.');
+  assert.notEqual(headerChanged,fixture);assert.equal(legacyKokeniwaReadingBodySha(headerChanged,url),old);
+  assert.notEqual(finalDraftSample(url,origin,headerChanged,'full-article-if-fits-v3')?.fullSha,official);
+  const readingChanged=fixture.replace('When you order three coffees or buy two tickets','When you order four coffees or buy two tickets');
+  assert.notEqual(readingChanged,fixture);assert.notEqual(legacyKokeniwaReadingBodySha(readingChanged,url),old);
+  const invalid=[
+    fixture.replace('class="ke-article-grid"','class="not-ke-article-grid"'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><div class="article-body"></div>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><p hidden>unknown</p>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><p style="display:none">unknown</p>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><aside>unknown reading</aside>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><nav>unknown reading</nav>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><video>unknown</video>'),
+    fixture.replace('<div class="article-body">','<div class="article-body"><span class="unknown">unknown</span>'),
+    fixture.replace('<aside class="vocab-box"','<aside class="other"'),
+    fixture.replace('<div class="ke-article-grid">','<div class="ke-article-grid"><p>unexpected grid content</p>'),
+    fixture.replace('aria-label="On this page"','aria-label="Other"'),
+    fixture.replace('</head>','<meta name="robots" content="noindex"></head>'),
+    fixture.replace('</head>','<link rel="canonical" href="'+url+'"></head>'),
+    fixture.replace('</head>','<base href="'+origin+'/"></head>'),
+    fixture.replace('</body>','<noscript>body</noscript></body>'),
+    fixture.replace('<article class="topic-reading ke-article">','<article class="topic-reading ke-article" hidden>')
+  ];
+  for(const h of invalid)assert.equal(legacyKokeniwaReadingBodySha(h,url),null);
+  const wrong='https://en.kokeniwa.net/blog/japanese-counters/';
+  assert.equal(legacyKokeniwaReadingBodySha(fixture.replace(url,wrong),wrong),null);
+  const nonblog=origin+'/reading/japanese-counters/';
+  assert.equal(legacyKokeniwaReadingBodySha(fixture.replace(url,nonblog),nonblog),null);
+  console.log('Kokeniwa legacy article-body exact historical scope; distinct native V3 and strict ownership guards');
 }

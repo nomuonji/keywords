@@ -4,6 +4,7 @@ import { CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 // Owner's migrated historical summary, explicitly NOT a signed/native receipt.
 // This lane accepts only exact V3 full-body records (known old sample identity).
 export const LEGACY_OWNER_KIND='legacy_owner_summary_v1' as const;
+export const LEGACY_KOKENIWA_READING_PROFILE='kokeniwa-ja-reading-body-v1' as const;
 export const LEGACY_OWNER_LIMIT=64;
 export const LEGACY_OWNER_BYTES=96*1024;
 const hex=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -14,11 +15,13 @@ const instant=(v:unknown):number=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d
 const optionalPast=(v:unknown,now:number)=>v===null||Number.isFinite(instant(v))&&instant(v)<=now;
 const keys=['kind','siteId','repository','canonicalUrl','fullSha','samplePolicyVersion','valueRisk','claimRisk','sourcePageId','sourceBlockId','sourceCheckedAt','sourceScoredAt','sourceExcerptSha','sourceRubricVersion'];
 export type LegacyOwnerRecord={kind:typeof LEGACY_OWNER_KIND;siteId:string;repository:string;canonicalUrl:string;fullSha:string;samplePolicyVersion:typeof CLEF_SAMPLE_POLICY_V3|null;
- valueRisk:number;claimRisk:number|null;sourcePageId:string;sourceBlockId:string;sourceCheckedAt:string|null;sourceScoredAt:string|null;sourceExcerptSha:string|null;sourceRubricVersion:string|null};
-export type LegacyOwnerObservation={record:LegacyOwnerRecord;legacyId:string;observedAt:string;bodyExtractorVersion:string|null;scopeKind:PublicObservationScope['scopeKind'];priorIdentitySha:string|null;invalidatedAt:string|null;invalidatedFullSha:string|null};
+ valueRisk:number;claimRisk:number|null;sourcePageId:string;sourceBlockId:string;sourceCheckedAt:string|null;sourceScoredAt:string|null;sourceExcerptSha:string|null;sourceRubricVersion:string|null;sourceExtractorVersion?:typeof LEGACY_KOKENIWA_READING_PROFILE};
+export type LegacyOwnerObservation={record:LegacyOwnerRecord;legacyId:string;observedAt:string;bodyExtractorVersion:string|null;scopeKind:PublicObservationScope['scopeKind'];priorIdentitySha:string|null;invalidatedAt:string|null;invalidatedFullSha:string|null;currentPublicFullSha?:string};
 export function legacyOwnerRecord(raw:unknown,now=Date.now()):LegacyOwnerRecord|null{
- if(!exact(raw,keys)||!obj(raw)||raw.kind!==LEGACY_OWNER_KIND||!(raw.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||raw.samplePolicyVersion===null)||
+ const hasProfile=obj(raw)&&Object.hasOwn(raw,'sourceExtractorVersion');
+ if(!exact(raw,hasProfile?[...keys,'sourceExtractorVersion']:keys)||!obj(raw)||raw.kind!==LEGACY_OWNER_KIND||!(raw.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||raw.samplePolicyVersion===null)||
   typeof raw.siteId!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(raw.siteId)||typeof raw.repository!=='string'||!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(raw.repository)||raw.repository.split('/').some((x:string)=>x==='.'||x==='..')||
+  hasProfile&&(raw.sourceExtractorVersion!==LEGACY_KOKENIWA_READING_PROFILE||raw.siteId!=='kokeniwa-japanese'||raw.repository!=='nomuonji/kokeniwa-japanese'||typeof raw.canonicalUrl!=='string'||!/^https:\/\/ja\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(raw.canonicalUrl))||
   !legacyOwnerScopeUrl({siteId:raw.siteId,repository:raw.repository,canonicalUrl:raw.canonicalUrl})||!hex(raw.fullSha)||!risk(raw.valueRisk)||!(raw.claimRisk===null||risk(raw.claimRisk))||
   typeof raw.sourcePageId!=='string'||!/^page_[A-Za-z0-9_-]{1,100}$/.test(raw.sourcePageId)||typeof raw.sourceBlockId!=='string'||!/^[A-Za-z0-9_-]{1,120}$/.test(raw.sourceBlockId)||
   !optionalPast(raw.sourceCheckedAt,now)||!optionalPast(raw.sourceScoredAt,now)||raw.sourceCheckedAt!==null&&raw.sourceScoredAt!==null&&instant(raw.sourceScoredAt)>instant(raw.sourceCheckedAt)||
@@ -34,12 +37,14 @@ export function legacyOwnerObservations(raw:unknown,now=Date.now()):LegacyOwnerO
   const urls=new Set<string>(),ids=new Set<string>(),sources=new Set<string>();let siteScope:string|undefined;
   const out:LegacyOwnerObservation[]=[];
   for(const v of raw){
-   if(!exact(v,['record','legacyId','observedAt','bodyExtractorVersion','scopeKind','priorIdentitySha','invalidatedAt','invalidatedFullSha'])||!obj(v))return null;
+   if(!obj(v))return null;
+   const hasPublicSha=Object.hasOwn(v,'currentPublicFullSha');
+   if(!exact(v,['record','legacyId','observedAt','bodyExtractorVersion','scopeKind','priorIdentitySha','invalidatedAt','invalidatedFullSha',...(hasPublicSha?['currentPublicFullSha']:[])]))return null;
    const record=legacyOwnerRecord(v.record,now),at=instant(v.observedAt);
-   if(!record||v.legacyId!==legacyOwnerId(record)||!Number.isFinite(at)||at>now||record.sourceCheckedAt!==null&&instant(record.sourceCheckedAt)>at||
+   if(!record||hasPublicSha!==!!record.sourceExtractorVersion||hasPublicSha&&(!hex(v.currentPublicFullSha)||v.currentPublicFullSha===record.fullSha)||v.legacyId!==legacyOwnerId(record)||!Number.isFinite(at)||at>now||record.sourceCheckedAt!==null&&instant(record.sourceCheckedAt)>at||
     !['existing_queue','current_sitemap'].includes(v.scopeKind)||!(v.scopeKind==='existing_queue'?hex(v.priorIdentitySha):v.priorIdentitySha===null)||
     !(v.bodyExtractorVersion===null||typeof v.bodyExtractorVersion==='string'&&/^[a-z0-9-]{1,100}$/.test(v.bodyExtractorVersion))||
-    !(v.invalidatedAt===null&&v.invalidatedFullSha===null||Number.isFinite(instant(v.invalidatedAt))&&instant(v.invalidatedAt)>=at&&instant(v.invalidatedAt)<=now&&hex(v.invalidatedFullSha)&&v.invalidatedFullSha!==record.fullSha)||
+    !(v.invalidatedAt===null&&v.invalidatedFullSha===null||Number.isFinite(instant(v.invalidatedAt))&&instant(v.invalidatedAt)>=at&&instant(v.invalidatedAt)<=now&&hex(v.invalidatedFullSha)&&v.invalidatedFullSha!==(v.currentPublicFullSha??record.fullSha))||
     urls.has(record.canonicalUrl)||ids.has(v.legacyId)||sources.has(record.sourcePageId+'/'+record.sourceBlockId+'/'+record.canonicalUrl))return null;
    const thisScope=JSON.stringify([record.siteId,record.repository,new URL(record.canonicalUrl).origin]);
    if(siteScope!==undefined&&thisScope!==siteScope)return null;siteScope=thisScope;

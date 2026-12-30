@@ -1,6 +1,6 @@
 import { publicClefKeys, signedOverlayState, signedOverlayMatchesScope, observationToNativeRows, currentSignedObservation } from './editorial-signed-public-observation.js';
 import type { EditorialTriage, ReviewCandidate } from './editorial-public-triage.js';
-import {legacyOwnerObservations,currentLegacyOwnerObservation} from './editorial-legacy-public-observation.js';
+import {type LegacyOwnerObservation,legacyOwnerObservations,currentLegacyOwnerObservation} from './editorial-legacy-public-observation.js';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { validNativeSampleReceipt } from './editorial-staged-prefix.js';
 
@@ -261,7 +261,7 @@ type Routing = {
   samplePolicyBreakdown: SamplePolicyBreakdown | null;
   signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number;heldNewInventoryEvidence:number};
   // held overlaps quality pass/fail when edit scope is held or incomplete.
-  legacyOwnerCurrent?:{status:'observed'|'unavailable';legacy_owner_pass_current:number;legacy_owner_fail_current:number;held:number;other:number;passUrls:string[]};
+  legacyOwnerCurrent?:{status:'observed'|'unavailable';legacy_owner_pass_current:number;legacy_owner_fail_current:number;held:number;other:number;passUrls:string[];readingProfilePassCurrent?:number;readingProfileFailCurrent?:number};
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -378,7 +378,8 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   const signedByUrl=new Map(signedState.observations.map(o=>[o.receipt.payload.canonicalUrl,o]));
   const signedAffected=new Set(signedState.affectedUrls);
   const legacyByUrl=new Map((legacy??[]).map(o=>[o.record.canonicalUrl,o]));
-  const legacyPassUrls:string[]=[];let legacyFails=0,legacyHeld=0,legacyOther=0;
+  const legacyPassUrls:string[]=[];let legacyFails=0,legacyHeld=0,legacyOther=0,readingProfilePass=0,readingProfileFail=0;
+  const noteLegacyQuality=(o:LegacyOwnerObservation)=>{const pass=o.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK;if(pass)legacyPassUrls.push(o.record.canonicalUrl);else legacyFails++;if(o.record.sourceExtractorVersion){if(pass)readingProfilePass++;else readingProfileFail++;}};
   let signedCurrent=0,latestSignedAt:string|null=null,signedNewInventory=0,signedNewInventoryFail=0;
   // A fresh signed first observation may have no historical q or visit.
   // It is independent per-URL evidence, not a rewrite of old aggregate
@@ -409,7 +410,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     if(!key||rawKeys.has(key))continue;
     if(signedAffected.has(u)||!currentLegacyOwnerObservation(o,undefined,visits.get(key),now)){legacyOther++;continue;}
     if(unscoredHoldUncertain||signedManualHolds?.has(key)||held.has(key))legacyHeld++;
-    if(o.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)legacyPassUrls.push(u);else legacyFails++;
+    noteLegacyQuality(o);
   }
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
   let recheck = e.unscoredInInventory, clefPassCurrent = 0;
@@ -425,7 +426,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     const ownerCurrent=ownerLegacy&&!duplicateVisitKeys.has(key)&&!signedAffected.has(q.url)&&currentLegacyOwnerObservation(ownerLegacy,q,vOriginal,now);
     const editHeld=held.has(key)||!!signedManualHolds?.has(key);
     if(ownerCurrent&&ownerLegacy){
-      if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)legacyPassUrls.push(q.url);else legacyFails++;
+      noteLegacyQuality(ownerLegacy);
       if(editHeld||!e.heldLookupComplete||!signedManualHolds)legacyHeld++;
     }
     if(held.has(key)||ownerCurrent&&editHeld)continue;
@@ -534,7 +535,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
     activeReviewQueue, recheckSample, recheckEvidence, samplePolicyBreakdown:samplePolicyVerifiable?samplePolicyBreakdown:null,
     evidenceCoverage:{inventoryComplete:!inventoryStale&&e.inventoryComplete,heldLookupComplete:!inventoryStale&&e.heldLookupComplete,releaseLookupComplete:!inventoryStale&&e.releaseLookupComplete},
-    ...(legacyRaw!==undefined?{legacyOwnerCurrent:{status:legacy?'observed':'unavailable',legacy_owner_pass_current:legacyPassUrls.length,legacy_owner_fail_current:legacyFails,held:legacyHeld,other:legacyOther,passUrls:legacyPassUrls}}:{}),
+    ...(legacyRaw!==undefined?{legacyOwnerCurrent:{status:legacy?'observed':'unavailable',legacy_owner_pass_current:legacyPassUrls.length,legacy_owner_fail_current:legacyFails,held:legacyHeld,other:legacyOther,passUrls:legacyPassUrls,...(legacy?.some(o=>o.record.sourceExtractorVersion)?{readingProfilePassCurrent:readingProfilePass,readingProfileFailCurrent:readingProfileFail}:{})}}:{}),
     ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt,newInventory:signedNewInventory,newInventoryFail:signedNewInventoryFail,heldNewInventoryEvidence}}:{}) ,
   };
 }
