@@ -6,7 +6,7 @@ import { prepareEditorialQueueEvidence, readEditorialRepairRouting } from '../pa
 import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
- signedReceiptMatchesCurrentSample, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
+ signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519'),keyBytes=publicKey.export({format:'der',type:'spki'}),keyId=hash(keyBytes);
@@ -15,8 +15,9 @@ const now=Date.parse('2027-01-01T10:00:00.000Z'),capture='2026-12-31T00:00:00.00
 const iso=(ms:number)=>new Date(ms).toISOString(),site={id:'fixture-site',repository:'owner/repo',productionUrl:'https://fixture.antonbase.com/',status:'active'};
 const origin=new URL(site.productionUrl).origin,urls=['/blog/first/','/blog/second/','/blog/third/'].map(x=>origin+x);
 const text=(u:string,variant:string)=>Array.from({length:14},(_,i)=>'Article '+u.split('/').at(-2)+' '+variant+' section '+i+': compare the local installation choices, determine the dimensions, inspect the connection and confirm the remaining material.').join(' ');
-const html=(u:string,variant:string)=>'<html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+text(u,variant)+'</p></article></body></html>';
-const bodies=new Map(urls.map(u=>[u,html(u,'changed')]));
+const html=(u:string,variant:string)=>'<!DOCTYPE html><html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+text(u,variant)+'</p></article></body></html>';
+const unscored=origin+'/blog/unscored/';
+const bodies=new Map([...urls,unscored].map(u=>[u,html(u,'changed')]));
 function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14):PublicClefReceiptPayload{
  const s=finalDraftSample(u,origin,bodies.get(u)!,policy)!;assert.ok(s);
  const id={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
@@ -45,7 +46,7 @@ const oldScores=urls.map(u=>{
 });
 const scopeFlags={heldLookupComplete:true,releaseLookupComplete:true};
 const old=prepareEditorialQueueEvidence({status:'sampled',capturedAt:capture,cursor:null,inventoryCount:3,attempted:3,scored:3,queue:oldScores.map(r=>r.q),visits:oldScores.map(r=>r.v)},new Set(urls.map(canonicalKey)),new Set(),undefined,scopeFlags,true,canonicalKey);
-let counts={site:0,get:0,save:0,http:0,native:0},configured=true,failCas=false;
+let counts={site:0,get:0,save:0,http:0,native:0,inventory:0},configured=true,failCas=false,inventoryComplete=false;
 const expectedName='projects/test/databases/(default)/documents/seoPlanningDigests/'+site.id;
 const makeDoc=(t:any,updateTime:string)=>({name:expectedName,updateTime,fields:{siteId:field(site.id),repository:field(site.repository),productionUrl:field(site.productionUrl),editorialTriage:field(t)}});
 let doc=makeDoc(old,capture),fetchVariant:'ok'|'redirect'|'noindex'='ok';
@@ -58,16 +59,22 @@ const fetcher:typeof fetch=async(input)=>{
 };
 const write=createSignedPublicObservationsWriter({keys:()=>configured?keys:null,site:async()=>{counts.site++;return site;},get:async()=>{counts.get++;return structuredClone(doc);},
  save:async(_id,t,ut)=>{counts.save++;assert.equal(ut,doc.updateTime);if(failCas)throw Error('stale CAS');doc=makeDoc(t,iso(now+counts.save));return structuredClone(doc);},
- expectedName:()=>expectedName,fetcher,clock:()=>now});
+ expectedName:()=>expectedName,fetcher,clock:()=>now,inventory:async()=>{counts.inventory++;return {complete:inventoryComplete,rejectedUrls:0,urls:[...urls,unscored]};}});
 const priorEnv=process.env[PUBLIC_CLEF_KEYS_ENV];process.env[PUBLIC_CLEF_KEYS_ENV]=keySpec;
 try{
  configured=false;await assert.rejects(write({siteId:site.id,receipts:[a]}),/verification key/);assert.equal(counts.get,0);configured=true;
  await assert.rejects(write({siteId:site.id,receipts:[a,a]}),/Duplicate URL/);assert.equal(counts.get,0);
  const r=await write({siteId:site.id,receipts:[a,b]});
- assert.equal(r.synced,2);assert.deepEqual(counts,{site:1,get:1,save:1,http:2,native:0});
+ assert.equal(r.synced,2);assert.deepEqual(counts,{site:1,get:1,save:1,http:2,native:0,inventory:0});
  const ov=value(doc.fields.editorialTriage) as EditorialTriage;
  assert.equal(ov.capturedAt,capture);assert.deepEqual(ov.queue,old.queue);assert.deepEqual(ov.visits,old.visits);
  const route=readEditorialRepairRouting(ov,canonicalKey,now);
+ const stored=ov.signedPublicObservations!.find(o=>o.receipt.payload.canonicalUrl===urls[0])!;
+ assert.ok(signedObservationReusable(stored,ov.queue[0],ov.visits![0],now+3*86400000));
+ assert.equal(signedObservationReusable(stored,ov.queue[0],ov.visits![0],now+31*86400000),false);
+ assert.equal(signedObservationReusable(stored,ov.queue[0],{...ov.visits![0],at:iso(now+1)},now+30000),false);
+ assert.equal(signedObservationReusable(stored,ov.queue[0],{...ov.visits![0],excerptSha:hash('mismatch')},now+30000),false);
+ assert.equal(signedObservationReusable(stored,undefined,ov.visits![0],now),false);
  assert.deepEqual(route.counts,{actionable:2,recheck:0,clefPassCurrent:1,held:0});
  assert.equal(route.coverage,'partial');assert.equal(route.signedPublicCurrent?.observed,2);
  const duplicate=await write({siteId:site.id,receipts:[a,b]});assert.deepEqual(duplicate.results.map(x=>x?.status),['already_synced','already_synced']);
@@ -75,7 +82,7 @@ try{
  const forged=structuredClone(ov);forged.signedPublicObservations![0].receipt.payload.valueRisk=.01;
  assert.ok(readEditorialRepairRouting(forged,canonicalKey,now).counts!.recheck>=2);
  const stale=readEditorialRepairRouting(ov,canonicalKey,now+2*86400000);
- assert.equal(stale.counts?.clefPassCurrent,1);assert.equal(stale.evidenceCoverage?.inventoryComplete,false);
+ assert.equal(stale.counts?.clefPassCurrent,0);assert.equal(stale.evidenceCoverage?.inventoryComplete,false);
  const held=structuredClone(ov);held.queueRouting!.heldScoreKeys=[canonicalKey(urls[0])];held.queueRouting!.heldInScope=1;
  assert.equal(readEditorialRepairRouting(held,canonicalKey,now).counts?.clefPassCurrent,0);
  fetchVariant='noindex';assert.equal((await write({siteId:site.id,receipts:[c]})).results[0]?.status,'held');
@@ -94,5 +101,12 @@ try{
  assert.equal(next.visits?.find(v=>v.key===canonicalKey(urls[0]))?.scoredAt,a.payload.scoredAt);
  assert.equal(next.visits?.find(v=>v.key===canonicalKey(urls[0]))?.signedPublicReceiptId,a.payload.receiptId);
  assert.equal(readEditorialRepairRouting(next,canonicalKey,now+30000).counts?.clefPassCurrent,1);
+ const first=signed(payload(unscored));
+ const heldFirst=await write({siteId:site.id,receipts:[first]});assert.equal(heldFirst.results[0]?.status,'held');assert.equal(counts.inventory,1);
+ inventoryComplete=true;const synchronizedFirst=await write({siteId:site.id,receipts:[first]});assert.equal(synchronizedFirst.synced,1);assert.equal(counts.inventory,2);
+ const firstOverlay=value(doc.fields.editorialTriage) as EditorialTriage;
+ assert.equal(firstOverlay.inventoryCount,old.inventoryCount);assert.equal(firstOverlay.capturedAt,capture);assert.equal(firstOverlay.queue.length,old.queue.length);
+ const firstRoute=readEditorialRepairRouting(firstOverlay,canonicalKey,now);
+ assert.equal(firstRoute.counts?.clefPassCurrent,2);assert.equal(firstRoute.signedPublicCurrent?.newInventory,1);assert.equal(firstRoute.coverage,'partial');
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}

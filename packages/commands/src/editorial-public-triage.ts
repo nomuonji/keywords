@@ -1,4 +1,4 @@
-import { publicClefKeys, signedOverlayState, signedOverlayMatchesScope, signedReceiptMatchesCurrentSample, observationToNativeRows, type SignedPublicObservation, type SignedPublicScope } from './editorial-signed-public-observation.js';
+import { publicClefKeys, signedOverlayState, signedOverlayMatchesScope, signedReceiptMatchesCurrentSample, signedObservationReusable, observationToNativeRows, type SignedPublicObservation, type SignedPublicScope } from './editorial-signed-public-observation.js';
 import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signed-public-render.js';
 import { createHash } from 'node:crypto';
 import { prioritizeEditorialRecheckHints, type EditorialRecheckHints } from './editorial-recheck-hints.js';
@@ -1398,7 +1398,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const signedByUrl=new Map((signedUsable?signedState.observations:[]).map(o=>[o.receipt.payload.canonicalUrl,o]));
     const signedRemaining=new Map(signedByUrl);
     const signedReserved=new Set((signedUsable?[]:signedState.affectedUrls).map(canonicalKey));
-    const signedAssessed=new Set((signedState.kind==='verified'&&signedScopeGood?signedState.observations:[]).map(o=>o.receipt.payload.excerptSha));
+    const signedAssessed=new Set((signedState.kind==='verified'&&signedScopeGood?signedState.observations:[]).flatMap(o=>[o.receipt.payload.excerptSha,...o.previousExcerptShas]));
     const pilotIdentity=()=>!pilot||pilot.snapshotIdentity(previous,options.reviewedPilotDocumentVersion,origin);
     const preserveSnapshot=():EditorialTriage=>({...(previous??{capturedAt,cursor:null,inventoryCount:0,queue:[],visits:[]}),status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_snapshot_unverified'});
     if(!pilotIdentity()||!v2Mode&&config.ordinaryFullPolicy===true&&!ordinaryFullHoldKeysValid(previous,options.blockedKeys,options.queueRouting?.manuallyHeldKeys)||
@@ -1592,7 +1592,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       for(const q of queue)if(q.excerptSha)assessed.add(q.excerptSha);
       const rawOldVisits=previous?.visits??[],rawOldQueue=previous?.queue??[];
       type NativeSample=Extract<RenderFetchResult,{ok:true}>&{legacyV1?:LegacyV1Receipt};
-      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'signed_reuse';sample:NativeSample;observation:SignedPublicObservation}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
+      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'signed_reuse';sample:NativeSample;observation:SignedPublicObservation}|{kind:'signed_hold';sample:NativeSample}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
       const samplePolicyDeferrals:Partial<Record<SamplePolicyDeferral,number>>={};
       type Answer={valueRisk:number;claimRisk:number;native:NativeSampleReceipt};
       const advance=(u:string,noSend=false)=>{const key=canonicalKey(u);if(allPriorityKeys.has(key))return;cursor=u;const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;deferredCursors[lane]=noSend?key:null;}};
@@ -1639,6 +1639,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
                 // replace or count a second grade for identical native input.
                 changedSignedUrls.add(u);
                 stages.push({kind:'local',outcome:{kind:'reuse',sample:{...s,...candidate},policy:p.samplePolicyVersion}});continue;
+              }
+              const sameBodyMigration=old?.fullSha===p.fullSha&&old.excerptSha!==p.excerptSha;
+              if(!signedObservationReusable(synchronized,q,old,at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
+                stages.push({kind:'local',outcome:{kind:'signed_hold',sample:{...s,...candidate}}});continue;
               }
               stages.push({kind:'local',outcome:{kind:'signed_reuse',sample:{...s,...candidate},observation:synchronized}});continue;
             }
@@ -1769,6 +1773,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         // row stays immediately eligible for the next normal allocation.
         const observeHint=(u:string,sha:string|null)=>{if(fullMode&&options.recheckHints)options.onRecheckHintObservation?.(u,hintCanonicalUrls.has(u)?sha:null);};
         const prefix=await runStagedNativePrefix(stages,attempt,local=>{
+          if(local.kind==='signed_hold'){samplePolicyDeferrals.ambiguous_prior_state=(samplePolicyDeferrals.ambiguous_prior_state??0)+1;return;}
           observeHint(local.kind==='render_miss'?local.url:local.sample.url,local.kind==='render_miss'?null:local.sample.fullSha);
           if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
           if(changedSignedUrls.has(local.sample.url))signedRemaining.delete(local.sample.url);

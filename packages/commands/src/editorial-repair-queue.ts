@@ -258,7 +258,7 @@ type Routing = {
   recheckEvidence: RecheckEvidence | null;
   evidenceCoverage: RoutingEvidenceCoverage | null;
   samplePolicyBreakdown: SamplePolicyBreakdown | null;
-  signedPublicCurrent?: {observed:number;latestAt:string|null};
+  signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number};
 };
 
 export function isNativeRepairRubric(json: any): boolean {
@@ -373,13 +373,23 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
   if(inventoryStale&&signedState.kind!=='verified')return unknown;
   const signedByUrl=new Map(signedState.observations.map(o=>[o.receipt.payload.canonicalUrl,o]));
   const signedAffected=new Set(signedState.affectedUrls);
-  let signedCurrent=0,latestSignedAt:string|null=null;
+  let signedCurrent=0,latestSignedAt:string|null=null,signedNewInventory=0,signedNewInventoryFail=0;
+  // A fresh signed first observation may have no historical q or visit.
+  // It is independent per-URL evidence, not a rewrite of old aggregate
+  // unscored inventory/coverage or a claim to edit ownership.
+  const rawKeys=new Set(raw.queue.map(q=>keyForUrl(q.url)));
+  const newSignedKeys=new Set<string>();
+  const newSignedQueue=signedState.observations.flatMap(o=>{
+   const key=keyForUrl(o.receipt.payload.canonicalUrl);
+   if(o.scopeKind!=='current_sitemap'||!key||rawKeys.has(key)||visits.has(key)||newSignedKeys.has(key))return [];
+   newSignedKeys.add(key);return [observationToNativeRows(o,key).q];
+  });
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
   let recheck = e.unscoredInInventory, clefPassCurrent = 0;
   let samplePolicyVerifiable=true;
   const samplePolicyBreakdown:SamplePolicyBreakdown={v1Actionable:0,v1Pass:0,v2Actionable:0,v2Pass:0,migrationPending:0};
   const recheckEvidence: RecheckEvidence = {unscoredInObservedInventory:e.unscoredInInventory,historicalNativeAboveThreshold:0,historicalNativeAtOrBelowThreshold:0,unknownOrIncompatible:0};
-  for (const original of raw.queue) {
+  for (const original of [...raw.queue,...newSignedQueue]) {
     let q=original;
     const key = keyForUrl(q.url);
     if (!key || seen.has(key)) return unknown;
@@ -387,7 +397,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     if (held.has(key)) continue;
     let v = visits.get(key);
     const scoped=signedByUrl.get(q.url);
-    const signed=!duplicateVisitKeys.has(key)&&currentSignedObservation(scoped,q,v,now)?scoped:undefined;
+    const signed=!duplicateVisitKeys.has(key)&&currentSignedObservation(scoped,newSignedKeys.has(key)?undefined:q,v,now)?scoped:undefined;
     // Keep the actual remembered release observation, never synthesize a
     // whole-site inventory capture. Only this exact target's grade is replaced
     // in the *review view*; the original raw historical score stays untouched.
@@ -423,9 +433,9 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       // holds still win above; an unproved owner scope never schedules a FAIL.
       if(!matchedNative||receiptPolicy===null||!exactReleaseForCurrent)reason=Number.isFinite(released)&&released!>visited?'release_after_observation':'public_text_unverified';
       else if(Number.isFinite(released)&&released!>visited)reason='release_after_observation';
-      else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&(!e.heldLookupComplete||inventoryStale))reason='hold_lookup_incomplete';
+      else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&(!e.heldLookupComplete||inventoryStale||newSignedKeys.has(key)))reason='hold_lookup_incomplete';
     }else if(inventoryStale)reason='not_in_observed_inventory';
-    else if(signedAffected.has(q.url)&&signedState.kind==='unverified')reason='public_text_unverified';
+    else if(signedAffected.has(q.url))reason='public_text_unverified';
     else if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
     else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;
     else if (requiredExtractorVersion&&(q.bodyExtractorVersion!==requiredExtractorVersion||v?.bodyExtractorVersion!==requiredExtractorVersion)) reason = 'public_text_unverified';
@@ -438,6 +448,7 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     // A failed or unattempted run cannot carry historical public-content proof,
     // except a normal (fully observed) cooldown. Exact fresh reads can still count.
     else if (visited !== captured && (raw.status === 'failed' || raw.reason && raw.reason !== 'recently_checked_or_deferred')) reason = 'public_text_unverified';
+    if(signed&&newSignedKeys.has(key)&&matchedNative&&receiptPolicy!==null&&exactReleaseForCurrent){signedNewInventory++;if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)signedNewInventoryFail++;}
     if (reason) {
       recheck++;
       // Validate stored native score identity separately from current scope, release and inventory.
@@ -473,6 +484,6 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     counts: {actionable:activeReviewQueue.length, recheck, clefPassCurrent, held:e.heldInScope},
     activeReviewQueue, recheckSample, recheckEvidence, samplePolicyBreakdown:samplePolicyVerifiable?samplePolicyBreakdown:null,
     evidenceCoverage:{inventoryComplete:!inventoryStale&&e.inventoryComplete,heldLookupComplete:!inventoryStale&&e.heldLookupComplete,releaseLookupComplete:!inventoryStale&&e.releaseLookupComplete},
-    ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt}}:{}) ,
+    ...(signedState.kind!=='empty'?{signedPublicCurrent:{observed:signedCurrent,latestAt:latestSignedAt,newInventory:signedNewInventory,newInventoryFail:signedNewInventoryFail}}:{}) ,
   };
 }
