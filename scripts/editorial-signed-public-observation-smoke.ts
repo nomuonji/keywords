@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
 import { canonicalKey, createEditorialTriage, finalDraftSample, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
@@ -8,6 +9,12 @@ import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MO
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
  signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
+
+// The deployed Vercel function compiles source-relative .js imports; a TS
+// workspace package export previously crashed before the MCP handler ran.
+const writerSource=readFileSync(new URL('../packages/commands/src/seo-editorial-signed-observations-save.ts',import.meta.url),'utf8');
+assert.match(writerSource,/from '\.\.\/\.\.\/research\/src\/sitemap\.js'/);
+assert.doesNotMatch(writerSource,/from '@keywords\/research\/sitemap'/);
 
 const {privateKey,publicKey}=generateKeyPairSync('ed25519'),keyBytes=publicKey.export({format:'der',type:'spki'}),keyId=hash(keyBytes);
 const keySpec=JSON.stringify({[keyId]:keyBytes.toString('base64')}),keys=parsePublicClefKeys(keySpec)!;
