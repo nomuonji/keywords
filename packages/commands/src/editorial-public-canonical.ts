@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Parser, type DefaultTreeAdapterMap } from 'parse5';
 import { requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 
@@ -220,4 +221,77 @@ function canonicalDocument(html: string, expected: string,
       parser.ends.every(t => closed.get(spanKey(t.name, t.start, t.end)) === 1) &&
       (requireDocument === undefined || requireDocument(parser.document) === true);
   } catch { return false; }
+}
+
+
+// Historical owner-only Kokeniwa JP reading scope. This is deliberately
+// separate from the native/V3 extractor: the reviewed older input was the
+// article-body reading text, excluding the generated vocabulary aside.
+// Reuse the strict canonical parser's actual DOM, no alternate parser or
+// normalization fallback. Callers retain exact site/response/noindex guards.
+export function legacyKokeniwaReadingBodySha(html: string, expected: string): string | null {
+  if (!/^https:\/\/ja\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected)) return null;
+  let result: string | null = null;
+  const accepted = exactScopeCanonical(html, expected, document => {
+    const nodes: any[] = [];
+    const walk = (n: any) => { nodes.push(n); for (const c of n.childNodes ?? []) walk(c); };
+    walk(document);
+    const attr = (n: any, key: string) => n.attrs?.find((a: any) => !a.namespace && a.name === key)?.value;
+    const classToken = (n: any, token: string) => (attr(n,'class') ?? '').split(/[\t\n\f\r ]+/).includes(token);
+    const exactAttrs = (n: any, wanted: Record<string, string>) => Array.isArray(n.attrs) &&
+      n.attrs.length === Object.keys(wanted).length && n.attrs.every((a: any) => !a.namespace && wanted[a.name] === a.value);
+    const children = (n: any): any[] | null => {
+      const out=[];
+      for(const c of n.childNodes ?? []) {
+        if(c.nodeName === '#text' && /^\s*$/.test(c.value ?? '')) continue;
+        if(c.namespaceURI !== htmlNamespace || typeof c.tagName !== 'string') return null;
+        out.push(c);
+      }
+      return out;
+    };
+    for(const n of nodes) if(n.tagName === 'meta' &&
+      /^(?:robots|googlebot(?:-news)?)$/i.test((attr(n,'name') ?? '').trim()) &&
+      /(?:^|[\s,;:])(?:noindex|none)(?:$|[\s,;:])/i.test(attr(n,'content') ?? '')) return false;
+    const articles=nodes.filter(n=>n.tagName==='article'), grids=nodes.filter(n=>classToken(n,'ke-article-grid')),
+      bodies=nodes.filter(n=>classToken(n,'article-body'));
+    const article=articles[0],grid=grids[0],body=bodies[0],main=article?.parentNode;
+    const topic=attr(article,'class');
+    if(articles.length!==1 || !/^topic-[a-z0-9_-]+ ke-article$/.test(topic??'') || !exactAttrs(article,{class:topic}) ||
+      main?.tagName!=='main' || !exactAttrs(main,{tabindex:'-1',id:'main',class:'container container-wide'}) ||
+      main.parentNode?.tagName!=='body' || grids.length!==1 || grid.tagName!=='div' || grid.parentNode!==article ||
+      !exactAttrs(grid,{class:'ke-article-grid'}) || bodies.length!==1 || body.tagName!=='div' ||
+      body.parentNode!==grid || !exactAttrs(body,{class:'article-body'})) return false;
+    const articleChildren=children(article),header=articleChildren?.[0];
+    if(!articleChildren||articleChildren.length!==2||header?.tagName!=='header'||!exactAttrs(header,{class:'article-header'})||articleChildren[1]!==grid)return false;
+    const g=children(grid);
+    if(!g || !(g.length===1 && g[0]===body || g.length===2 && g[1]===body && g[0].tagName==='nav' &&
+      exactAttrs(g[0],{class:'ke-toc','aria-label':'On this page'}))) return false;
+    const content=children(body),vocab=content?.at(-1),box=vocab&&children(vocab);
+    if(!content || !vocab || vocab.tagName!=='aside' || !exactAttrs(vocab,{class:'vocab-box','aria-label':'Vocabulary from this article'}) ||
+      !box || box.length!==3 || box[0].tagName!=='h2' || box[1].tagName!=='ul' || !exactAttrs(box[1],{class:'vocab-list'}) ||
+      box[2].tagName!=='p' || !exactAttrs(box[2],{class:'vocab-cta'})) return false;
+    // Known actual reader elements/attributes only. Do not erase a newly
+    // introduced body section, hidden node, or arbitrary aside/nav.
+    const block=new Set(['div','h2','h3','p','ul','li','blockquote']), inline=new Set(['a','em','strong','ruby','rt','span']);
+    let bad=false;
+    const render=(n:any):string=>{
+      if(n===vocab)return '';
+      if(n.nodeName==='#text')return n.value??'';
+      if(n.nodeName==='#comment')return '';
+      const tag=n.tagName; let attrs=false;
+      if(n===body)attrs=exactAttrs(n,{class:'article-body'});
+      else if(tag==='h2'||tag==='h3'){const id=attr(n,'id');attrs=/^section-[a-f0-9]+$/.test(id??'')&&exactAttrs(n,{id});}
+      else if(tag==='span'){const cls=attr(n,'class');attrs=['vb','vb-gloss'].includes(cls)&&exactAttrs(n,{class:cls});}
+      else if(tag==='a'){const href=attr(n,'href');try{const u=new URL(href,expected);attrs=typeof href==='string'&&href.trim()===href&&!!href&&
+        !/[\x00-\x20\x7f]/.test(href)&&['https:','http:'].includes(u.protocol)&&!u.username&&!u.password&&exactAttrs(n,{href});}catch{}}
+      else attrs=tag!=='div'&&exactAttrs(n,{});
+      if(n.namespaceURI!==htmlNamespace||!attrs||!block.has(tag)&&!inline.has(tag)){bad=true;return '';}
+      const joined=(n.childNodes??[]).map(render).join('');
+      return block.has(tag)?' '+joined+' ':joined;
+    };
+    const value=render(body).replace(/\s+/g,' ').trim();
+    if(bad||value.length<180)return false;
+    result=createHash('sha256').update(value).digest('hex');return true;
+  });
+  return accepted?result:null;
 }

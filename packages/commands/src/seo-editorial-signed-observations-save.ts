@@ -1,16 +1,17 @@
 import { z } from 'zod';
-import { LEGACY_OWNER_KIND,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,legacyNativeAttemptSafe,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
+import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,legacyNativeAttemptSafe,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
 // Vercel serverless tracing compiles relative workspace source as .js; a
 // package-export .ts target is absent from the production function bundle.
 import { fetchSitemapUrls } from '../../research/src/sitemap.js';
 import { siteRegistryGet } from './remote-site-operations.js';
 import { firestore, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../../db/src/firestore.js';
 import { finalDraftSample, canonicalKey, publicArticleUrl, articleRoute, nativeCohortOrigin } from './editorial-public-triage.js';
+import { legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
 import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signed-public-render.js';
 import { requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK } from './editorial-repair-queue.js';
 import { knownSamplePolicy, CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { isLegacyOwnerOtonaNap, verifySignedPublicClefReceipt, signedReceiptMatchesCurrentSample, publicClefKeys, boundedSignedObservations, sameSignedPublicReceipt,
-  signedPublicCanonicalJson, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
+  signedPublicCanonicalJson, publicObservationOriginalScope, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
   type SignedPublicClefReceipt, type SignedPublicObservation, type PublicClefKeyring } from './editorial-signed-public-observation.js';
 
 const MAX_HTML=500000;
@@ -37,7 +38,7 @@ async function boundedHtml(response:Response):Promise<string>{
  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks));
 }
 type PublicSampleScope=Pick<SignedPublicClefReceipt['payload'],'siteId'|'repository'|'canonicalUrl'|'samplePolicyVersion'|'bodyExtractorVersion'>;
-async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof fetch,legacyOwner=false){
+async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof fetch,legacyOwner=false,legacyReadingProfile=false){
  const u=p.canonicalUrl,origin=new URL(site.productionUrl).origin;
  if(site.status!=='active'||site.id!==p.siteId||site.repository!==p.repository||nativeCohortOrigin(site)!=='supported'||
    publicArticleUrl(u,origin)!==u||articleRoute(u)==='utility'||p.bodyExtractorVersion!==(requiredPublicExtractorVersion(u)??null))return null;
@@ -48,7 +49,9 @@ async function currentPublicSample(p:PublicSampleScope,site:Site,fetcher:typeof 
   if(response.status!==200||response.url!==u||!response.headers.get('content-type')?.includes('text/html')||signedPublicNoindex(response.headers.get('x-robots-tag')??''))return null;
   const html=await boundedHtml(response);
   if(!signedPublicHtmlIdentity(html,u,p.bodyExtractorVersion))return null;
-  return finalDraftSample(u,origin,html,p.samplePolicyVersion);
+  const sample=finalDraftSample(u,origin,html,p.samplePolicyVersion);
+  if(!sample)return null;
+  return legacyReadingProfile?{...sample,legacyReadingSha:legacyKokeniwaReadingBodySha(html,u)}:{...sample,legacyReadingSha:undefined};
  }catch{return null;}
 }
 export async function currentSignedPublicSample(receipt:SignedPublicClefReceipt,site:Site,fetcher:typeof fetch=fetch){
@@ -96,37 +99,46 @@ async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknow
   if(existing&&existing.legacyId!==legacyId){out('held','conflicting_legacy_owner_record');continue;}
   const qs=triage.queue.filter((q:any)=>typeof q?.url==='string'&&canonicalKey(q.url)===k),vs=triage.visits.filter((v:any)=>v?.key===k),q=qs[0],v=vs[0];
   if(qs.length>1||vs.length>1||qs.length===1&&q.url!==u){out('held','ambiguous_historical_scope');continue;}
+  const profile=r.sourceExtractorVersion===LEGACY_KOKENIWA_READING_PROFILE;
+  const bodyExtractorVersion=requiredPublicExtractorVersion(u)??null;
+  let sample:Awaited<ReturnType<typeof currentPublicSample>>=null;
+  if(profile&&!(existing&&currentLegacyOwnerObservation(existing,q,v,started))){
+   sample=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher,true,true);
+   if(!sample||sample.legacyReadingSha!==r.fullSha||sample.fullSha!==sample.excerptSha||sample.fullSha===r.fullSha||existing&&existing.currentPublicFullSha!==sample.fullSha){out('held','current_legacy_reading_scope_mismatch');continue;}
+  }
+  const currentPublicFullSha=profile?sample?.fullSha??existing?.currentPublicFullSha:r.fullSha;
+  if(!currentPublicFullSha){out('held','current_legacy_reading_scope_unverified');continue;}
   // An actual formal result of the same body always wins; a newer formal
   // grade/attempt also cannot be superseded by an owner archive summary.
   const policy=q&&v?verifiedNativeReceiptPolicy(q,v,Date.parse(triage.capturedAt)):null;
-  if(policy&&v.fullSha===r.fullSha){
+  if(policy&&(v.fullSha===r.fullSha||v.fullSha===currentPublicFullSha)){
    out(v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?'already_native':'held',
        v.valueRisk===r.valueRisk&&(r.claimRisk===null||v.claimRisk===r.claimRisk)?undefined:'formal_same_body_conflict');continue;
   }
-  if(v?.fullSha===r.fullSha&&(v.scoreRubricVersion!==undefined||v.nativeSampleReceipt!==undefined||v.scoredAt!==undefined)){
+  if(v&&(v.fullSha===r.fullSha||v.fullSha===currentPublicFullSha)&&(v.scoreRubricVersion!==undefined||v.nativeSampleReceipt!==undefined||v.scoredAt!==undefined)){
    out('held','existing_same_body_formal_unverified');continue;
   }
   if(!legacyNativeAttemptSafe(r,v)){out('held','native_attempt_precedence_unverified');continue;}
   const sourceAt=Date.parse(r.sourceScoredAt??r.sourceCheckedAt??'');
   const formalAt=policy?Date.parse(v.scoredAt??''):NaN;
   if(Number.isFinite(sourceAt)&&Number.isFinite(formalAt)&&formalAt>sourceAt){out('held','newer_formal_observation');continue;}
-  const observedAt=new Date(started).toISOString(),bodyExtractorVersion=requiredPublicExtractorVersion(u)??null;
+  const observedAt=new Date(started).toISOString();
   let scopeKind:LegacyOwnerObservation['scopeKind'],priorIdentitySha:string|null;
   if(existing){
    if(currentLegacyOwnerObservation(existing,q,v,started)){out('already_legacy');continue;}
    if(!legacyOwnerObservationReusable(existing,q,v,started)||existing.scopeKind==='current_sitemap'&&!await inInventory(u)){
     out('held','legacy_observation_renewal_scope_unverified');continue;}
    scopeKind=existing.scopeKind;priorIdentitySha=existing.priorIdentitySha;
-  }else if(!q&&!v){
+  }else if(!q&&publicObservationOriginalScope({canonicalUrl:u,observedAt,scopeKind:'current_sitemap',priorIdentitySha:null},undefined,v)){
    if(!await inInventory(u)){out('held','current_sitemap_membership_unverified');continue;}
    scopeKind='current_sitemap';priorIdentitySha=null;
   }else if(q&&v){
    scopeKind='existing_queue';priorIdentitySha=signedHistoricalIdentity(q,v);
    if(!priorIdentitySha){out('held','historical_row_identity_unverified');continue;}
   }else{out('held','ambiguous_historical_scope');continue;}
-  const sample=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher,true);
-  if(!sample||sample.fullSha!==r.fullSha||sample.excerptSha!==r.fullSha){out('held','current_v3_public_body_mismatch');continue;}
-  const next:LegacyOwnerObservation={record:r,legacyId,observedAt:new Date(deps.clock()).toISOString(),bodyExtractorVersion,scopeKind,priorIdentitySha,invalidatedAt:null,invalidatedFullSha:null};
+  sample??=await currentPublicSample({...r,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3,bodyExtractorVersion},site,deps.fetcher,true,profile);
+  if(!sample||sample.fullSha!==currentPublicFullSha||sample.excerptSha!==currentPublicFullSha||profile&&sample.legacyReadingSha!==r.fullSha){out('held','current_v3_public_body_mismatch');continue;}
+  const next:LegacyOwnerObservation={record:r,legacyId,observedAt:new Date(deps.clock()).toISOString(),bodyExtractorVersion,scopeKind,priorIdentitySha,invalidatedAt:null,invalidatedFullSha:null,...(profile?{currentPublicFullSha}:{})};
   if(!currentLegacyOwnerObservation(next,q,v,deps.clock())){out('held','current_legacy_preimage_unverified');continue;}
   byUrl.set(u,next);
   if(byUrl.size>LEGACY_OWNER_LIMIT||Buffer.byteLength(JSON.stringify([...byUrl.values()]))>LEGACY_OWNER_BYTES){

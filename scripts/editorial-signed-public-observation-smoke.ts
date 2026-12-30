@@ -8,7 +8,8 @@ import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../pac
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
  scopeUrl, signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
-import { LEGACY_OWNER_KIND,legacyOwnerRecord,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
+import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,legacyOwnerRecord,legacyOwnerObservations,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
+import { legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
 
 // The deployed Vercel function compiles source-relative .js imports; a TS
@@ -249,13 +250,59 @@ try{
  for(const record of [{...nap,siteId:'other-site'},{...nap,repository:'owner/other'},{...nap,canonicalUrl:napUrl+'?x=1'},{...nap,canonicalUrl:napOrigin+'/blog/other-adult/'},{...nap,canonicalUrl:napUrl.replace('otonano.','other.')},{...nap,canonicalUrl:napUrl+'#'}])assert.equal(legacyOwnerRecord(record,now),null);
  let napFetches=0,napWrites=0;
  const napName='projects/test/databases/(default)/documents/seoPlanningDigests/'+napSite.id;
- const napOld={...old,queue:[],visits:[],inventoryCount:1,queueRouting:{...old.queueRouting,unscoredInInventory:1}};
+ const napMiss={key:canonicalKey(napUrl),at:capture,unavailable:true,pendingScoreReason:'render_unavailable'};
+ const napOld={...old,queue:[],visits:[napMiss],inventoryCount:1,queueRouting:{...old.queueRouting,unscoredInInventory:1}};
  let napDoc={name:napName,updateTime:capture,fields:{siteId:field(napSite.id),repository:field(napSite.repository),productionUrl:field(napSite.productionUrl),editorialTriage:field(napOld)}};
  const napWriter=createSignedPublicObservationsWriter({keys:()=>null,site:async()=>napSite,get:async()=>structuredClone(napDoc),save:async(_id,t,ut)=>{assert.equal(ut,napDoc.updateTime);napWrites++;napDoc={...napDoc,updateTime:iso(now+napWrites),fields:{...napDoc.fields,editorialTriage:field(t)}};return structuredClone(napDoc);},expectedName:()=>napName,clock:()=>now,inventory:async()=>({complete:true,rejectedUrls:0,urls:[napUrl]}),fetcher:async(u)=>{assert.equal(String(u),napUrl);napFetches++;const r=new Response(napHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:napUrl});return r;}});
+ const validNapDoc=structuredClone(napDoc);
+ napDoc={...napDoc,fields:{...napDoc.fields,editorialTriage:field({...napOld,visits:[{...napMiss,fullSha:hash('unknown prior body')}]})}};
+ assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).results[0]?.reason,'ambiguous_historical_scope');assert.equal(napWrites,0);assert.equal(napFetches,0);
+ napDoc=validNapDoc;
  assert.equal((await napWriter({siteId:napSite.id,receipts:[{...nap,fullSha:hash('wrong body')}]})).results[0]?.reason,'current_v3_public_body_mismatch');assert.equal(napWrites,0);
  assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).legacyImported,1);assert.equal(napWrites,1);assert.equal(napFetches,2);
  assert.equal(readEditorialRepairRouting(value(napDoc.fields.editorialTriage) as EditorialTriage,canonicalKey,now).legacyOwnerCurrent?.legacy_owner_pass_current,1);
  assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).results[0]?.status,'already_legacy');assert.equal(napFetches,2);assert.equal(napWrites,1);
+ // Explicit historical Kokeniwa reader scope: the old and actual official
+ // current body hashes are both verified, never treated as one native score.
+ const jpSite={id:'kokeniwa-japanese',repository:'nomuonji/kokeniwa-japanese',productionUrl:'https://ja.kokeniwa.net/',status:'active'};
+ const jpOrigin=new URL(jpSite.productionUrl).origin,jpUrl=jpOrigin+'/blog/fixture-reading/';
+ const makeReading=(heading:string,reading:string)=>'<!DOCTYPE html><html><head><link rel="canonical" href="'+jpUrl+'"></head><body><main tabindex="-1" id="main" class="container container-wide"><article class="topic-reading ke-article"><header class="article-header"><h1>'+heading+'</h1><p class="ke-dek">Reader opening text.</p></header><div class="ke-article-grid"><div class="article-body"><p>'+text(jpUrl,reading)+'</p><aside class="vocab-box" aria-label="Vocabulary from this article"><h2>Vocabulary from this article</h2><ul class="vocab-list"><li>Term</li></ul><p class="vocab-cta">More practice</p></aside></div></div></article></main></body></html>';
+ let jpHtml=makeReading('Reader guide','reading version'),jpClock=now;
+ const jpOldSha=legacyKokeniwaReadingBodySha(jpHtml,jpUrl)!,jpFull=finalDraftSample(jpUrl,jpOrigin,jpHtml,V3)!;
+ assert.ok(jpOldSha&&jpFull&&jpFull.fullSha!==jpOldSha);
+ const jpRecord={...l1,siteId:jpSite.id,repository:jpSite.repository,canonicalUrl:jpUrl,fullSha:jpOldSha,sourceExtractorVersion:LEGACY_KOKENIWA_READING_PROFILE};
+ assert.equal(legacyOwnerRecord({...jpRecord,siteId:'other'},now),null);assert.equal(legacyOwnerRecord({...jpRecord,currentPublicFullSha:jpFull.fullSha},now),null);
+ const jpName='projects/test/databases/(default)/documents/seoPlanningDigests/'+jpSite.id;
+ let jpWrites=0,jpFetches=0,jpNative=0;
+ const jpSnapshot=prepareEditorialQueueEvidence({status:'sampled',capturedAt:capture,cursor:null,inventoryCount:1,attempted:0,scored:0,queue:[],visits:[]},new Set([canonicalKey(jpUrl)]),new Set(),undefined,scopeFlags,true,canonicalKey);
+ let jpDoc={name:jpName,updateTime:capture,fields:{siteId:field(jpSite.id),repository:field(jpSite.repository),productionUrl:field(jpSite.productionUrl),editorialTriage:field(jpSnapshot)}};
+ const jpFetch:typeof fetch=async u=>{if(String(u)!==jpUrl){jpNative++;throw Error('unexpected native');}jpFetches++;const r=new Response(jpHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:jpUrl});return r;};
+ const jpWriter=createSignedPublicObservationsWriter({keys:()=>null,site:async()=>jpSite,get:async()=>structuredClone(jpDoc),save:async(_id,t,ut)=>{assert.equal(ut,jpDoc.updateTime);jpWrites++;jpDoc={...jpDoc,updateTime:iso(jpClock+jpWrites),fields:{...jpDoc.fields,editorialTriage:field(t)}};return structuredClone(jpDoc);},expectedName:()=>jpName,clock:()=>jpClock,inventory:async()=>({complete:true,rejectedUrls:0,urls:[jpUrl]}),fetcher:jpFetch});
+ assert.equal((await jpWriter({siteId:jpSite.id,receipts:[{...jpRecord,fullSha:hash('wrong old reading')}]})).results[0]?.status,'held');assert.equal(jpWrites,0);
+ const jpImported=await jpWriter({siteId:jpSite.id,receipts:[jpRecord]});assert.equal(jpImported.legacyImported,1);assert.equal(jpImported.formalNativePassed,0);
+ const jpOverlay=value(jpDoc.fields.editorialTriage) as EditorialTriage,jpStored=jpOverlay.legacyPublicObservations![0];
+ assert.equal(jpStored.record.fullSha,jpOldSha);assert.equal(jpStored.currentPublicFullSha,jpFull.fullSha);
+ assert.equal(legacyOwnerObservations([{...jpStored,currentPublicFullSha:jpOldSha}],now),null);
+ const beforeJpFormal=structuredClone(jpDoc);
+ const currentFormal=prepareEditorialQueueEvidence({...jpSnapshot,queue:[{url:jpUrl,observedAt:capture,excerptSha:jpFull.fullSha,valueRisk:.2,claimRisk:.1}],visits:[{key:canonicalKey(jpUrl),at:capture,scoredAt:capture,scoreRubricVersion:PUBLIC_CLEF_RUBRIC,fullSha:jpFull.fullSha,excerptSha:jpFull.fullSha,valueRisk:.2,claimRisk:.1}]},new Set([canonicalKey(jpUrl)]),new Set(),undefined,scopeFlags,true,canonicalKey);
+ jpDoc={...jpDoc,fields:{...jpDoc.fields,editorialTriage:field(currentFormal)}};
+ assert.equal((await jpWriter({siteId:jpSite.id,receipts:[jpRecord]})).results[0]?.reason,'formal_same_body_conflict');assert.equal(jpWrites,1);
+ jpDoc=beforeJpFormal;const beforeJpReplay=jpFetches;
+ const jpRoute=readEditorialRepairRouting(jpOverlay,canonicalKey,now);assert.equal(jpRoute.legacyOwnerCurrent?.readingProfilePassCurrent,1);assert.equal(jpRoute.counts?.clefPassCurrent,0);
+ assert.equal((await jpWriter({siteId:jpSite.id,receipts:[jpRecord]})).results[0]?.status,'already_legacy');assert.equal(jpWrites,1);assert.equal(jpFetches,beforeJpReplay);
+ const jpDay=now+2*86400000+1000;
+ const jpDaily=async(s:EditorialTriage,ms:number)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{jpNative++;throw Error('unexpected native');},budgetDay:iso(ms).slice(0,10),ordinaryFullPolicy:true},jpFetch,()=>new Date(ms))(jpOrigin,[jpUrl],s,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:jpSite.id,repository:jpSite.repository}});
+ const jpReused=await jpDaily(jpOverlay,jpDay);assert.equal(jpReused.legacyOwnerReused,1);assert.equal(jpReused.scored,0);assert.equal(jpNative,0);
+ assert.equal(readEditorialRepairRouting(jpReused,canonicalKey,jpDay).legacyOwnerCurrent?.readingProfilePassCurrent,1);
+ jpHtml=makeReading('Changed header only','reading version');
+ assert.equal(legacyKokeniwaReadingBodySha(jpHtml,jpUrl),jpOldSha);
+ const jpChanged=await jpDaily(jpOverlay,jpDay);assert.equal(jpChanged.legacyOwnerReused??0,0);assert.equal(jpChanged.legacyPublicObservations![0].invalidatedAt,iso(jpDay));assert.equal(jpNative,0);
+ assert.equal(readEditorialRepairRouting(jpChanged,canonicalKey,jpDay).legacyOwnerCurrent?.readingProfilePassCurrent,0);
+ jpClock=jpDay;assert.equal((await jpWriter({siteId:jpSite.id,receipts:[jpRecord]})).results[0]?.status,'held');assert.equal(jpWrites,1);
+ jpHtml=makeReading('Reader guide','reading version').replace('class="article-body"','class="different-body"');
+ const jpUnavailable=await jpDaily(jpOverlay,jpDay);assert.equal(jpUnavailable.legacyOwnerReused??0,0);assert.equal(jpNative,0);
+ assert.equal(readEditorialRepairRouting(jpUnavailable,canonicalKey,jpDay).legacyOwnerCurrent?.readingProfilePassCurrent,0);
+ console.log('legacy Kokeniwa exact reading and separate public V3 synchronization: no native repeat or wrapper-change pass PASS');
  console.log('legacy owner current complete V3 migration: separate historical summary, no formal pass or repeat native, one CAS, changed/held/newer proof PASS');
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}
