@@ -1247,6 +1247,69 @@ try {
   assert.equal(agentPolicy.structuredContent.role, 'planner');
   assert.equal(agentPolicy.structuredContent.recovery.portfolio.incidentCategory, 'technical_integrity');
   assert.equal(agentPolicy.structuredContent.recovery.effectivePolicy.scope, 'policy_permitted_recovery_intake');
+  const allowedBootstrap = agentPolicy.structuredContent;
+  // The actual authenticated response has the same current versioned fields
+  // as the canonical getters. Read the latter only here in the offline test,
+  // proving the redundant initial requests can be omitted, not that an agent
+  // can treat these as fresh for later decisions.
+  assert.deepEqual(allowedBootstrap.macroPolicy.policy, (await seoPortfolioPolicyGet({})).policy);
+  const allowedCanonical = await seoRecoveryStatus({});
+  assert.deepEqual(allowedBootstrap.recovery.portfolio, allowedCanonical.portfolio);
+  assert.deepEqual(allowedBootstrap.recovery.effectivePolicy, allowedCanonical.effectivePolicy);
+  assert.equal(allowedBootstrap.recovery.effectivePolicy.growthFrozenByDefault, false);
+  assert.deepEqual(allowedBootstrap.recovery.effectivePolicy.blockedTaskTypesUntilSiteClearance, []);
+  assert.equal(allowedBootstrap.recovery.sites.length, 0);
+  assert.match(allowedBootstrap.recovery.effectivePolicy.queueRule, /same-run seo_agent_context.macroPolicy.policy.*policy_get when required.*missing, inconsistent, changed or stale/);
+  const allocationNow = await seoPortfolioAllocationStatus({});
+  assert.equal(allocationNow.policyRevision, allowedBootstrap.macroPolicy.policy.revision);
+  assert.equal(allocationNow.policyRevision, allowedBootstrap.recovery.macroPolicyRevision);
+  assert.ok(!allowedBootstrap.runContract.start.includes('site_registry_list(status=active)'));
+  assert.ok(!allowedBootstrap.runContract.start.includes('seo_planning_digest_list'));
+  assert.match(allowedBootstrap.runContract.startupReadDiscipline.siteScope, /exact registered site.*site_registry_get.*seo_planning_digest_get.*portfolio selection/);
+
+  // Temporarily vary only the in-memory Firestore double. Normal and
+  // clearance-required bootstrap remain two reads each; the latter cannot
+  // prove any selected site's current incident clearance from sites:[].
+  const recoveryPath = root + 'seoRecoveryControls/organic-search';
+  const policyPath = root + 'seoPortfolioPolicies/organic-search';
+  const savedRecoveryDoc = docs.get(recoveryPath)!;
+  const savedPolicyDoc = docs.get(policyPath)!;
+  try {
+    docs.set(recoveryPath, { ...savedRecoveryDoc, fields: { ...savedRecoveryDoc.fields, mode: field('normal') } });
+    firestorePointReads.length = 0;
+    const normalBoot = (await call('tools/call', { name: 'seo_agent_context', arguments: { role: 'planner' } })).structuredContent;
+    assert.equal(firestorePointReads.length, 2);
+    assert.equal(normalBoot.recovery.portfolio.mode, 'normal');
+    assert.equal(normalBoot.recovery.effectivePolicy.scope, 'normal_task_acquisition');
+    assert.deepEqual(normalBoot.recovery.effectivePolicy.blockedTaskTypesUntilSiteClearance, []);
+    assert.equal(normalBoot.recovery.sitesOmitted, true);
+    assert.equal(normalBoot.recovery.macroPolicyRevision, normalBoot.macroPolicy.policy.revision);
+    assert.match(normalBoot.runContract.startupReadDiscipline.normalMode, /Do not scan all recovery sites/);
+    docs.set(recoveryPath, savedRecoveryDoc);
+    const clearancePolicy = structuredClone(savedPolicyDoc);
+    clearancePolicy.fields.constraints.mapValue.fields.incidentGrowthIntake.mapValue.fields.technical_integrity = field('clearance_required');
+    docs.set(policyPath, clearancePolicy);
+    firestorePointReads.length = 0;
+    const gatedBoot = (await call('tools/call', { name: 'seo_agent_context', arguments: { role: 'planner' } })).structuredContent;
+    assert.equal(firestorePointReads.length, 2);
+    assert.equal(gatedBoot.recovery.effectivePolicy.scope, 'policy_requires_clearance_for_growth_intake');
+    assert.equal(gatedBoot.recovery.effectivePolicy.growthFrozenByDefault, true);
+    assert.ok(gatedBoot.recovery.effectivePolicy.blockedTaskTypesUntilSiteClearance.length > 0);
+    assert.equal(gatedBoot.recovery.sitesOmitted, true);
+    assert.deepEqual(gatedBoot.recovery.sites, []);
+    assert.match(gatedBoot.runContract.startupReadDiscipline.readRecoveryAgain, /active recovery clearance.*seo_recovery_status\(siteId\)/);
+    firestorePointReads.length = 0;
+    const siteGate = (await call('tools/call', { name: 'seo_recovery_status', arguments: { siteId: 'site-a' } })).structuredContent;
+    assert.equal(firestorePointReads.length, 4, 'site clearance requires exact live site and recovery record plus current portfolio and policy');
+    assert.ok(firestorePointReads.includes(root + 'sites/site-a'));
+    assert.ok(firestorePointReads.includes(root + 'seoRecoverySites/site-a'));
+    assert.ok(!firestorePointReads.includes(root.slice(0, -1) + '/seoRecoverySites'));
+    assert.equal(siteGate.sites.length, 1);
+    assert.notEqual(siteGate.sites[0].incidentId, siteGate.portfolio.incidentId, 'old clearance must not satisfy current incident');
+  } finally {
+    docs.set(recoveryPath, savedRecoveryDoc);
+    docs.set(policyPath, savedPolicyDoc);
+  }
   assert.ok(JSON.stringify(agentPolicy.structuredContent).includes('Never fetch GSC/GA4 directly'));
   assert.match(JSON.stringify(agentPolicy.structuredContent), /site-monitor/);
   assert.match(JSON.stringify(agentPolicy.structuredContent), /CURRENT GitHub default-branch HEAD/);
