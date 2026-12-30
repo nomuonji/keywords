@@ -9,6 +9,8 @@ export type RecheckHint={url:string;expectedBodySha?:string;requestedAt:string;l
 export type EditorialRecheckHints=Identity&{version:1;targets:RecheckHint[]};
 type RouteCheck=(url:string,origin:string)=>boolean;
 type Key=(url:string)=>string;
+export type FreshRecheckObservation={url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number};
+const stable=(v:unknown):string=>JSON.stringify(v&&typeof v==='object'?Array.isArray(v)?v.map(x=>JSON.parse(stable(x))):Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b)).map(([k,x])=>[k,JSON.parse(stable(x))])):v??null);
 const isObject=(x:unknown):x is Record<string,unknown>=>!!x&&typeof x==='object'&&!Array.isArray(x);
 const exactKeys=(x:Record<string,unknown>,required:string[],optional:string[]=[])=>required.every(k=>Object.hasOwn(x,k))&&Object.keys(x).every(k=>required.includes(k)||optional.includes(k));
 const hash=(x:unknown):x is string=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
@@ -63,17 +65,41 @@ export function prioritizeEditorialRecheckHints(hints:EditorialRecheckHints|null
 // fetch and an exact formal q/visit witness, including the normal reuse path.
 // A hash mismatch stays pending (the score is current, not the archived
 // body's score). Never import a caller-provided old score or forge a visit.
-export function settleEditorialRecheckHints(hints:EditorialRecheckHints,result:EditorialTriage,observed:ReadonlyMap<string,string|null>,key:Key):EditorialRecheckHints {
+export function settleEditorialRecheckHints(hints:EditorialRecheckHints,result:EditorialTriage,observed:ReadonlyMap<string,string|null>,key:Key,previous:EditorialTriage|undefined,fresh:ReadonlyMap<string,FreshRecheckObservation>):EditorialRecheckHints {
   const at=Date.parse(result.capturedAt);
   if(!iso(result.capturedAt,at)||!Array.isArray(result.queue)||!Array.isArray(result.visits))return hints;
   const targets=hints.targets.flatMap(h=>{
     if(!observed.has(h.url)||at<Date.parse(h.requestedAt))return [h];
     const k=key(h.url),qs=result.queue.filter(q=>key(q.url)===k),vs=result.visits!.filter(v=>v.key===k);
     const q=qs.length===1?qs[0]:undefined,v=vs.length===1?vs[0]:undefined,full=observed.get(h.url);
+    const policy=q&&v?verifiedNativeReceiptPolicy(q,v,at):null;
     if(q&&v&&q.url===h.url&&v.at===result.capturedAt&&hash(full)&&v.fullSha===full&&
-      (!h.expectedBodySha||full===h.expectedBodySha)&&v.pendingScoreReason===undefined&&!Object.hasOwn(v,'lastNativeAttempt')&&
-      verifiedNativeReceiptPolicy(q,v,at)!==null)return [];
+      (!h.expectedBodySha||full===h.expectedBodySha)&&v.pendingScoreReason===undefined&&!Object.hasOwn(v,'lastNativeAttempt')&&policy!==null){
+      const f=fresh.get(h.url);
+      if(f&&f.url===q.url&&v.scoredAt===result.capturedAt&&f.fullSha===v.fullSha&&f.excerptSha===v.excerptSha&&f.valueRisk===v.valueRisk&&f.claimRisk===v.claimRisk)return [];
+      // Reuse is only authoritative if the ORIGINAL persisted snapshot had
+      // the exact unambiguous formal pair. Ordinary compatibility can restore
+      // missing q rows from visits; that is not a new formal witness.
+      const oldQs=Array.isArray(previous?.queue)?previous.queue.filter(x=>key(x.url)===k):[],oldVs=Array.isArray(previous?.visits)?previous.visits.filter(x=>x.key===k):[];
+      const oq=oldQs.length===1?oldQs[0]:undefined,ov=oldVs.length===1?oldVs[0]:undefined;
+      if(!f&&oq&&ov&&oq.url===q.url&&ov.pendingScoreReason===undefined&&!Object.hasOwn(ov,'lastNativeAttempt')&&
+        verifiedNativeReceiptPolicy(oq,ov,Date.parse(previous!.capturedAt))===policy&&ov.fullSha===v.fullSha&&ov.excerptSha===v.excerptSha&&
+        ov.scoredAt===v.scoredAt&&ov.valueRisk===v.valueRisk&&ov.claimRisk===v.claimRisk&&
+        stable(ov.nativeSampleReceipt)===stable(v.nativeSampleReceipt)&&stable(ov.legacyV1)===stable(v.legacyV1))return [];
+    }
     return [{...h,lastAttemptAt:result.capturedAt}];
   });
   return {...hints,targets};
+}
+
+// Readback must retain the actual selected result's exact formal pair, not
+// merely another syntactically valid score or replacement native witness.
+export function editorialRecheckResolvedPairsMatch(before:EditorialRecheckHints,after:EditorialRecheckHints,result:EditorialTriage,saved:EditorialTriage,key:Key):boolean {
+  if(!Array.isArray(saved?.queue)||!Array.isArray(saved?.visits)||!Array.isArray(result.queue)||!Array.isArray(result.visits))return false;
+  const remaining=new Set(after.targets.map(t=>key(t.url)));
+  return before.targets.filter(t=>!remaining.has(key(t.url))).every(t=>{
+    const k=key(t.url),q1=result.queue.filter(q=>key(q.url)===k),q2=saved.queue.filter(q=>key(q.url)===k),
+      v1=result.visits!.filter(v=>v.key===k),v2=saved.visits!.filter(v=>v.key===k);
+    return q1.length===1&&q2.length===1&&v1.length===1&&v2.length===1&&stable(q1[0])===stable(q2[0])&&stable(v1[0])===stable(v2[0]);
+  });
 }
