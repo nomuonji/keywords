@@ -1441,7 +1441,7 @@ export async function reconcileExactMiaiMergedRecovery(id:string, expectedRevisi
   const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
   if(!token)return null;
   const previous=await readDocument('seoTasks',id);
-  if(!previous)return null;
+  if(!previous||previous.name!==firestoreDocumentName('seoTasks/'+id)||typeof previous.updateTime!=='string')return null;
   const current=decoded(previous) as SeoTaskRecord;
   if(current.revision!==expectedRevision||!exactMiaiRecoveryCandidate(current))return null;
   const site=await siteRegistryGet({id:current.siteId});
@@ -1457,7 +1457,7 @@ export async function reconcileExactMiaiMergedRecovery(id:string, expectedRevisi
     if(response.headers.get('link')?.includes('rel="next"'))throw Error('Miai recovery GitHub evidence incomplete');
     return response.json();
   };
-  const proof=await observeMiaiMergedRecovery(current,site,read,productionDeployment,publicEvidence,Date.now());
+  const proof=await observeMiaiMergedRecovery(current,site,read,(task,s)=>productionDeployment(task,s,true),publicEvidence,Date.now());
   if(!proof||!exactMiaiRecoverySite(await siteRegistryGet({id:current.siteId})))return null;
   const record=settledMiaiRecoveryRecord(current,proof,now());
   if(!record||!witnessedMiaiRecoveredCompletion(record))return null;

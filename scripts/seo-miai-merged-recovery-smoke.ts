@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { miaiRecoveryFixture, observeMiaiMergedRecovery, settledMiaiRecoveryRecord, witnessedMiaiRecoveredCompletion, exactMiaiRecoveryCandidate, MIAI_MERGED_RECOVERY_EVENT, witnessedMiaiRecoveredReleaseAt, miaiRecoveryIntroduction } from '../packages/commands/src/seo-miai-merged-recovery.js';
-import { field, EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
-import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
+import { miaiRecoveryFixture, observeMiaiMergedRecovery, settledMiaiRecoveryRecord, witnessedMiaiRecoveredCompletion, exactMiaiRecoveryCandidate, MIAI_MERGED_RECOVERY_EVENT, witnessedMiaiRecoveredReleaseAt, miaiRecoveryIntroduction, miaiRecoveryIntroductionCommit } from '../packages/commands/src/seo-miai-merged-recovery.js';
+import { field, firestoreEditorialCohortReadOnce, EDITORIAL_SCOPE_TASK_PROJECTION, EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../packages/db/src/firestore.js';
+import { siteEditorialWorklist, editorialMixedTaskEvidence, editorialCohortQuery, readEditorialCohort, createEditorialCohortReadBudget } from '../packages/commands/src/editorial-site-worklist.js';
 import { canonicalKey,type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_REPAIR_RUBRIC } from '../packages/commands/src/editorial-repair-queue.js';
 
@@ -34,7 +34,7 @@ const urls={
  ['/contents/'+path+'?ref='+main]:{type:'file',path,sha:blob},
  '/pulls/52/reviews?per_page=100':[]
 };
-const deploy={sha:main,at:'2026-12-28T12:28:29.532664Z',pagesDeploymentId:'68863dc5-6064-4d77-a27b-d73a516ba1bc'};
+const deploy={sha:main,at:'2026-12-28T12:28:29.532664Z',pagesDeploymentId:'68863dc5-6064-4d77-a27b-d73a516ba1bc',pagesCompletedAt:'2026-12-28T12:28:29.532664Z'};
 const detail='public HTTP/body/canonical passed for 5 HTML target(s); 0 sitemap XML target(s) checked; explicit text/link acceptance checked';
 let requests:string[]=[],prodCalls=0,publicCalls=0;
 const defaultRead=async(p:string)=>{requests.push(p);assert.ok(Object.hasOwn(urls,p),p);return structuredClone((urls as Record<string,unknown>)[p]);};
@@ -42,11 +42,23 @@ const production=async(...args:any[])=>{prodCalls++;assert.equal(args[0].resultC
 const publicAccept=async(task:any,origin:string)=>{publicCalls++;assert.deepEqual(task.acceptanceChecks,old.acceptanceChecks);assert.deepEqual(task.targetUrls,old.targetUrls);assert.equal(origin,site.productionUrl);return detail;};
 const observe=(task=old,s=site,read=defaultRead,p:any=production,accept:any=publicAccept)=>observeMiaiMergedRecovery(task,s,read,p,accept,now);
 assert.equal(exactMiaiRecoveryCandidate(old,now),true);
-const intro={ref:'refs/heads/main',head_commit:{added:['packages/commands/src/seo-miai-merged-recovery.ts'],modified:['scripts/seo-delivery-controller.ts']}};
-assert.equal(miaiRecoveryIntroduction(intro),true);
-assert.equal(miaiRecoveryIntroduction({...intro,ref:'refs/heads/other'}),false);
-assert.equal(miaiRecoveryIntroduction({...intro,head_commit:{added:[],modified:intro.head_commit.modified}}),false);
-assert.equal(miaiRecoveryIntroduction({...intro,head_commit:{added:intro.head_commit.added,modified:[]}}),false);
+const introBefore='1'.repeat(40),introSha='2'.repeat(40);
+const intro={ref:'refs/heads/main',repository:{full_name:'nomuonji/keywords'},before:introBefore,after:introSha,head_commit:{id:introSha,message:'Settle one proven Miai historical merge without replaying expired ownership (#507)\n\nBody'}};
+const wake=miaiRecoveryIntroduction(intro)!;
+assert.deepEqual(wake,{sha:introSha,before:introBefore});
+assert.equal(miaiRecoveryIntroduction({...intro,ref:'refs/heads/other'}),null);
+assert.equal(miaiRecoveryIntroduction({...intro,head_commit:{...intro.head_commit,message:'other'}}),null);
+assert.equal(miaiRecoveryIntroduction({...intro,head_commit:{...intro.head_commit,id:'3'.repeat(40)}}),null);
+assert.equal(miaiRecoveryIntroduction({...intro,repository:{full_name:'other/keywords'}}),null);
+const introFiles=['packages/commands/src/seo-miai-merged-recovery.ts','scripts/seo-miai-merged-recovery-smoke.ts','packages/commands/src/remote-site-operations.ts','packages/commands/src/editorial-site-worklist.ts','scripts/seo-delivery-controller.ts','scripts/seo-publication-verifier.ts','scripts/seo-publication-evidence.ts','scripts/editorial-public-triage-batch.ts','packages/db/src/firestore.ts','package.json'].map((filename,i)=>({filename,status:i<2?'added':'modified',sha:'a'.repeat(40)}));
+const introCommit={sha:introSha,parents:[{sha:introBefore}],files:introFiles};
+assert.equal(miaiRecoveryIntroductionCommit(wake,introCommit),true);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,files:undefined}),false);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,sha:'3'.repeat(40)}),false);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,parents:[{sha:'3'.repeat(40)}]}),false);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,files:[...introFiles,{filename:'extra',status:'added',sha:'a'.repeat(40)}]}),false);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,files:[{...introFiles[0],status:'modified'},...introFiles.slice(1)]}),false);
+assert.equal(miaiRecoveryIntroductionCommit(wake,{...introCommit,files:[introFiles[0],introFiles[0],...introFiles.slice(2)]}),false);
 const proof=await observe();
 assert.ok(proof);assert.equal(proof.mainSha,main);assert.equal(prodCalls,2);assert.equal(publicCalls,1);
 const record=settledMiaiRecoveryRecord(old,proof,at)!;
@@ -57,7 +69,7 @@ assert.equal(record.deploymentVerification.status,'verified');assert.equal(recor
 assert.equal(record.executionSummary,old.executionSummary);assert.deepEqual(record.history.slice(0,4),old.history);
 assert.equal(record.history[4]?.event,MIAI_MERGED_RECOVERY_EVENT);assert.ok(witnessedMiaiRecoveredCompletion(record));
 assert.equal(record.deploymentVerification.checkedAt,at);
-assert.equal(witnessedMiaiRecoveredReleaseAt(record),Date.parse(deploy.at));
+assert.equal(witnessedMiaiRecoveredReleaseAt(record),Date.parse(deploy.at)+1);
 assert.notEqual(witnessedMiaiRecoveredReleaseAt(record),Date.parse(at));
 for(const changed of [{...proof,deployedAt:'invalid'},{...proof,deployedAt:at},{...proof,deployedAt:undefined}]){
   const r={...record,history:[...record.history.slice(0,4),{...record.history[4]!,detail:JSON.stringify(changed)}]};
@@ -96,6 +108,9 @@ await negative('/contents/'+path+'?ref='+merge,{type:'file',path,sha:'a'.repeat(
 await negative('/git/matching-refs/heads/'+branch,[ref('refs/heads/'+branch,'a'.repeat(40))]);
 assert.equal(await observe(old,site,defaultRead,async()=>({...deploy,sha:'a'.repeat(40)})),null);
 assert.equal(await observe(old,site,defaultRead,async()=>({...deploy,pagesDeploymentId:undefined})),null);
+assert.equal(await observe(old,site,defaultRead,async()=>({...deploy,pagesCompletedAt:undefined})),null);
+assert.equal(await observe(old,site,defaultRead,async()=>({...deploy,at:'2026-02-31T00:00:00Z',pagesCompletedAt:'2026-02-31T00:00:00Z'})),null);
+assert.equal(await observe(old,site,defaultRead,async()=>({...deploy,pagesCompletedAt:'2026-12-28T12:28:03.932593Z'})),null);
 assert.equal(await observe(old,site,defaultRead,production,async()=> 'public_acceptance_text_missing'),null);
 let prov=0;
 assert.equal(await observe(old,site,defaultRead,async()=>++prov===1?deploy:{...deploy,pagesDeploymentId:'11111111-1111-1111-1111-111111111111'}),null);
@@ -116,6 +131,36 @@ const raw:EditorialTriage={status:'sampled',capturedAt,cursor:null,inventoryCoun
   excerptSha:'a'.repeat(64),valueRisk:risks[i]!,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}})),
  queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:CLEF_REPAIR_RUBRIC,capturedAt,inventoryComplete:true,heldLookupComplete:false,
   releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+// The actual daily 12-field cohort and its compatibility primary adapter
+// both retain the observed production end, not the newer audit timestamp.
+// No additional scope read or articleIds projection is used.
+const parent='projects/fixture/databases/(default)/documents/seoTasks';
+const doc=(task:any,keys:readonly string[])=>({name:parent+'/'+task.id,fields:Object.fromEntries(keys.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])]))});
+const query=editorialCohortQuery([site.id]);
+assert.deepEqual(query.structuredQuery.select.fields.map(f=>f.fieldPath),EDITORIAL_SCOPE_TASK_PROJECTION);
+const aborted=AbortSignal.abort();
+await assert.rejects(firestoreEditorialCohortReadOnce(query,aborted),(e:any)=>e?.name==='AbortError');
+const badProjection=structuredClone(query);badProjection.structuredQuery.select.fields=badProjection.structuredQuery.select.fields.slice(0,10);
+await assert.rejects(firestoreEditorialCohortReadOnce(badProjection,aborted),/not_editorial_cohort_read/);
+const badCap=structuredClone(query);badCap.structuredQuery.limit=201;
+await assert.rejects(firestoreEditorialCohortReadOnce(badCap,aborted),/not_editorial_cohort_read/);
+const rows=(task:any,keys:readonly string[]=EDITORIAL_SCOPE_TASK_PROJECTION)=>[{document:doc(task,keys),readTime:new Date(now).toISOString()}];
+const releaseTime=Date.parse(deploy.at)+1;
+const daily=readEditorialCohort(rows(record),[site],now,now,query,parent,true);
+assert.equal(daily.status,'sampled');assert.equal(daily.bySite.get(site.id)?.releases?.get(canonicalKey(all[1]!)),releaseTime);
+const budget=createEditorialCohortReadBudget(async()=>({response:rows(record),expectedParent:parent}),()=>now);
+assert.equal((await budget.read([site]))?.evidence.bySite.get(site.id)?.releases?.get(canonicalKey(all[1]!)),releaseTime);
+const missing=readEditorialCohort(rows(record,EDITORIAL_SCOPE_TASK_PROJECTION.slice(0,10)),[site],now,now,query,parent,true);
+assert.equal(missing.bySite.get(site.id)?.releases.size,0);assert.equal(missing.bySite.get(site.id)?.blocked.size,5);
+const wrongParent=readEditorialCohort(rows(record),[site],now,now,query,'projects/foreign/databases/(default)/documents/seoTasks',true);
+assert.equal(wrongParent.status,'unavailable');
+assert.equal(editorialMixedTaskEvidence(record,site,now,doc(record,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION),parent)?.releases?.get(canonicalKey(all[1]!)),releaseTime);
+assert.equal(editorialMixedTaskEvidence(record,site,now)?.releases.size,0);
+assert.equal(editorialMixedTaskEvidence(record,site,now)?.blocked.size,5);
+assert.equal(editorialMixedTaskEvidence(record,site,now,doc(record,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION),parent+'/foreign')?.releases.size,0);
+// Simulate the exact numeric max that the existing daily renderer persists.
+const observedReleases=daily.bySite.get(site.id)!.releases;
+raw.visits=raw.visits!.map(v=>{const n=observedReleases.get(v.key);return n?{...v,routingObservation:{...v.routingObservation!,lastKnownReleaseAt:n}}:v;});
 const snapshotBefore=JSON.stringify(raw);
 const loadScope=(task:any)=>siteEditorialWorklist(site.id,site.productionUrl,raw,async body=>{
  assert.deepEqual(body.structuredQuery.select.fields.map((f:any)=>f.fieldPath),EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);

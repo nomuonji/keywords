@@ -10,7 +10,7 @@ import {
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
-import { MIAI_MERGED_RECOVERY_ID, exactMiaiRecoveryCandidate, miaiRecoveryIntroduction } from '../packages/commands/src/seo-miai-merged-recovery.js';
+import { MIAI_MERGED_RECOVERY_ID, exactMiaiRecoveryCandidate, miaiRecoveryIntroduction, miaiRecoveryIntroductionCommit } from '../packages/commands/src/seo-miai-merged-recovery.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
@@ -1093,7 +1093,21 @@ async function main() {
   // exact point read inside the verifier. No additional global query/poll.
   let miaiIntro=false;
   if(!dryRun&&process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH){
-    try{miaiIntro=miaiRecoveryIntroduction(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')));}catch{/* fail closed */}
+    try{
+      const hint=miaiRecoveryIntroduction(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')));
+      if(hint&&hint.sha===process.env.GITHUB_SHA){
+        // The Actions event does not carry commit file lists. One exact
+        // central-repo read with its existing contents-read token, never
+        // another credential after denial.
+        const commitToken=process.env.SEO_PUBLICATION_GITHUB_TOKEN?.trim()||token;
+        const response=await fetch(api('nomuonji/keywords','/commits/'+hint.sha),{
+          method:'GET',headers:{...ghHeaders,authorization:'Bearer '+commitToken},redirect:'error',signal:AbortSignal.timeout(12_000)
+        });
+        if(response.ok&&!response.headers.get('link')?.includes('rel="next"'))
+          miaiIntro=miaiRecoveryIntroductionCommit(hint,await response.json());
+        if(!miaiIntro)console.log('Miai introduction commit proof unavailable; no recovery attempted.');
+      }
+    }catch{console.log('Miai introduction wake evidence unavailable; no recovery attempted.');}
   }
   if(miaiIntro){
     const known=initialInProgress.find(task=>task.id===MIAI_MERGED_RECOVERY_ID);

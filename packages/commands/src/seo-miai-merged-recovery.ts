@@ -147,8 +147,19 @@ const obj=(v:unknown):Record<string,any>=>v!==null&&typeof v==='object'&&!Array.
 const exact=(a:unknown,b:unknown)=>isDeepStrictEqual(a,b);
 const parsedDate=(v:unknown):number=>typeof v==='string'?Date.parse(v):NaN;
 const strictNow=(v:string)=>Number.isFinite(Date.parse(v))&&new Date(Date.parse(v)).toISOString()===v;
+function completedInstant(raw:unknown):number|null {
+  if(typeof raw!=='string')return null;
+  const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/.exec(raw);
+  if(!m)return null;
+  const fractional=m[2]??'';
+  const iso=m[1]+'.'+fractional.padEnd(3,'0').slice(0,3)+'Z',ms=Date.parse(iso);
+  if(!Number.isFinite(ms)||new Date(ms).toISOString()!==iso)return null;
+  // Native observations have millisecond clocks. Do not accept a same-ms
+  // observation that could precede a deployment's fractional completion.
+  return ms+(/[1-9]/.test(fractional.slice(3))?1:0);
+}
 type Site = {id:string;repository:string;status:string;productionUrl:string;deploymentProvider:string};
-type Production={sha:string;at:string;pagesDeploymentId?:string};
+type Production={sha:string;at:string;pagesDeploymentId?:string;pagesCompletedAt?:string};
 type Read=(path:string)=>Promise<unknown>;
 type Proof={version:1;mainSha:string;deploymentSha:string;pagesDeploymentId:string;deployedAt:string;publicDetail:string;mergeSha:string;path:string;blob:string;prNumber:number};
 export const miaiRecoveryFixture=()=>JSON.parse(JSON.stringify(ORIGINAL)) as SeoTaskRecord;
@@ -180,7 +191,7 @@ const ancestor=(v:unknown,main:string)=>{
     (main===merge?c.status==='identical'&&c.ahead_by===0:c.status==='ahead'&&Number.isSafeInteger(c.ahead_by)&&c.ahead_by>0);
 };
 const exactProduction=(p:Production|null,main:string):p is Production&{pagesDeploymentId:string}=>
-  !!p&&p.sha===main&&uuid(p.pagesDeploymentId)&&Number.isFinite(parsedDate(p.at))&&parsedDate(p.at)>=parsedDate(mergedAt);
+  !!p&&p.sha===main&&uuid(p.pagesDeploymentId)&&p.pagesCompletedAt===p.at&&completedInstant(p.at)!==null&&completedInstant(p.at)!>=parsedDate(mergedAt);
 
 /** Bounded, read-only verification; dependencies are constructed from existing
  * internal controller credentials, deliberately absent from the public MCP.
@@ -215,7 +226,7 @@ export async function observeMiaiMergedRecovery(task:SeoTaskRecord,site:Site,rea
   const reviews=await read('/pulls/'+prNumber+'/reviews?per_page=100');
   if(!Array.isArray(reviews)||reviews.length!==0)return null;
   const p=await production({...task,resultCommitSha:merge},site);
-  if(!exactProduction(p,main)||parsedDate(p.at)>clock)return null;
+  if(!exactProduction(p,main)||completedInstant(p.at)!>clock)return null;
   const accepted=await publicAcceptance(task,site.productionUrl);
   if(accepted!==publicDetail)return null;
   // Affirm stable current main and still-canonical production, not merely a
@@ -231,7 +242,7 @@ function exactProof(value:unknown,at:string):value is Proof {
   const p=obj(value);
   return strictNow(at)&&Object.keys(p).sort().join(',')==='blob,deployedAt,deploymentSha,mainSha,mergeSha,pagesDeploymentId,path,prNumber,publicDetail,version'&&
     p.version===1&&sha(p.mainSha)&&p.deploymentSha===p.mainSha&&uuid(p.pagesDeploymentId)&&
-    Number.isFinite(parsedDate(p.deployedAt))&&parsedDate(p.deployedAt)>=parsedDate(mergedAt)&&parsedDate(p.deployedAt)<=parsedDate(at)&&
+    completedInstant(p.deployedAt)!==null&&completedInstant(p.deployedAt)!>=parsedDate(mergedAt)&&completedInstant(p.deployedAt)!<=parsedDate(at)&&
     p.publicDetail===publicDetail&&p.mergeSha===merge&&p.path===path&&p.blob===blob&&p.prNumber===prNumber;
 }
 const receiptDigest=(proof:Proof,at:string)=>createHash('sha256').update(JSON.stringify([
@@ -260,10 +271,10 @@ export function settledMiaiRecoveryRecord(task:SeoTaskRecord,proof:Proof,at:stri
 }
 /** Only the reserved exact, completed receipt allows a verified descendant in
  * the ownership projection. Arbitrary descendant publication is not enough. */
-export function witnessedMiaiRecoveredCompletion(task:SeoTaskRecord):boolean {
+function exactRecoveredCompletion(task:SeoTaskRecord,articleIdentityRequired:boolean):boolean {
   if(task.id!==ORIGINAL.id||task.repo!==repo||task.siteId!==ORIGINAL.siteId||task.status!=='completed'||
     hasRecordedSeoTaskRefusal(task)||!exact(task.targetUrls,ORIGINAL.targetUrls)||!exact(task.acceptanceChecks,ORIGINAL.acceptanceChecks)||
-    !exact(task.articleIds,ORIGINAL.articleIds)||!Array.isArray(task.history)||task.history.length!==5||
+    (articleIdentityRequired||task.articleIds!==undefined)&&!exact(task.articleIds,ORIGINAL.articleIds)||!Array.isArray(task.history)||task.history.length!==5||
     !exact(task.history.slice(0,4),ORIGINAL.history))return false;
   const event=task.history[4],at=event.at;
   if(event.event!==MIAI_MERGED_RECOVERY_EVENT||event.actor!==actor)return false;
@@ -279,17 +290,50 @@ export function witnessedMiaiRecoveredCompletion(task:SeoTaskRecord):boolean {
 /** The actual currently canonical successful deployment time, never the old
  * Git merge time or the new audit checkedAt. Absent exact scoped proof, use
  * the existing conservative release observation time. */
-export function witnessedMiaiRecoveredReleaseAt(task:SeoTaskRecord):number|null {
-  if(!witnessedMiaiRecoveredCompletion(task))return null;
+export function witnessedMiaiRecoveredCompletion(task:SeoTaskRecord):boolean {
+  return exactRecoveredCompletion(task,true);
+}
+export function witnessedMiaiRecoveredReleaseAt(task:SeoTaskRecord,exactDailyProjection=false):number|null {
+  // The strict 12-field daily query omits articleIds intentionally. This
+  // narrower positive time proof never grants an ownership/path decision.
+  if(!exactRecoveredCompletion(task,!exactDailyProjection))return null;
   const proof=JSON.parse(task.history[4]!.detail) as Proof;
-  return parsedDate(proof.deployedAt);
+  return completedInstant(proof.deployedAt);
 }
 
-/** Wake hint only. The existing push controller already runs this event; later
- * unrelated pushes must not poll the exact historical Task. */
-export function miaiRecoveryIntroduction(event:unknown):boolean {
+/** Wake hint only. GitHub Actions' push payload intentionally omits the
+ * changed-file arrays. Use only the unique introduction commit title as a
+ * cheap hint, then require exact commit/file metadata from GitHub GET.
+ * This avoids any Task/Git poll on later unrelated pushes. */
+const introductionTitle='Settle one proven Miai historical merge without replaying expired ownership';
+type Introduction={sha:string;before:string};
+export function miaiRecoveryIntroduction(event:unknown):Introduction|null {
   const e=obj(event),headCommit=obj(e.head_commit);
-  return e.ref==='refs/heads/main'&&Array.isArray(headCommit.added)&&Array.isArray(headCommit.modified)&&
-    headCommit.added.includes('packages/commands/src/seo-miai-merged-recovery.ts')&&
-    headCommit.modified.includes('scripts/seo-delivery-controller.ts');
+  const title=typeof headCommit.message==='string'?headCommit.message.split('\n')[0]:'';
+  return e.ref==='refs/heads/main'&&obj(e.repository).full_name==='nomuonji/keywords'&&
+    sha(e.before)&&sha(e.after)&&e.before!==e.after&&headCommit.id===e.after&&
+    (title===introductionTitle||title===introductionTitle+' (#507)')?
+    {sha:e.after,before:e.before}:null;
+}
+const introducedFiles={
+  'packages/commands/src/seo-miai-merged-recovery.ts':'added',
+  'scripts/seo-miai-merged-recovery-smoke.ts':'added',
+  'packages/commands/src/remote-site-operations.ts':'modified',
+  'packages/commands/src/editorial-site-worklist.ts':'modified',
+  'scripts/seo-delivery-controller.ts':'modified',
+  'scripts/seo-publication-verifier.ts':'modified',
+  'scripts/seo-publication-evidence.ts':'modified',
+  'scripts/editorial-public-triage-batch.ts':'modified',
+  'packages/db/src/firestore.ts':'modified',
+  'package.json':'modified'
+};
+export function miaiRecoveryIntroductionCommit(hint:Introduction,meta:unknown):boolean {
+  const c=obj(meta),files=c.files;
+  return sha(hint.sha)&&sha(hint.before)&&c.sha===hint.sha&&Array.isArray(c.parents)&&c.parents.length===1&&
+    obj(c.parents[0]).sha===hint.before&&Array.isArray(files)&&files.length===Object.keys(introducedFiles).length&&
+    new Set(files.map(x=>obj(x).filename)).size===files.length&&files.every(x=>{
+      const f=obj(x);
+      return typeof f.filename==='string'&&Object.hasOwn(introducedFiles,f.filename)&&
+        f.status===introducedFiles[f.filename as keyof typeof introducedFiles]&&!f.previous_filename&&sha(f.sha);
+    });
 }

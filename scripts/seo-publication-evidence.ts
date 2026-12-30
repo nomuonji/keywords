@@ -76,7 +76,7 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
-export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string};
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string; pagesCompletedAt?: string};
 
 /** Resolve only historical HTML targets with no Manager assertions. Never
  * rewrite sitemap, query, path, links or stored Task target identity. */
@@ -98,7 +98,7 @@ export function legacyPagesHtmlTarget(raw: string, productionUrl: string, legacy
 // detail, using the existing receipt/CAS; older unbound details still recheck.
 const LITERAL_FAILURE = 'public_acceptance_text_missing';
 const pagesId = (v:unknown):v is string => typeof v==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
-function exactUtcInstant(raw:unknown):string|null{
+export function exactUtcInstant(raw:unknown):string|null{
   if(typeof raw!=='string')return null;
   const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(?:Z|\+00:00)$/.exec(raw);
   if(!m)return null;
@@ -129,7 +129,7 @@ export function boundLiteralFailureDetail(task:LiteralFailureTask,site:LiteralFa
        u.search||u.hash||/[?#]/.test(raw)||u.pathname==='/'||u.pathname.startsWith('//')||/\.xml(?:\.gz)?\/?$/i.test(u.pathname)||
        origin.protocol!=='https:'||origin.host!==origin.hostname||origin.username||origin.password||origin.pathname!=='/'||origin.search||origin.hash||
        !task.acceptanceChecks.every(c=>c&&c.url===raw&&typeof c.containsText==='string'&&c.containsText.trim()&&
-         Array.isArray(c.internalLinks)&&c.internalLinks.every(l=>typeof l==='string')))return null;
+         Array.isArray(c.internalLinks)&&c.internalLinks.every((l:unknown)=>typeof l==='string')))return null;
     const scope=createHash('sha256').update(JSON.stringify([task.id,task.siteId,task.repo,task.resultCommitSha,task.completedAt,site.productionUrl,
       raw,task.acceptanceChecks.map(c=>[c.url,c.containsText,c.internalLinks])])).digest('hex');
     return LITERAL_FAILURE+'; pagesDeployment='+deployed.pagesDeploymentId+'; deployedAt='+deployedAt+'; scope='+scope;

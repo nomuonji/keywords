@@ -115,7 +115,7 @@ try{
   }),canonicalKey);
   for(const t of holdFeed.items){
     const site=sitesById.get(t.siteId);if(!site)continue;
-    const e=editorialMixedTaskEvidence(t,site);if(e)absorbEvidence(site.id,e);
+    const e=editorialMixedTaskEvidence(t,site,Date.now(),holdFeed.sourceDocuments.get(t),holdFeed.expectedParent);if(e)absorbEvidence(site.id,e);
   }
   mixedLookupSucceeded=true;
 }catch{holdFeedCount=100;}
