@@ -285,7 +285,9 @@ export function verifyResumedPassReceipt(before:any,e:Envelope,expected:any,afte
     !equal(e.request,expected)||!(iso(c.claimedAt)<=after&&after<at&&after<=iso(t.updatedAt)&&iso(t.updatedAt)<=at&&at<iso(c.expiresAt))||
     t.revision!==before.revision+1||t.status!=='in_progress'||!emptyDelivery(t)||
     !sameExcept(before,t,['revision','updatedAt','executionClaim','history'])||
-    !equal(before.runId,t.runId)||!equal(before.auditRunId,t.auditRunId)||!equal(before.recoveryRequired,t.recoveryRequired)||
+    // The claim and update endpoints expose different non-durable audit
+    // wrappers; sameExcept ignores only these existing fields. emptyDelivery
+    // above still rejects recoveryRequired:true on either receipt.
     !Array.isArray(t.history)||!equal(t.history.slice(0,-1),before.history)||!equal(t.history.at(-1),{...ev,at:t.updatedAt})||
     !noRefusal(t,t.history.at(-1))||
     !equal(t.executionClaim,{...c,heartbeatAt:t.updatedAt,expiresAt:new Date(iso(t.updatedAt)+iso(c.expiresAt)-iso(c.heartbeatAt)).toISOString()})||

@@ -217,9 +217,11 @@ const resumedTag=mark+'Verified same-task editorial resume: v1\n';
 // Produce the existing typed history CAS from the same independently
 // witnessed native result. No extra read, model call, or write is done here.
 function resumedPassHistoryRequest(reviewInput,evidence,review) {
-  const t=reviewInput.currentTask,c=t.executionClaim;
+  const t=reviewInput.currentTask,c=t.executionClaim,src=review.source;
   const detail=JSON.stringify({canonicalUrl:review.canonicalUrl,draftRevision:review.revision,
-    source:review.source,fullSha:review.fullSha,excerptSha:review.excerptSha,
+    source:{observedAt:src.observedAt,excerptSha:src.excerptSha,sourceFullSha:src.sourceFullSha,
+      sourceRevision:src.sourceRevision,sourceSamplePolicyVersion:src.sourceSamplePolicyVersion,bodyExtractorVersion:src.bodyExtractorVersion},
+    fullSha:review.fullSha,excerptSha:review.excerptSha,
     samplePolicyVersion:review.candidateSamplePolicyVersion,rubricVersion:'reader-value-v3',
     valueRisk:review.valueRisk,claimRisk:review.claimRisk,nativeReceivedAt:evidence.live.candidate.native.receivedAt,
     candidateArtifactSha:evidence.live.candidate.rawArtifactSha});

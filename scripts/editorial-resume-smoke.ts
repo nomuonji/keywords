@@ -22,7 +22,7 @@ const initial:any={id,siteId,repo,taskType:'revise',targetUrls:[url],articleIds:
   title:'Synthetic',rationale:'Synthetic test only',evidence:['Synthetic fixture only'],priority:'high',createdBy:actor};
 const create=env(Object.fromEntries(['id','siteId','repo','taskType','targetUrls','articleIds','acceptanceChecks','dedupeKey','title','rationale','evidence','priority','createdBy'].map(k=>[k,initial[k]])),initial,ts(-899000));
 const claim=(before:any,runId:string,offset:number)=>{
- const at=ts(offset),expiresAt=ts(offset+120*60000),t={...before,status:'in_progress',revision:before.revision+1,updatedAt:at,
+ const at=ts(offset),expiresAt=ts(offset+120*60000),{runId:_priorAudit,...durable}=before,t={...durable,auditRunId:'fixture-claim-audit-'+runId,recoveryRequired:false,status:'in_progress',revision:before.revision+1,updatedAt:at,
  executionClaim:{runId,actor,claimedAt:at,heartbeatAt:at,expiresAt},history:[...before.history,{event:'worker_claimed',actor,at,detail:'Claimed execution with ephemeral run '+runId+'; lease expires '+expiresAt+'.'}]};
  return env({id,expectedRevision:before.revision,actor,runId,leaseMinutes:120},t,ts(offset+100));
 };
@@ -38,7 +38,8 @@ const nativeResponse=(request:any,valueRisk:number)=>({mode:'advisory',model:'@c
 const missed=(input:any,output:any,offset:number,ready:boolean)=>{
  const response=nativeResponse(output.request,.27),native=env(output.request,response,ts(offset)),recordInput={...input,request:output.request,response};
  const old=input.currentTask,event={actor,event:'editorial_review_unmet',detail:'Synthetic unmet receipt only'},at=ts(offset+1000);
- const t={...old,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
+ const {auditRunId:_claimAudit,recoveryRequired:_recovery,runId:_priorAudit,...durable}=old;
+ const t={...durable,runId:'fixture-update-audit-'+offset,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
     executionClaim:ready?null:{...old.executionClaim,heartbeatAt:at,expiresAt:ts(offset+1000+120*60000)},history:[...old.history,{...event,at}]};
  const cas=env({id,expectedRevision:old.revision,claimRunId:old.executionClaim.runId,appendHistory:event,...(ready?{status:'ready'}:{})},t,ts(offset+1100));
  return {sampleInput:input,sampleOutput:output,native,recordInput,recordOutput:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'},recordReceivedAt:ts(offset+100),cas};
@@ -172,7 +173,7 @@ await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.ob
 await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.observed,verifiedCandidateBlobSha:'e'.repeat(40)}}));
 async function syntheticCheckpoint(before:any,args:any){
  await new Promise(r=>setTimeout(r,10));
- const at=new Date().toISOString(),t={...before,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
+ const at=new Date().toISOString(),{auditRunId:_claimAudit,recoveryRequired:_recovery,runId:_priorAudit,...durable}=before,t={...durable,runId:'fixture-checkpoint-audit-'+at,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
  executionClaim:{...before.executionClaim,heartbeatAt:at,expiresAt:new Date(Date.parse(at)+120*60000).toISOString()}};
  return env(args,t,at);
 }
@@ -209,11 +210,34 @@ await assert.rejects(prepareResumedPassHistory({reviewInput:record,evidence:noNa
 await assert.rejects(prepareResumedPassHistory({reviewInput:{...record,response:{...passResponse,results:[{valueRisk:.01,claimRisk:.1}]}},evidence:e}));
 await new Promise(r=>setTimeout(r,10));
 const passAt=new Date().toISOString();
-const passTask={...pending,revision:pending.revision+1,updatedAt:passAt,
+const {auditRunId:_pendingClaimAudit,recoveryRequired:_pendingRecovery,runId:_pendingAudit,...pendingDurable}=pending;
+const passTask={...pendingDurable,runId:'fixture-pass-update-audit-'+passAt,revision:pending.revision+1,updatedAt:passAt,
   executionClaim:{...pending.executionClaim,heartbeatAt:passAt,expiresAt:new Date(Date.parse(passAt)+120*60000).toISOString()},
   history:[...pending.history,{...passRequest.appendHistory,at:passAt}]};
 const passReceipt=env(passRequest,passTask,passAt);
 const typedStart={...start,task:passTask,passReceipt};
+// Both real endpoint wrapper shapes are non-durable: claim returns
+// auditRunId/recoveryRequired:false; an update returns a new runId and
+// omits both claim fields. Durable executionClaim.runId must still match.
+assert.equal(Object.hasOwn(newClaim.rawResponse.structuredContent,'auditRunId'),true);
+assert.equal(newClaim.rawResponse.structuredContent.recoveryRequired,false);
+assert.equal(Object.hasOwn(pending,'auditRunId'),false);
+assert.equal(Object.hasOwn(pending,'recoveryRequired'),false);
+assert.notEqual(pending.runId,passTask.runId);
+const claimNative=nativeResponse(resumed.request,.149),claimEvidence=structuredClone(baseEvidence);
+claimEvidence.live.candidate.native=env(resumed.request,claimNative,ts(-40000));
+const claimRecord={...next.input,request:resumed.request,response:claimNative};
+const claimPassReq:any=await prepareResumedPassHistory({reviewInput:claimRecord,evidence:claimEvidence});
+const claimBefore=claimRecord.currentTask;
+const {auditRunId:_claimAudit,recoveryRequired:_claimRecovery,runId:_claimPriorAudit,...claimDurable}=claimBefore;
+const claimPassTask={...claimDurable,runId:'fixture-first-pass-update-audit',revision:claimBefore.revision+1,updatedAt:passAt,
+ executionClaim:{...claimBefore.executionClaim,heartbeatAt:passAt,expiresAt:new Date(Date.parse(passAt)+120*60000).toISOString()},
+ history:[...claimBefore.history,{...claimPassReq.appendHistory,at:passAt}]};
+const claimPassReceipt=env(claimPassReq,claimPassTask,passAt);
+const claimTypedStart={...start,reviewInput:claimRecord,evidence:claimEvidence,task:claimPassTask,passReceipt:claimPassReceipt,
+ observed:{...start.observed,verifiedCandidateBlobSha:next.input.version.revision}};
+const claimTypedStartArgs:any=await prepareResumedDirectReceipt(claimTypedStart);
+assert.equal(claimTypedStartArgs.expectedRevision,claimPassTask.revision);
 const typedStartArgs:any=await prepareResumedDirectReceipt(typedStart);
 assert.equal(typedStartArgs.expectedRevision,passTask.revision);
 assert.equal(typedStartArgs.claimRunId,passTask.executionClaim.runId);
