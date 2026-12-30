@@ -201,6 +201,15 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const actualComplete=new Set(['kokeniwa-japanese','neet','hobbipedia']);
  const priority=prioritizeDailyEditorialSites(rotated,actualComplete,new Set(),true);
  assert.deepEqual(priority.slice(0,4).map(s=>s.id),['kaerimichi','kokeniwa-japanese','neet','hobbipedia']);
+ const hintPriority=new Set(['hobbipedia','wiki-book-discovery']);
+ const hintedOrder=prioritizeDailyEditorialSites(rotated,actualComplete,new Set(),true,hintPriority);
+ assert.deepEqual(hintedOrder.slice(0,4).map(s=>s.id),['kaerimichi','hobbipedia','kokeniwa-japanese','neet']);
+ assert.deepEqual(prioritizeDailyEditorialSites(rotated,actualComplete,new Set(['hobbipedia']),true,hintPriority).slice(0,3).map(s=>s.id),['kaerimichi','kokeniwa-japanese','neet']);
+ assert.deepEqual(prioritizeDailyEditorialSites(rotated,actualComplete,new Set(),false,hintPriority),rotated);
+ for(let day=0;day<rotated.length;day++){
+   const original=rotateSites(rotated,day),ordered=prioritizeDailyEditorialSites(original,actualComplete,new Set(),true,hintPriority);
+   assert.equal(ordered[0],original[0]);assert.deepEqual([...ordered].sort((a,b)=>a.id.localeCompare(b.id)),[...original].sort((a,b)=>a.id.localeCompare(b.id)));
+ }
  assert.deepEqual(priority.filter(s=>!actualComplete.has(s.id)),rotated.filter(s=>!actualComplete.has(s.id)));
  assert.equal(priority.length,rotated.length);assert.equal(new Set(priority.map(s=>s.id)).size,rotated.length);
  const sum=(list:typeof rotated,k:'requests'|'scores')=>list.reduce((n,s)=>n+s[k],0);
@@ -311,6 +320,60 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  const next=await readDailyEditorialCohorts(bonus,rotation,sing,day+1,true,demand);
  assert.equal(next.prioritySplit,false);assert.ok(next.priorityProbeCount>0);assert.equal(attempts,2);
 
+ // Hint demand outranks ordinary ranking only in the existing disjoint
+ // bonus probe and within its same 16/remaining and one-attempt bounds.
+ const archived=new Set(['wiki-omiyage','kaerimichi']);
+ for(const n of [0,16,-1]){
+   const calls:ReturnType<typeof editorialCohortQuery>[]=[];
+   const meter=createEditorialCohortReadBudget(async q=>{
+     calls.push(q);
+     if(calls.length===1){
+       assert.equal(q.structuredQuery.limit,16);assert.deepEqual(new Set(marker(q)),archived);
+       if(n<0)return proof([]);if(n===0)return proof([{readTime:at,done:true}]);
+       const leading=rotation.find(s=>s.id==='wiki-omiyage')!;
+       return proof(Array.from({length:16},(_,i)=>row(leading,i)));
+     }
+     assert.equal(q.structuredQuery.limit,200-Math.max(1,n));assert.deepEqual(marker(q),chosen.map(s=>s.id));
+     return proof([{readTime:at,done:true}]);
+   },()=>now,signal());
+   const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,demand,archived);
+   assert.equal(plan.prioritySplit,true);assert.equal(calls.length,n<0?1:2);
+   if(n>=0)assert.equal(Math.max(1,n)+calls[1]!.structuredQuery.limit,200);
+   assert.ok(plan.budget.calls<=2);assert.equal(await meter.read([scope('unexpected-third')]),null);
+   if(n>=0)assert.deepEqual(plan.secondary.sites,chosen);
+ }
+ // Hint-only demand cannot invent the existing bonus-first split.
+ for(const failure of [false,true]){
+   const calls:ReturnType<typeof editorialCohortQuery>[]=[];
+   const meter=createEditorialCohortReadBudget(async q=>{
+     calls.push(q);
+     if(calls.length===1){
+       assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[0]!.map(s=>s.id));
+       if(failure)return proof([]);
+     }else {assert.equal(q.structuredQuery.limit,199);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));}
+     return proof([{readTime:at,done:true}]);
+   },()=>now,signal());
+   const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,new Set(),archived);
+   assert.equal(plan.prioritySplit,false);assert.equal(plan.splitGroup,true);
+   assert.deepEqual(plan.primary.sites,split[0]);assert.equal(calls.length,failure?1:2);
+   assert.equal(plan.priorityProbeCount,0);assert.equal(await meter.read([scope('unexpected-third')]),null);
+ }
+ // Hint-only demand may rank the normal disjoint second slot, but a
+ // malformed bonus never displaces a previously proved ordinary primary.
+ const hintOnlyCalls:ReturnType<typeof editorialCohortQuery>[]=[];
+ const hintOnlyMeter=createEditorialCohortReadBudget(async q=>{
+   hintOnlyCalls.push(q);
+   if(hintOnlyCalls.length===1){assert.equal(q.structuredQuery.limit,200);assert.deepEqual(marker(q),sing.map(s=>s.id));return proof([{readTime:at,done:true}]);}
+   assert.equal(q.structuredQuery.limit,199);assert.ok(marker(q).every(id=>archived.has(id)&&!sing.some(s=>s.id===id)));return proof([]);
+ },()=>now,signal());
+ const hintOnlyPlan=await readDailyEditorialCohorts(hintOnlyMeter,rotation,sing,day+1,true,new Set(),archived);
+ assert.equal(hintOnlyCalls.length,2);assert.deepEqual(hintOnlyPlan.primary.read?.evidence.completeSiteIds,sing.map(s=>s.id));
+ assert.equal(hintOnlyPlan.secondary.read?.evidence.status,'unavailable');
+ assert.equal(await hintOnlyMeter.read([scope('unexpected-third')]),null);
+ let incompleteCalls=0;
+ const incomplete=createEditorialCohortReadBudget(async q=>{incompleteCalls++;assert.deepEqual(marker(q),chosen.map(s=>s.id));assert.equal(q.structuredQuery.limit,200);return proof([{readTime:at,done:true}]);},()=>now,signal());
+ await readDailyEditorialCohorts(incomplete,rotation,chosen,day,false,demand,archived);
+ assert.equal(incompleteCalls,1);
  assert.equal(editorialCohortSplitGroup(rotation,chosen.slice(0,4),day,true),null);
  const heavy=split[0]![0]!,manner=split[1]![0]!;
  const oldRows=Array.from({length:200},(_,i)=>row(heavy,i));

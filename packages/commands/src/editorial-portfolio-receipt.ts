@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EditorialTriage } from './editorial-public-triage.js';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
+import { MAX_EDITORIAL_RECHECK_HINTS } from './editorial-recheck-hints.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_POLICY, CLEF_REPAIR_RUBRIC, verifiedNativeReceiptPolicy, readEditorialRepairRouting, type RecheckEvidence, type RoutingEvidenceCoverage, type SamplePolicyBreakdown } from './editorial-repair-queue.js';
 
 export const EDITORIAL_PORTFOLIO_RECEIPT_PATH = '/seoPlanningDigests/_editorialBudget/state/current';
@@ -130,6 +131,9 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
   };
 }
 
+// Routing demand only, sampled from the site's already-read digest and
+// sitemap. Never a native grade, release/owner receipt or live queue total.
+export type EditorialRecheckHintDemand={observedAt:string;pending:number;due:number};
 export type EditorialPortfolioSiteObservation = {
   siteId: string;
   status: 'sampled' | 'partial' | 'failed' | 'excluded';
@@ -144,6 +148,7 @@ export type EditorialPortfolioSiteObservation = {
   thisRunPublicScores?: ThisRunPublicScores;
   // Optional separate site observation, preserving the old 4-key reader contract.
   sameVersionFullRechecks?: SameVersionFullRechecks;
+  recheckHintDemand?: EditorialRecheckHintDemand;
 };
 export type EditorialPortfolioReceipt = {
   schemaVersion: typeof EDITORIAL_PORTFOLIO_RECEIPT_VERSION;
@@ -174,6 +179,12 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const validTime = (s: unknown): s is string => typeof s === 'string' && Number.isFinite(Date.parse(s));
 const validCount = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 const isRecord = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+function validRecheckHintDemand(x:unknown,started:number,completed:number):x is EditorialRecheckHintDemand {
+  if(!isRecord(x)||Object.keys(x).length!==3||!validCount(x.pending)||!validCount(x.due)||x.pending>MAX_EDITORIAL_RECHECK_HINTS||x.due>x.pending||
+    typeof x.observedAt!=='string'||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(x.observedAt)||!validTime(x.observedAt))return false;
+  const observed=Date.parse(x.observedAt);
+  return new Date(observed).toISOString()===x.observedAt&&observed>=started&&observed<=completed;
+}
 const validId = (id: unknown): id is string => typeof id === 'string' && /^[A-Za-z0-9-][A-Za-z0-9_-]{0,99}$/.test(id) && !id.startsWith('_');
 
 function validRoutingEvidence(recheck:unknown,coverage:unknown,counts:unknown,classifiedCoverage:unknown):boolean {
@@ -241,6 +252,8 @@ export function buildEditorialPortfolioReceipt(input: {
       Date.parse(timestamp)<Date.parse(input.startedAt)||Date.parse(timestamp)>Date.parse(input.completedAt)))throw Error('invalid_this_run_observation');
     const hasRunRechecks=Object.hasOwn(o,'sameVersionFullRechecks');
     if(hasRunRechecks&&(!hasRunScores||!validSameVersionFullRechecks(o.sameVersionFullRechecks,o.thisRunPublicScores)))throw Error('invalid_same_version_full_rechecks');
+    const hasHintDemand=Object.hasOwn(o,'recheckHintDemand');
+    if(hasHintDemand&&!validRecheckHintDemand(o.recheckHintDemand,Date.parse(input.startedAt),Date.parse(input.completedAt)))throw Error('invalid_recheck_hint_demand');
     const hasRoutingEvidence=o.recheckEvidence!==undefined||o.evidenceCoverage!==undefined;
     if(hasRoutingEvidence&&!validRoutingEvidence(o.recheckEvidence,o.evidenceCoverage,counts,o.coverage))throw Error('invalid_routing_evidence');
     const hasSamplePolicyBreakdown=o.samplePolicyBreakdown!==undefined;
@@ -248,7 +261,7 @@ export function buildEditorialPortfolioReceipt(input: {
     return { siteId: site.id, siteStatus:site.status, status, capturedAt: timestamp, coverage: status === 'sampled' ? 'sampled' as const : o.coverage, counts: status === 'failed' ? null : counts,
       ...(status!=='failed'&&hasRoutingEvidence?{recheckEvidence:o.recheckEvidence,evidenceCoverage:o.evidenceCoverage}:{}),
       ...(status!=='failed'&&hasSamplePolicyBreakdown?{samplePolicyBreakdown:o.samplePolicyBreakdown}:{}),
-      ...(hasRunScores?{thisRunPublicScores:o.thisRunPublicScores}:{}),...(hasRunRechecks?{sameVersionFullRechecks:o.sameVersionFullRechecks}:{}) };
+      ...(hasRunScores?{thisRunPublicScores:o.thisRunPublicScores}:{}),...(hasRunRechecks?{sameVersionFullRechecks:o.sameVersionFullRechecks}:{}),...(hasHintDemand?{recheckHintDemand:o.recheckHintDemand}:{}) };
   });
   const activeSiteIds=roster.filter(s=>s.status==='active').map(s=>s.id);
   const activeSites=sites.filter(s=>s.siteStatus==='active');
@@ -320,6 +333,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
     if(Object.hasOwn(site,'thisRunPublicScores')&&(!validThisRunPublicScores(site.thisRunPublicScores)||
       site.status==='failed'||site.status==='excluded'||!validTime(site.capturedAt)||
       Date.parse(site.capturedAt)<Date.parse(raw.startedAt)||Date.parse(site.capturedAt)>Date.parse(raw.completedAt)))return false;
+    if(Object.hasOwn(site,'recheckHintDemand')&&!validRecheckHintDemand(site.recheckHintDemand,Date.parse(raw.startedAt),Date.parse(raw.completedAt)))return false;
     if(Object.hasOwn(site,'sameVersionFullRechecks')&&(!Object.hasOwn(site,'thisRunPublicScores')||!validSameVersionFullRechecks(site.sameVersionFullRechecks,site.thisRunPublicScores)))return false;
     if((Object.hasOwn(site,'recheckEvidence')||Object.hasOwn(site,'evidenceCoverage'))&&!validRoutingEvidence(site.recheckEvidence,site.evidenceCoverage,site.counts,site.coverage))return false;
     if(Object.hasOwn(site,'samplePolicyBreakdown')&&(!validSamplePolicyBreakdown(site.samplePolicyBreakdown,site.counts)||site.status==='failed'||site.status==='excluded'))return false;
@@ -358,7 +372,7 @@ function isReceipt(raw: unknown): raw is EditorialPortfolioReceipt {
 
 // The day admission already reads this document. A prior receipt may select a
 // fresh query, never establish ownership, clear a hold or authorize an edit.
-export function editorialCoverageDemand(raw:unknown,roster:ReadonlyArray<{id:string;status:string;repository?:string|null;productionUrl?:string|null}>,now:number):Set<string>{
+export function editorialCoverageDemand(raw:unknown,roster:ReadonlyArray<{id:string;status:string;repository?:string|null;productionUrl?:string|null}>,now:number,kind:'ordinary'|'recheckHints'='ordinary'):Set<string>{
   const none=new Set<string>();
   if(!Number.isFinite(now)||!isReceipt(raw))return none;
   const end=Date.parse(raw.completedAt),maxAge=2*86400000;
@@ -377,7 +391,13 @@ export function editorialCoverageDemand(raw:unknown,roster:ReadonlyArray<{id:str
   const byId=new Map(identity);
   for(const s of raw.sites){
     const id=byId.get(s.siteId),c=s.counts,g=s.evidenceCoverage,at=Date.parse(s.capturedAt??'');
-    if(id&&/^[a-z0-9-]+\/[a-z0-9._-]+$/.test(id.repo)&&repos.get(id.repo)===1&&origins.get(id.origin)===1&&
+    const independent=!!id&&/^[a-z0-9-]+\/[a-z0-9._-]+$/.test(id.repo)&&repos.get(id.repo)===1&&origins.get(id.origin)===1;
+    if(kind==='recheckHints'){
+      const h=s.recheckHintDemand;
+      if(independent&&h&&h.due>0&&now-Date.parse(h.observedAt)<=maxAge)none.add(s.siteId);
+      continue;
+    }
+    if(independent&&
       s.status==='partial'&&s.coverage==='partial'&&Number.isFinite(at)&&at<=end&&now-at<=maxAge&&
       c&&c.actionable===0&&c.held===0&&c.recheck>0&&g?.inventoryComplete===true&&(!g.heldLookupComplete||!g.releaseLookupComplete)&&
       ((s.thisRunPublicScores?.aboveThreshold??0)>0||(s.recheckEvidence?.historicalNativeAboveThreshold??0)>0))none.add(s.siteId);

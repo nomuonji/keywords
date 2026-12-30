@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { EDITORIAL_RECHECK_HINT_FIELD,readEditorialRecheckHints,settleEditorialRecheckHints,editorialRecheckResolvedPairsMatch,type FreshRecheckObservation } from '../packages/commands/src/editorial-recheck-hints.js';
-import { editorialCoverageDemand, createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
+import { EDITORIAL_RECHECK_HINT_FIELD,MAX_EDITORIAL_RECHECK_HINTS,prioritizeEditorialRecheckHints,readEditorialRecheckHints,settleEditorialRecheckHints,editorialRecheckResolvedPairsMatch,type FreshRecheckObservation,type EditorialRecheckHints } from '../packages/commands/src/editorial-recheck-hints.js';
+import { editorialCoverageDemand, createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation,type EditorialRecheckHintDemand } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskEditorialMixedRead, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
 import type { SiteRecord } from '../packages/db/src/site-operations-schema.js';
 import { firestore, firestoreEditorialCohortReadOnce, field, value, routeFirestoreRequest, firestoreDocumentNameFor } from '../packages/db/src/firestore.js';
-import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites,nativeCohortOrigin, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
@@ -40,6 +40,7 @@ const admitted=await claimEditorialBudgetDay(budgetDay,async()=>{
 if(!admitted){console.log(JSON.stringify({event:'editorial_triage_skip',reason:'daily_allocation_already_claimed_or_unavailable',budgetDay}));process.exit(0);}
 const runId=randomUUID(), runStartedAt=new Date().toISOString();
 const receiptObservations: EditorialPortfolioSiteObservation[] = [];
+const hintDemandObservations=new Map<string,EditorialRecheckHintDemand>();
 const triage=createEditorialTriage({tokenProvider:createWorkflowTokenProvider(),freeOnly:process.env.EDITORIAL_CF_FREE_ONLY,budgetDay,ordinaryFullPolicy:true});
 const scanSource=createEditorialSourceScanner();
 const seen=new Set<string>();let pageToken:string|undefined;
@@ -134,13 +135,17 @@ let secondaryCohort:SiteRecord[]=[],secondaryCohortStatus:CohortStatus='unavaila
 let secondaryCohortOrder:'ASCENDING'|'DESCENDING'|undefined;
 const cohortSiteStatus=new Map<string,CohortStatus>(cohort.map(s=>[s.id,'unavailable']));
 const cohortReadBudget=createEditorialCohortReadBudget(firestoreEditorialCohortReadOnce);
+let hintDemand=new Set<string>();
 try{
   let demand=new Set<string>();
   if(mixedLookupSucceeded&&taskLookup==='complete')try{
-    demand=editorialCoverageDemand(priorReceipt,sites,Date.now());
-    for(const id of [...aliasIncomplete,...pendingNeutralAliases.map(row=>row[0]),...blocked.keys(),...manualHolds.keys()])demand.delete(id);
-  }catch{/* a bad optional ranking hint never aborts the normal cohort */demand.clear();}
-  const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete',demand);
+    const observedNow=Date.now();
+    demand=editorialCoverageDemand(priorReceipt,sites,observedNow);
+    hintDemand=editorialCoverageDemand(priorReceipt,sites,observedNow,'recheckHints');
+    // Keep the existing global hold/alias exclusions for BOTH bonus lanes.
+    for(const id of [...aliasIncomplete,...pendingNeutralAliases.map(row=>row[0]),...blocked.keys(),...manualHolds.keys()]){demand.delete(id);hintDemand.delete(id);}
+  }catch{/* a bad optional ranking hint never aborts the normal cohort */demand.clear();hintDemand.clear();}
+  const daily=await readDailyEditorialCohorts(cohortReadBudget,nativeCohortSites,cohort,cohortDay,taskLookup==='complete',demand,hintDemand);
   priorityProbeCount=daily.priorityProbeCount;
   cohortOrder=daily.primary.order;cohortPrimary=daily.primary.sites;cohortSplitGroup=daily.splitGroup;cohortLimit=daily.primary.read?.limit??null;
   cohortStatus=daily.primary.read?.evidence.status??'unavailable';cohortCount=daily.primary.read?.evidence.documentCount??null;
@@ -159,10 +164,10 @@ try{
 }catch{/* no fallback or retry; never infer negative coverage */}
 retainUnprovedEditorialNeutralAliases(aliasIncomplete,pendingNeutralAliases,strictNeutralWitnesses);
 const rotatedEditorialSites=rotateSites(sites,Math.floor(Date.now()/86400000));
-const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete');
+const editorialProcessingSites=prioritizeDailyEditorialSites(rotatedEditorialSites,completeSites,aliasIncomplete,taskLookup==='complete',hintDemand);
 console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.length,taskLookup,holdFeedComplete:false,holdFeedCount,
   releaseLookup:'site_scoped',cohortStatus,cohortCount,cohortOrder:cohortOrder??null,cohortSites:cohortPrimary.map(s=>s.id),
-  originalCohortSites:cohort.map(s=>s.id),cohortSplitGroup,priorityProbeCount,
+  originalCohortSites:cohort.map(s=>s.id),cohortSplitGroup,priorityProbeCount,recheckHintDemandSites:hintDemand.size,
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
   cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
@@ -221,13 +226,25 @@ for(const site of editorialProcessingSites){
       // Neither a caller URL nor a saved prior score can expand inventory,
       // establish ownership or grant an extra native allocation.
       const hintIdentity={siteId:site.id,repository:site.repository??'',origin};
-      const hints=(()=>{try{
-        if(!doc||!scopedComplete||!complete||inventoryReason||configuredV2||
+      const allHints=(()=>{try{
+        if(!doc||!complete||inventoryReason||configuredV2||nativeCohortOrigin(site)!=='supported'||
           doc.name!==firestoreDocumentNameFor(routeFirestoreRequest(path),path.slice(1))||
           value(doc.fields.siteId)!==site.id||value(doc.fields.repository)!==site.repository||
           ![origin,origin+'/'].includes(value(doc.fields.productionUrl))||![origin,origin+'/'].includes(site.productionUrl)||!doc.fields[EDITORIAL_RECHECK_HINT_FIELD])return null;
         return readEditorialRecheckHints(value(doc.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
       }catch{return null;}})();
+      // Capture ONLY a bounded due count from the already read field and
+      // complete public sitemap, even if this site's Task scope did not fit
+      // today. This can rank the next existing bonus scope, never open it.
+      const hintInventory=allHints?[...new Map(urls.map(u=>publicArticleUrl(u,origin)).filter((u):u is string=>u!==null&&articleRoute(u)!=='utility').map(u=>[canonicalKey(u),u])).values()]:[];
+      const hintHeld=allHints?new Set([...(blocked.get(site.id)??[]),...(manualHolds.get(site.id)??[]),...(previous?.queueRouting?.manualHoldKeys??[])]):new Set<string>();
+      const captureHintDemand=(metadata:EditorialRecheckHints)=>{
+        const now=new Date();
+        hintDemandObservations.set(site.id,{observedAt:now.toISOString(),pending:metadata.targets.length,
+          due:prioritizeEditorialRecheckHints(metadata,hintInventory,hintHeld,MAX_EDITORIAL_RECHECK_HINTS,now.getTime(),canonicalKey).length});
+      };
+      if(allHints)captureHintDemand(allHints);
+      const hints=scopedComplete?allHints:null;
       const hintObservations=new Map<string,string|null>(),hintFresh=new Map<string,FreshRecheckObservation>(),hintUrls=new Set(hints?.targets.map(h=>h.url)??[]);
       let pilot:ReturnType<typeof scheduledReviewedEditorialPilot>=null,fullPilotDoc:Record<string,unknown>|undefined;
       if(configuredV2){
@@ -318,10 +335,12 @@ for(const site of editorialProcessingSites){
       if(nextHints&&Object.hasOwn(hintPatch,EDITORIAL_RECHECK_HINT_FIELD))try{
         const expectedName=firestoreDocumentNameFor(routeFirestoreRequest(path,{method:'PATCH'}),path.slice(1));
         const stored=readEditorialRecheckHints(value(saved.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
-        if(saved.name===expectedName&&doc.name===expectedName&&Number.isFinite(Date.parse(saved.updateTime))&&saved.updateTime!==doc.updateTime&&
+        if(stored&&saved.name===expectedName&&doc.name===expectedName&&Number.isFinite(Date.parse(saved.updateTime))&&saved.updateTime!==doc.updateTime&&
           JSON.stringify(stored)===JSON.stringify(nextHints)&&JSON.stringify(settleEditorialRecheckHints(hints!,value(saved.fields.editorialTriage),hintObservations,canonicalKey,previous,hintFresh))===JSON.stringify(nextHints)&&
-          editorialRecheckResolvedPairsMatch(hints!,nextHints,result,value(saved.fields.editorialTriage),canonicalKey))
+          editorialRecheckResolvedPairsMatch(hints!,nextHints,result,value(saved.fields.editorialTriage),canonicalKey)){
+          captureHintDemand(stored);
           console.log(JSON.stringify({event:'editorial_recheck_hints',siteId:site.id,attempted:hintObservations.size,remaining:nextHints.targets.length,settled:hints!.targets.length-nextHints.targets.length,writeReadback:'confirmed'}));
+        }
       }catch{/* normal editorial results and receipt are unaffected */}
       receiptObservations.push({siteId:site.id,...(confirmedPublicScores??{}),status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,scoreRequestAttemptsByCardinality:result.scoreRequestAttemptsByCardinality??[0,0,0,0],releasePrioritySingletonAttempts:result.releasePrioritySingletonAttempts??0,releasePrioritySingletonScored:result.releasePrioritySingletonScored??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,renderDiagnostics:result.renderDiagnostics??null,sourceFallback:source?.status??null}));
@@ -332,7 +351,7 @@ try {
   const receipt=buildEditorialPortfolioReceipt({
     runId,startedAt:runStartedAt,completedAt,
     roster:registrySites.map(site=>({id:String(site.id),status:String(site.status),repository:site.repository??null,productionUrl:site.productionUrl??null})),
-    observations:receiptObservations,
+    observations:receiptObservations.map(o=>hintDemandObservations.has(o.siteId)?{...o,recheckHintDemand:hintDemandObservations.get(o.siteId)!}:o),
   });
   // One compact end-of-run summary write; it is not a per-site mirror and does
   // not enter the top-level digest list. If this CAS fails, retain the previous
