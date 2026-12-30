@@ -1521,6 +1521,71 @@ try {
     assert.deepEqual(ordinary.articleIds,['article-a']);
   }
   console.log('Publication failed receipt heartbeat: same immutable scope and >=48h only, exact revision and audit path; 0 registry query vs 1 ordinary, real recovery links late article.');
+  // The implemented-change guard must not scan the site's historical events,
+  // or miss an exact pending blocker hidden beyond the old site-wide cap.
+  const guardSite='event-guard-fixture';
+  const guardArticle='event-guard-article';
+  const guardSitePath=root+'sites/'+guardSite;
+  const guardArticlePath=root+'articles/'+guardArticle;
+  const guardSiteSource=docs.get(root+'sites/site-a');
+  const guardArticleSource=docs.get(root+'articles/article-a');
+  docs.set(guardSitePath,{...guardSiteSource,name:guardSitePath,fields:{...guardSiteSource.fields,id:field(guardSite)}});
+  docs.set(guardArticlePath,{...guardArticleSource,name:guardArticlePath,fields:{...guardArticleSource.fields,id:field(guardArticle),siteId:field(guardSite)}});
+  const guardRow=(id:string,overrides:Record<string,unknown>={})=>{
+    const name=root+'optimizationEvents/'+id;
+    const data:Record<string,unknown>={id,siteId:guardSite,articleId:guardArticle,phase:'implemented',result:'pending',...overrides};
+    for(const key of Object.keys(data))if(data[key]===undefined)delete data[key];
+    docs.set(name,{name,fields:Object.fromEntries(Object.entries(data).map(([k,v])=>[k,field(v)])),updateTime:'guard-seed-'+id});
+  };
+  const guardDelete=(id:string)=>docs.delete(root+'optimizationEvents/'+id);
+  const guardInput={siteId:guardSite,articleId:guardArticle,observation:'Guard fixture.',diagnosis:'Guard fixture.',hypothesis:'Guard fixture.',
+    actionType:'title_snippet' as const,baselinePeriod:{start:'2026-08-18',end:'2026-08-31'}};
+  for(let i=0;i<500;i++)guardRow('guard-unrelated-history-'+i,{articleId:'other-article'});
+  for(const [id,overrides] of Object.entries({
+    missingArticle:{articleId:undefined},nullArticle:{articleId:null},aliasArticle:{articleId:'EVENT-GUARD-ARTICLE'},
+    missingPhase:{phase:undefined},nullPhase:{phase:null},aliasPhase:{phase:'IMPLEMENTED'},nonStringPhase:{phase:1},
+    missingResult:{result:undefined},nullResult:{result:null},aliasResult:{result:'PENDING'},evaluated:{phase:'evaluated'},foreignSite:{siteId:'foreign-site'}
+  }))guardRow('guard-legacy-'+id,overrides);
+  let guardReadBefore=optimizationEventDocumentsRead;
+  await optimizationEventCreate({...guardInput,id:'guard-first',phase:'implemented'});
+  assert.equal(optimizationEventDocumentsRead-guardReadBefore,0,'guard reads no unrelated history or nonmatching legacy fields');
+  guardReadBefore=optimizationEventDocumentsRead;
+  await assert.rejects(optimizationEventCreate({...guardInput,id:'guard-second',phase:'implemented'}),/unevaluated optimization \(guard-first\)/);
+  assert.equal(optimizationEventDocumentsRead-guardReadBefore,1,'guard finds the pending event beyond the old 500-row site cap');
+  await optimizationEventCreate({...guardInput,id:'guard-proposed',phase:'proposed'});
+  guardReadBefore=optimizationEventDocumentsRead;
+  await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),/unevaluated optimization \(guard-first\)/);
+  assert.equal(optimizationEventDocumentsRead-guardReadBefore,1,'update shares the same exact guard');
+  guardDelete('guard-first');
+  // A missing legacy payload id falls back to the document name; null does not
+  // equal a string exclusion. These real pending rows must still block.
+  for(const [id,payloadId,expected] of [['guard-missing-id',undefined,/unevaluated optimization \(guard-missing-id\)/],['guard-null-id',null,/unevaluated optimization \(null\)/]] as const){
+    guardRow(id,{id:payloadId});
+    await assert.rejects(optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'}),expected);
+    guardDelete(id);
+  }
+  // A malformed duplicate legacy payload id may equal excludeId. Preserve
+  // that existing exclusion, but a saturated exact query must fail closed.
+  guardRow('guard-excluded-one',{id:'guard-proposed'});
+  const guardUpdated=await optimizationEventUpdate({id:'guard-proposed',expectedRevision:1,phase:'implemented'});
+  assert.equal(guardUpdated.phase,'implemented');
+  guardDelete('guard-proposed');guardDelete('guard-excluded-one');
+  await optimizationEventCreate({...guardInput,id:'guard-cap-target',phase:'proposed'});
+  for(let i=0;i<500;i++)guardRow('guard-excluded-cap-'+i,{id:'guard-cap-target'});
+  guardReadBefore=optimizationEventDocumentsRead;
+  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/Pending optimization coverage incomplete/);
+  assert.equal(optimizationEventDocumentsRead-guardReadBefore,500,'saturated all-excluded result cannot authorize another change');
+  for(let i=0;i<500;i++)guardDelete('guard-excluded-cap-'+i);
+  rejectOptimizationEventQuery=true;
+  const guardQueryBefore=optimizationEventQueryCount;
+  await assert.rejects(optimizationEventUpdate({id:'guard-cap-target',expectedRevision:1,phase:'implemented'}),/Firestore request failed \(429\)/);
+  assert.equal(optimizationEventQueryCount-guardQueryBefore,1,'guard propagates daily quota without retry or write');
+  rejectOptimizationEventQuery=false;
+  assert.equal(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.phase),'proposed');
+  assert.equal(Number(decodeField(docs.get(root+'optimizationEvents/guard-cap-target').fields.revision)),1);
+  for(const name of [...docs.keys()])if(name.startsWith(root+'optimizationEvents/guard-'))docs.delete(name);
+  docs.delete(guardSitePath);docs.delete(guardArticlePath);
+  console.log('Optimization guard: exact conflict, legacy IDs and strict fields, cap and quota fail-closed.');
   // Exact server-side event filters must retain legacy strict matching and presentation order.
   const eventSite='event-list-fixture';
   const eventSitePath=root+'sites/'+eventSite;
