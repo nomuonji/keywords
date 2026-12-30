@@ -265,9 +265,10 @@ console.log('Verified descendant ownership receipt regression passed.');
 // fixture intentionally omits the producer's evidence lines. The actual
 // pre-image additionally requires the independently observed full hash.
 import {descendantDigest,JOBWORLD_NO_EDIT_ID,JOBWORLD_NO_EDIT_SHA,JOBWORLD_NO_EDIT_DEPLOYMENT,JOBWORLD_NO_EDIT_DEPLOYED_AT,JOBWORLD_NO_EDIT_INTRO_TITLE,exactJobWorldNoEditCandidate,bindJobWorldNoEditObservation,witnessedJobWorldNoEdit,exactJobWorldNoEditOwnershipRow,noEditIntroduction,noEditIntroductionCommit,type NoEditObservation} from '../packages/commands/src/seo-descendant-publication.js';
-import {editorialMixedTaskEvidence,readEditorialCohort,editorialCohortQuery} from '../packages/commands/src/editorial-site-worklist.js';
+import {editorialMixedTaskEvidence,readEditorialCohort,editorialCohortQuery,createEditorialCohortReadBudget} from '../packages/commands/src/editorial-site-worklist.js';
 import {EDITORIAL_SCOPE_TASK_PROJECTION} from '../packages/db/src/firestore.js';
 import {ownedScope} from '../packages/commands/src/editorial-resume-evidence.js';
+import {completedInstant} from '../packages/commands/src/seo-miai-merged-recovery.js';
 const auditScope:any={
   "id": "my46-pubverify-job-world-20261230",
   "siteId": "wiki-job-world",
@@ -356,6 +357,14 @@ assert.equal(bindJobWorldNoEditObservation({...auditFixture,revision:4},auditObs
 const audited={...auditScope,deploymentVerification:{...auditScope.deploymentVerification,noEditPublicationBinding:auditProof}};
 assert.deepEqual(witnessedJobWorldNoEdit(audited,auditNow),auditProof);
 assert.equal(witnessedJobWorldNoEdit(auditScope,auditNow),null);
+for(const name of ['articleIds','acceptanceChecks','executionClaim','gitOperationCheckpoint','deliveryHandoff','history','completedAt','resultCommitSha']){
+ const rawMissing={...audited};delete rawMissing[name];
+ assert.equal(witnessedJobWorldNoEdit(rawMissing,auditNow),null);
+}
+for(const name of ['taskType','evaluation','gitOperationCheckpointRequired','createdAt','createdBy','dedupeKey','executionSummary','evidence']){
+ const rawMissing={...auditFixture};delete rawMissing[name];
+ assert.equal(exactJobWorldNoEditCandidate(rawMissing),false);
+}
 for(const t of [
  {...audited,id:'other'}, {...audited,repo:'nomuonji/other'}, {...audited,status:'in_progress'},
  {...audited,articleIds:['wrong-id']}, {...audited,targetUrls:audited.targetUrls.slice(1)},
@@ -408,10 +417,50 @@ for(const r of [
  {...nonOwner,reviewedNoEditOwnership:undefined}
 ])assert.equal(exactJobWorldNoEditOwnershipRow(r,auditSite.id,auditSite.repository,auditNow),false);
 const auditMixed=editorialMixedTaskEvidence(audited,auditSite,auditNow,auditDoc(audited),auditParent);
-assert.equal(auditMixed?.releases.get(canonicalKey(auditUrl)),Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(auditMixed?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
 const auditDaily=readEditorialCohort([{document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead}],
  [auditSite],auditNow,Date.parse(auditRead),editorialCohortQuery([auditSite.id]),auditParent,true);
-assert.equal(auditDaily.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(auditDaily.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(auditDaily.jobWorldNoEditVerified,true);
+// Primary compatibility adapter independently decodes the same REST result.
+// Only the strict positive complete exact audit may replace its quarantine.
+const dailyRow={document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead};
+const primaryAudit=async(response:unknown,expectedParent=auditParent)=>{
+ const budget=createEditorialCohortReadBudget(async()=>({response,expectedParent}),()=>Date.parse(auditRead));
+ return (await budget.read([auditSite]))!;
+};
+const acceptedPrimary=await primaryAudit([dailyRow]);
+assert.equal(acceptedPrimary.evidence.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+for(const bad of [
+ await primaryAudit([{...dailyRow,done:false}]),
+ await primaryAudit([dailyRow],'projects/foreign/databases/(default)/documents/seoTasks'),
+ await primaryAudit([{...dailyRow,document:auditDoc({...audited,deploymentVerification:{...audited.deploymentVerification,noEditPublicationBinding:{}}},EDITORIAL_SCOPE_TASK_PROJECTION)}]),
+ await primaryAudit([{...dailyRow,document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION,true)}])
+]){
+ assert.equal(bad.evidence.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),undefined);
+ assert.equal(bad.evidence.completeSiteIds.includes(auditSite.id),false);
+}
+const ordinaryPrimary=await primaryAudit([{...dailyRow,document:auditDoc(auditScope,EDITORIAL_SCOPE_TASK_PROJECTION)}]);
+assert.equal(ordinaryPrimary.evidence.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),Date.parse(auditScope.deploymentVerification.checkedAt));
+const otherSite={id:'other-site',repository:'nomuonji/other',productionUrl:'https://other.antonbase.com/'};
+let auditReads=0;
+const secondaryBudget=createEditorialCohortReadBudget(async()=>({response:++auditReads===1?[{readTime:auditRead}]:[dailyRow],expectedParent:auditParent}),()=>Date.parse(auditRead));
+assert.ok(await secondaryBudget.read([otherSite]));
+const secondary=await secondaryBudget.read([auditSite]);
+assert.equal(secondary?.evidence.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(auditReads,2);
+const laterStored={...auditRaw,visits:auditRaw.visits.map((v:any)=>({...v,routingObservation:{...v.routingObservation,lastKnownReleaseAt:Date.parse(auditScope.deploymentVerification.checkedAt)}}))};
+const preserved:any=await siteEditorialWorklist(auditScope.siteId,auditOrigin,laterStored,
+ async()=>[{document:auditDoc(audited),readTime:auditRead}],auditNow,auditScope.repo,async()=>null,names=>names.every(n=>n===auditName));
+assert.equal(preserved.scopedRepairQueue.counts.recheck,1);
+assert.equal(completedInstant(JOBWORLD_NO_EDIT_DEPLOYED_AT),Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT)+1);
+for(const [at,expected] of [[Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT),1],[Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT)+1,0]] as const){
+ const instant=new Date(at).toISOString();
+ const around={...auditRaw,queue:auditRaw.queue.map((q:any)=>({...q,observedAt:instant})),
+  visits:auditRaw.visits.map((v:any)=>({...v,at:instant,scoredAt:instant}))};
+ const snapshot:any=await siteEditorialWorklist(auditScope.siteId,auditOrigin,around,async()=>[{document:auditDoc(audited),readTime:auditRead}],auditNow,auditScope.repo,async()=>null,names=>names.every(n=>n===auditName));
+ assert.equal(snapshot.scopedRepairQueue.counts.recheck,expected);
+}
 assert.equal(readEditorialCohort([{document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead}],
  [auditSite],auditNow,Date.parse(auditRead),editorialCohortQuery([auditSite.id]),'projects/foreign/databases/(default)/documents/seoTasks',true).status,'unavailable');
 // The genuine non-owning audit row no longer blocks a fresh/settled task on
@@ -435,7 +484,7 @@ const jobEvent={...event,head_commit:{id:after,message:JOBWORLD_NO_EDIT_INTRO_TI
 const jobIntro=noEditIntroduction(jobEvent)!;
 assert.deepEqual(jobIntro,{sha:after,before});
 const jobFiles=['packages/commands/src/seo-descendant-publication.ts','packages/db/src/site-operations-schema.ts','packages/commands/src/remote-site-operations.ts',
- 'scripts/seo-publication-verifier.ts','scripts/seo-delivery-controller.ts','packages/commands/src/editorial-site-worklist.ts','packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts']
+ 'scripts/seo-publication-verifier.ts','scripts/seo-delivery-controller.ts','packages/commands/src/editorial-site-worklist.ts','packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts','packages/commands/src/seo-miai-merged-recovery.ts','scripts/editorial-draft-coordinator-smoke.ts']
  .map(filename=>({filename,status:'modified',sha:'c'.repeat(40)}));
 assert.equal(noEditIntroductionCommit(jobIntro,{...metadata,files:jobFiles}),true);
 assert.equal(noEditIntroductionCommit(jobIntro,{...metadata,files:jobFiles.slice(1)}),false);
