@@ -42,7 +42,7 @@ const emptyDelivery=(t:any)=>t?.gitOperationCheckpoint===null&&t?.gitOperationCh
  ['branch','headSha','baseSha','prNumber','prUrl','handedOffAt','updatedAt'].every(k=>t.deliveryHandoff[k]===null)&&
  t.deliveryHandoff.lastError===''&&t.deliveryHandoff.validationSummary===''&&t.completedAt===null&&t.resultCommitSha===null&&
  t.deploymentVerification?.status==='pending'&&t.deploymentVerification.checkedAt===null&&t.deploymentVerification.deployedCommitSha===null&&noRecovery(t);
-const noRefusal=(t:any)=>{
+const noRefusal=(t:any,verifiedPass?:Readonly<{event:string;actor:string;at:string;detail:string}>)=>{
  const created=iso(t?.createdAt),updated=iso(t?.updatedAt);
  if(!(created<=updated)||!Array.isArray(t?.history)||!t.history.length||t.history.length>=100)return false;
  let prev=created;
@@ -51,7 +51,10 @@ const noRefusal=(t:any)=>{
    if(!isObj(h)||!str(h.event)||!str(h.actor)||!str(h.detail)||!(prev<=at&&at<=updated))return false;
    prev=at;
  }
- return !hasRecordedSeoTaskRefusal(t)&&!t.history.some((h:any)=>/refus|denied|rejected|recovery_|worker_reclaimed|review_required|editorial.*pass|clef.*pass/i.test(h.event));
+ // The optional exception is one exact typed event already proved by the
+ // same-run PASS CAS below. All other callers retain the old strict predicate.
+ if(verifiedPass&&(verifiedPass.event!=='draft_editorial_pass_pending_release'||t.history.filter((h:any)=>equal(h,verifiedPass)).length!==1))return false;
+ return !hasRecordedSeoTaskRefusal(t)&&!t.history.some((h:any)=>/refus|denied|rejected|recovery_|worker_reclaimed|review_required|editorial.*pass|clef.*pass/i.test(h.event)&&(!verifiedPass||!equal(h,verifiedPass)));
 };
 const pathConflict=(a:string,b:string)=>a===b||a.startsWith(b+'/')||b.startsWith(a+'/');
 const identity=(t:any,s:SourceIdentity)=>isObj(s)&&str(t?.id)&&t.siteId===s.siteId&&t.repo===s.repository&&repoOK(s.repository)&&
@@ -267,16 +270,44 @@ export function matchingResumedNative(e:TrustedResumeEvidence,input:any):boolean
  }catch{return false;}
 }
 
+// Keep the exact typed pass proof private to the verified receipt chain. A
+// caller cannot opt into ignoring history with a flag or arbitrary event.
+// The expected request is derived by the trusted direct plan from the actual
+// witnessed native review, not parsed from free-form history text.
+const verifiedPassTasks=new WeakMap<object,Readonly<{event:string;actor:string;at:string;detail:string}>>();
+export function verifyResumedPassReceipt(before:any,e:Envelope,expected:any,after:number):any|null {
+ try{
+ const t=receipt(e,Date.now()),at=iso(e.receivedAt),c=before?.executionClaim,ev=expected?.appendHistory;
+ if(!t||!exact(expected,['id','expectedRevision','claimRunId','appendHistory'])||
+    !exact(ev,['actor','event','detail'])||ev.event!=='draft_editorial_pass_pending_release'||!str(ev.detail)||ev.detail.length>2000||
+    before?.status!=='in_progress'||!emptyDelivery(before)||!noRefusal(before)||
+    expected.id!==before.id||expected.expectedRevision!==before.revision||expected.claimRunId!==c?.runId||ev.actor!==c?.actor||
+    !equal(e.request,expected)||!(iso(c.claimedAt)<=after&&after<at&&after<=iso(t.updatedAt)&&iso(t.updatedAt)<=at&&at<iso(c.expiresAt))||
+    t.revision!==before.revision+1||t.status!=='in_progress'||!emptyDelivery(t)||
+    !sameExcept(before,t,['revision','updatedAt','executionClaim','history'])||
+    // The claim and update endpoints expose different non-durable audit
+    // wrappers; sameExcept ignores only these existing fields. emptyDelivery
+    // above still rejects recoveryRequired:true on either receipt.
+    !Array.isArray(t.history)||!equal(t.history.slice(0,-1),before.history)||!equal(t.history.at(-1),{...ev,at:t.updatedAt})||
+    !noRefusal(t,t.history.at(-1))||
+    !equal(t.executionClaim,{...c,heartbeatAt:t.updatedAt,expiresAt:new Date(iso(t.updatedAt)+iso(c.expiresAt)-iso(c.heartbeatAt)).toISOString()})||
+    !(at<iso(t.executionClaim.expiresAt)))return null;
+ verifiedPassTasks.set(t,Object.freeze({...t.history.at(-1)}));
+ return t;
+ }catch{return null;}
+}
+
 // Check only an actual successful write-ahead CAS for the existing direct
 // server contract. It is not a merge, release, or permission assertion.
 export function verifyResumedCheckpointReceipt(before:any,e:Envelope,expected:any,after:number):any|null {
- try{const t=receipt(e,Date.now()),at=iso(e.receivedAt),c=before.executionClaim;
+ try{const t=receipt(e,Date.now()),at=iso(e.receivedAt),c=before.executionClaim,pass=verifiedPassTasks.get(before);
  if(!t||!equal(e.request,expected)||!(after<=iso(expected.gitOperationCheckpoint.updatedAt)&&iso(expected.gitOperationCheckpoint.updatedAt)<=at)||!(after<at&&after<=iso(t.updatedAt)&&iso(t.updatedAt)<=at&&at<iso(c.expiresAt))||
-    t.revision!==before.revision+1||t.status!=='in_progress'||!emptyDelivery({...t,gitOperationCheckpoint:null})||!noRefusal(t)||
+    t.revision!==before.revision+1||t.status!=='in_progress'||!emptyDelivery({...t,gitOperationCheckpoint:null})||!noRefusal(t,pass)||
     !sameExcept(before,t,['gitOperationCheckpoint','revision','updatedAt','executionClaim'])||!equal(t.gitOperationCheckpoint,expected.gitOperationCheckpoint)||
     t.executionClaim?.runId!==c.runId||t.executionClaim.actor!==c.actor||t.executionClaim.claimedAt!==c.claimedAt||
     t.executionClaim.heartbeatAt!==t.updatedAt||!(at<iso(t.executionClaim.expiresAt))||
     iso(t.executionClaim.expiresAt)-iso(t.executionClaim.heartbeatAt)!==iso(c.expiresAt)-iso(c.heartbeatAt))return null;
+ if(pass)verifiedPassTasks.set(t,pass);
  return t;
  }catch{return null;}
 }

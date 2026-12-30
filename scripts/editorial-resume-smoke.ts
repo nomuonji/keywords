@@ -5,7 +5,7 @@ import {runDraftWorklist,runResumedDraftWorklist,preflightResumedDraftWorklist} 
 import {replayArchivedOrdinaryUnmet,currentResumedEditingSample,editingWorkReceipt} from '../packages/commands/src/editorial-draft-worklist.js';
 import {verifyHistoricalResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
-import {prepareDirectReceipt,prepareResumedDirectReceipt,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt,prepareResumedDirectReceipt,prepareResumedPassHistory,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
 const now=Date.now(),ts=(offset:number)=>new Date(now+offset).toISOString(),sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const blob=(s:string)=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
 const origin='https://fixture.antonbase.com',url=origin+'/articles/resume-unit/',repo='fixture-owner/fixture-repo',siteId='fixture-site',id='synthetic-resume-task',articleId='synthetic-article';
@@ -22,7 +22,7 @@ const initial:any={id,siteId,repo,taskType:'revise',targetUrls:[url],articleIds:
   title:'Synthetic',rationale:'Synthetic test only',evidence:['Synthetic fixture only'],priority:'high',createdBy:actor};
 const create=env(Object.fromEntries(['id','siteId','repo','taskType','targetUrls','articleIds','acceptanceChecks','dedupeKey','title','rationale','evidence','priority','createdBy'].map(k=>[k,initial[k]])),initial,ts(-899000));
 const claim=(before:any,runId:string,offset:number)=>{
- const at=ts(offset),expiresAt=ts(offset+120*60000),t={...before,status:'in_progress',revision:before.revision+1,updatedAt:at,
+ const at=ts(offset),expiresAt=ts(offset+120*60000),{runId:_priorAudit,...durable}=before,t={...durable,auditRunId:'fixture-claim-audit-'+runId,recoveryRequired:false,status:'in_progress',revision:before.revision+1,updatedAt:at,
  executionClaim:{runId,actor,claimedAt:at,heartbeatAt:at,expiresAt},history:[...before.history,{event:'worker_claimed',actor,at,detail:'Claimed execution with ephemeral run '+runId+'; lease expires '+expiresAt+'.'}]};
  return env({id,expectedRevision:before.revision,actor,runId,leaseMinutes:120},t,ts(offset+100));
 };
@@ -38,7 +38,8 @@ const nativeResponse=(request:any,valueRisk:number)=>({mode:'advisory',model:'@c
 const missed=(input:any,output:any,offset:number,ready:boolean)=>{
  const response=nativeResponse(output.request,.27),native=env(output.request,response,ts(offset)),recordInput={...input,request:output.request,response};
  const old=input.currentTask,event={actor,event:'editorial_review_unmet',detail:'Synthetic unmet receipt only'},at=ts(offset+1000);
- const t={...old,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
+ const {auditRunId:_claimAudit,recoveryRequired:_recovery,runId:_priorAudit,...durable}=old;
+ const t={...durable,runId:'fixture-update-audit-'+offset,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
     executionClaim:ready?null:{...old.executionClaim,heartbeatAt:at,expiresAt:ts(offset+1000+120*60000)},history:[...old.history,{...event,at}]};
  const cas=env({id,expectedRevision:old.revision,claimRunId:old.executionClaim.runId,appendHistory:event,...(ready?{status:'ready'}:{})},t,ts(offset+1100));
  return {sampleInput:input,sampleOutput:output,native,recordInput,recordOutput:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'},recordReceivedAt:ts(offset+100),cas};
@@ -172,7 +173,7 @@ await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.ob
 await assert.rejects(prepareResumedDirectReceipt({...start,observed:{...start.observed,verifiedCandidateBlobSha:'e'.repeat(40)}}));
 async function syntheticCheckpoint(before:any,args:any){
  await new Promise(r=>setTimeout(r,10));
- const at=new Date().toISOString(),t={...before,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
+ const at=new Date().toISOString(),{auditRunId:_claimAudit,recoveryRequired:_recovery,runId:_priorAudit,...durable}=before,t={...durable,runId:'fixture-checkpoint-audit-'+at,revision:before.revision+1,updatedAt:at,gitOperationCheckpoint:args.gitOperationCheckpoint,
  executionClaim:{...before.executionClaim,heartbeatAt:at,expiresAt:new Date(Date.parse(at)+120*60000).toISOString()}};
  return env(args,t,at);
 }
@@ -191,4 +192,102 @@ assert.equal(done.resultCommitSha,merge);assert.equal(done.status,'completed');a
 await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedRequiredChecksAndReleaseConditions:false}}));
 await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedMergedCandidateBlobSha:'e'.repeat(40)}}));
 assert.throws(()=>prepareDirectReceipt({...intent,observed:{...intent.observed,authorizedFreshDirectTask:true}})); // distinct tag
+// Real ordering: the authorized worker records the typed PASS with its
+// ordinary task CAS before the first direct checkpoint. Use the returned
+// envelope, not a new native call, a guessed revision or a new task read.
+const passRequest:any=await prepareResumedPassHistory({reviewInput:record,evidence:e});
+assert.equal(passRequest.id,id);assert.equal(passRequest.expectedRevision,pending.revision);
+assert.equal(passRequest.claimRunId,pending.executionClaim.runId);
+assert.equal(passRequest.appendHistory.actor,actor);
+assert.equal(passRequest.appendHistory.event,'draft_editorial_pass_pending_release');
+const passDetail=JSON.parse(passRequest.appendHistory.detail);
+assert.equal(passDetail.valueRisk,.149);assert.equal(passDetail.claimRisk,.1);
+assert.equal(passDetail.fullSha,sample.fullSha);assert.equal(passDetail.excerptSha,sample.excerptSha);
+assert.equal(passDetail.draftRevision,record.version.revision);
+assert.equal(passDetail.nativeReceivedAt,e.live.candidate.native.receivedAt);
+const noNative=structuredClone(e);delete noNative.live.candidate.native;
+await assert.rejects(prepareResumedPassHistory({reviewInput:record,evidence:noNative}));
+await assert.rejects(prepareResumedPassHistory({reviewInput:{...record,response:{...passResponse,results:[{valueRisk:.01,claimRisk:.1}]}},evidence:e}));
+await new Promise(r=>setTimeout(r,10));
+const passAt=new Date().toISOString();
+const {auditRunId:_pendingClaimAudit,recoveryRequired:_pendingRecovery,runId:_pendingAudit,...pendingDurable}=pending;
+const passTask={...pendingDurable,runId:'fixture-pass-update-audit-'+passAt,revision:pending.revision+1,updatedAt:passAt,
+  executionClaim:{...pending.executionClaim,heartbeatAt:passAt,expiresAt:new Date(Date.parse(passAt)+120*60000).toISOString()},
+  history:[...pending.history,{...passRequest.appendHistory,at:passAt}]};
+const passReceipt=env(passRequest,passTask,passAt);
+const typedStart={...start,task:passTask,passReceipt};
+// Both real endpoint wrapper shapes are non-durable: claim returns
+// auditRunId/recoveryRequired:false; an update returns a new runId and
+// omits both claim fields. Durable executionClaim.runId must still match.
+assert.equal(Object.hasOwn(newClaim.rawResponse.structuredContent,'auditRunId'),true);
+assert.equal(newClaim.rawResponse.structuredContent.recoveryRequired,false);
+assert.equal(Object.hasOwn(pending,'auditRunId'),false);
+assert.equal(Object.hasOwn(pending,'recoveryRequired'),false);
+assert.notEqual(pending.runId,passTask.runId);
+const claimNative=nativeResponse(resumed.request,.149),claimEvidence=structuredClone(baseEvidence);
+claimEvidence.live.candidate.native=env(resumed.request,claimNative,ts(-40000));
+const claimRecord={...next.input,request:resumed.request,response:claimNative};
+const claimPassReq:any=await prepareResumedPassHistory({reviewInput:claimRecord,evidence:claimEvidence});
+const claimBefore=claimRecord.currentTask;
+const {auditRunId:_claimAudit,recoveryRequired:_claimRecovery,runId:_claimPriorAudit,...claimDurable}=claimBefore;
+const claimPassTask={...claimDurable,runId:'fixture-first-pass-update-audit',revision:claimBefore.revision+1,updatedAt:passAt,
+ executionClaim:{...claimBefore.executionClaim,heartbeatAt:passAt,expiresAt:new Date(Date.parse(passAt)+120*60000).toISOString()},
+ history:[...claimBefore.history,{...claimPassReq.appendHistory,at:passAt}]};
+const claimPassReceipt=env(claimPassReq,claimPassTask,passAt);
+const claimTypedStart={...start,reviewInput:claimRecord,evidence:claimEvidence,task:claimPassTask,passReceipt:claimPassReceipt,
+ observed:{...start.observed,verifiedCandidateBlobSha:next.input.version.revision}};
+const claimTypedStartArgs:any=await prepareResumedDirectReceipt(claimTypedStart);
+assert.equal(claimTypedStartArgs.expectedRevision,claimPassTask.revision);
+const typedStartArgs:any=await prepareResumedDirectReceipt(typedStart);
+assert.equal(typedStartArgs.expectedRevision,passTask.revision);
+assert.equal(typedStartArgs.claimRunId,passTask.executionClaim.runId);
+assert.equal(typedStartArgs.gitOperationCheckpoint.paths[0],path);
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:undefined}));
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:null}));
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,task:pending}));
+const passBad=[
+ (p:any)=>{const d=JSON.parse(p.request.appendHistory.detail);d.valueRisk=.01;p.request.appendHistory.detail=JSON.stringify(d);p.rawResponse.structuredContent.history.at(-1).detail=p.request.appendHistory.detail;},
+ (p:any)=>{const d=JSON.parse(p.request.appendHistory.detail);d.fullSha='f'.repeat(64);p.request.appendHistory.detail=JSON.stringify(d);p.rawResponse.structuredContent.history.at(-1).detail=p.request.appendHistory.detail;},
+ (p:any)=>{p.request.appendHistory.event='editorial_pass_pending_release';p.rawResponse.structuredContent.history.at(-1).event=p.request.appendHistory.event;},
+ (p:any)=>{p.request.expectedRevision--;},
+ (p:any)=>{p.request.claimRunId='foreign-run';},
+ (p:any)=>{p.request.appendHistory.actor='other-worker';p.rawResponse.structuredContent.history.at(-1).actor='other-worker';},
+ (p:any)=>{p.receivedAt=e.live.candidate.native.receivedAt;},
+ (p:any)=>{p.rawResponse.isError=true;},
+ (p:any)=>{p.rawResponse.structuredContent.revision++;},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.runId='other-run';},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.actor='other-worker';},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.expiresAt=ts(-1);},
+ (p:any)=>{p.rawResponse.structuredContent.status='ready';p.rawResponse.structuredContent.executionClaim=null;},
+ (p:any)=>{p.rawResponse.structuredContent.gitOperationCheckpoint={phase:'refused'};},
+ (p:any)=>{p.rawResponse.structuredContent.history.push({...p.rawResponse.structuredContent.history.at(-1)});},
+ (p:any)=>{p.rawResponse.structuredContent.history.push({event:'authorization_denied',actor,detail:'Synthetic refusal',at:passAt});},
+ (p:any)=>{p.rawResponse.structuredContent.recoveryRequired=true;},
+ (p:any)=>{p.rawResponse.structuredContent.targetUrls=[url+'other/'];},
+ (p:any)=>{p.rawResponse.structuredContent.acceptanceChecks=[{url,containsText:'Unrelated',internalLinks:[]}];}
+];
+for(const alter of passBad){
+ const x=structuredClone(passReceipt);alter(x);sync(x);
+ await assert.rejects(prepareResumedDirectReceipt({...typedStart,task:x.rawResponse.structuredContent,passReceipt:x}));
+}
+const brokenPass=structuredClone(passReceipt);brokenPass.rawResponse.content[0].text='{}';
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:brokenPass}));
+const typedStartReceipt=await syntheticCheckpoint(passTask,typedStartArgs),typedStarted=typedStartReceipt.rawResponse.structuredContent;
+const typedIntent={...intent,passReceipt,task:typedStarted,stageProofs:[{stage:'started',observed:typedStart.observed,receipt:typedStartReceipt}]};
+const typedIntentArgs:any=await prepareResumedDirectReceipt(typedIntent);
+assert.equal(typedIntentArgs.expectedRevision,typedStarted.revision);
+const typedIntentReceipt=await syntheticCheckpoint(typedStarted,typedIntentArgs),typedIntended=typedIntentReceipt.rawResponse.structuredContent;
+const typedFinish={...finish,passReceipt,task:typedIntended,stageProofs:[...typedIntent.stageProofs,{stage:'handoff_intent',observed:typedIntent.observed,receipt:typedIntentReceipt}]};
+const typedDone:any=await prepareResumedDirectReceipt(typedFinish);
+assert.equal(typedDone.expectedRevision,typedIntended.revision);assert.equal(typedDone.status,'completed');assert.equal(typedDone.resultCommitSha,merge);
+await assert.rejects(prepareResumedDirectReceipt({...typedFinish,passReceipt:undefined}));
+await assert.rejects(prepareResumedDirectReceipt({...typedFinish,observed:{...typedFinish.observed,verifiedRequiredChecksAndReleaseConditions:false}}));
+const badTypedChain=structuredClone(typedIntent);
+badTypedChain.stageProofs[0].receipt.rawResponse.structuredContent.history.at(-1).detail='Tampered pass';
+sync(badTypedChain.stageProofs[0].receipt);badTypedChain.task=badTypedChain.stageProofs[0].receipt.rawResponse.structuredContent;
+await assert.rejects(prepareResumedDirectReceipt(badTypedChain));
+const unknownTypedChain=structuredClone(typedIntent);
+unknownTypedChain.stageProofs[0].receipt.rawResponse.structuredContent.history.push({...unknownTypedChain.task.history.at(-1),event:'worker_operation_refused'});
+sync(unknownTypedChain.stageProofs[0].receipt);unknownTypedChain.task=unknownTypedChain.stageProofs[0].receipt.rawResponse.structuredContent;
+await assert.rejects(prepareResumedDirectReceipt(unknownTypedChain));
 console.log('Synthetic one-settled-run resume: archived proof + new live claim, iterative miss, exact native pass, dispatch/direct start+intent+merge preview, negative source/owner/refusal/claim/receipt paths. No connector or publication.');
