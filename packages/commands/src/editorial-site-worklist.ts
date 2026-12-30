@@ -5,6 +5,7 @@ import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRout
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { MIAI_MERGED_RECOVERY_ID, MIAI_MERGED_RECOVERY_EVENT, witnessedMiaiRecoveredCompletion, witnessedMiaiRecoveredReleaseAt } from './seo-miai-merged-recovery.js';
 import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
@@ -354,7 +355,7 @@ function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:stri
 // Shared exact target and receipt validator. In a complete daily cohort require
 // the registered repository too; local legacy worklist keeps its conservative
 // known-target quarantine semantics.
-function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
+function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,miaiVerifiedReleaseAt?:number):Evidence {
   const origin=new URL(site.productionUrl).origin;
   if(t.siteId!==site.id||!Array.isArray(t.targetUrls)||!t.targetUrls.length||
     (strictRepo&&(!site.repository||t.repo!==site.repository)))throw Error('task scope');
@@ -399,7 +400,12 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean):Evidence {
       validateVerifiedReleaseTasks([t],now);
       if(strictRepo)scopedKey(t.deploymentVerification.productionUrl,origin);
     }catch{return quarantine();}
-    for(const k of keys)if(!identityOnly.has(k))releases.set(k,Date.parse(t.deploymentVerification.checkedAt));
+    const reserved=t.history.some((ev:any)=>ev.event===MIAI_MERGED_RECOVERY_EVENT);
+    // Never let a later audit date from a reserved recovery become a false
+    // release observation. An incomplete exact proof is conservatively held.
+    if(reserved&&(!Number.isSafeInteger(miaiVerifiedReleaseAt)||miaiVerifiedReleaseAt!<=0||
+      miaiVerifiedReleaseAt!>Date.parse(t.deploymentVerification.checkedAt)))return quarantine(true);
+    for(const k of keys)if(!identityOnly.has(k))releases.set(k,reserved?miaiVerifiedReleaseAt!:Date.parse(t.deploymentVerification.checkedAt));
   }
   return {keys,blocked,manual,releases,valid:true};
 }
@@ -430,7 +436,7 @@ export function editorialCohortQuery(siteIds:string[],direction?:CohortOrder,lim
     (direction!==undefined&&(!['ASCENDING','DESCENDING'].includes(direction)||!siteIds.every(asciiSiteId))))throw Error('invalid cohort');
   return {structuredQuery:{from:[{collectionId:'seoTasks'}],
     where:{fieldFilter:{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:siteIds.map(stringValue=>({stringValue}))}}}},
-    select:{fields:projectionFields.map(fieldPath=>({fieldPath}))},...(direction?{orderBy:[{field:{fieldPath:'siteId'},direction}]}:{}),limit}};
+    select:{fields:EDITORIAL_SCOPE_TASK_PROJECTION.map(fieldPath=>({fieldPath}))},...(direction?{orderBy:[{field:{fieldPath:'siteId'},direction}]}:{}),limit}};
 }
 function absorb(target:Evidence,source:Evidence){
   for(const k of source.blocked)target.blocked.add(k);
@@ -442,10 +448,11 @@ const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:n
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
 type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
-  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[]};
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true};
 export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   const neutralWitnesses=new Map<string,string[]>();
+  let exactMiaiReleaseVerified=false;
   try{
     const docs=extractVerifiedReleaseDocuments(response);
     const limit=query?.structuredQuery.limit??EDITORIAL_COHORT_LIMIT;
@@ -502,7 +509,17 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
       const result=bySite.get(id)!;
       try{
         const t=decodeTask(d),evidenceTime=Math.min(Date.parse(readTime),now);
-        const e=taskEvidence(t,site,evidenceTime,true);
+        const taskId=d.name.slice(d.name.lastIndexOf('/')+1);
+        // Exact daily query/physical parent are already proved. Its 12-field
+        // projection intentionally omits articleIds; never grant ownership
+        // from it, only the same reserved verified release-time evidence.
+        const miaiAt=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&taskId===MIAI_MERGED_RECOVERY_ID&&
+          !Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
+          ?witnessedMiaiRecoveredReleaseAt({...t,id:taskId},true):null;
+        const e=taskEvidence(t,site,evidenceTime,true,miaiAt??undefined);
+        const reserved=Array.isArray(t.history)&&t.history.some((ev:any)=>ev?.event===MIAI_MERGED_RECOVERY_EVENT);
+        if(reserved&&miaiAt===null)e.valid=false; // incomplete reserved evidence cannot claim coverage
+        if(miaiAt!==null&&e.valid&&e.releases.size===t.targetUrls.length)exactMiaiReleaseVerified=true;
         absorb(result,e);
         // The exact cohort projection never requests the stored id field. Its
         // unexpected presence cannot attest a real document identity.
@@ -524,7 +541,8 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     const completeSiteIds=[...bySite].filter(([,e])=>e.valid).map(([id])=>id);
     const completeNeutralWitnesses=completeSiteIds.flatMap(id=>neutralWitnesses.get(id)??[]);
     return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,completeSiteIds,
-      ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{})};
+      ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{}),
+      ...(strictBudgetEnvelope&&exactMiaiReleaseVerified&&completeSiteIds.includes('miai-no-atode')?{miaiRecoveryVerified:true as const}:{})};
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
@@ -557,6 +575,14 @@ export function createEditorialCohortReadBudget(
         // admitted only by independently strict meter evidence from the same response.
         const strict=readEditorialCohort(confirmed.response,sites,completed,started,query,confirmed.expectedParent,true);
         const evidence=calls===1&&reservationLimit===undefined?readEditorialCohort(confirmed.response,sites,completed,started,query,direction?confirmed.expectedParent:undefined):strict;
+        // The legacy primary adapter keeps its ordinary behavior, but cannot
+        // independently authorize the reserved receipt on a malformed stream.
+        // Reuse only the already decoded strict-positive exact Miai site.
+        if(evidence!==strict&&strict.miaiRecoveryVerified&&evidence.bySite.has('miai-no-atode')){
+          const verified=strict.bySite.get('miai-no-atode');
+          if(verified?.valid){evidence.bySite.set('miai-no-atode',verified);
+            evidence.completeSiteIds=[...evidence.bySite].filter(([,e])=>e.valid).map(([id])=>id);}
+        }
         const count=strict.documentCount;
         if(strict.status==='sampled'&&Number.isSafeInteger(count)&&count!==null&&count>=0&&count<limit)
           remaining+=limit-Math.max(1,count);
@@ -658,9 +684,17 @@ export function prioritizeDailyEditorialSites<T extends {id:string}>(
 // The existing mixed feed is incomplete. Only exact positive receipts from
 // known sites may affect freshness; never count coverage or a release for an
 // identity-only binding. The caller retains recorded holds separately.
-export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now()):Evidence|null {
+export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),sourceDocument?:unknown,expectedParent?:string):Evidence|null {
   try{
-    const e=taskEvidence(t,site,now,true);
+    // Mixed feed already retains raw full documents. A normalized task alone
+    // cannot establish this reserved release; prove the exact physical ID.
+    const d=sourceDocument as any;
+    const miaiAt=d&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
+      d.name===expectedParent+'/'+MIAI_MERGED_RECOVERY_ID&&
+      (t as any)?.id===MIAI_MERGED_RECOVERY_ID
+      ?witnessedMiaiRecoveredReleaseAt({...decodeTask(d),id:MIAI_MERGED_RECOVERY_ID}):null;
+    const matched=miaiAt!==null&&witnessedMiaiRecoveredReleaseAt(t as any)===miaiAt?miaiAt:null;
+    const e=taskEvidence(t,site,now,true,matched??undefined);
     if(!e.valid)return null;
     return e;
   }catch{return null;}
@@ -789,7 +823,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   const verifiedCompletionEvents=new Set([...noWriteEvents,'worker_reclaimed','draft_editorial_pass_pending_release',
     'worker_git_handoff_intent','direct_repository_batch_merged','production_rendered_body_verified','git_operation_started',
     'delivery_push_reconciled','delivery_pr_opened','central_ci_passed','delivery_merged','deployment_verified','direct_pr_open',
-    'git_handoff_intent','production_verified','delivery_push_pending','git_checkpoint_started','git_checkpoint_handoff_intent',
+    'git_handoff_intent','production_verified','delivery_push_pending','git_checkpoint_started','git_checkpoint_handoff_intent',MIAI_MERGED_RECOVERY_EVENT,
     'delivery_failed','central_ci_target_verifier_retry','delivery_branch_push_pending','clef_native_retrospective','direct_repository_batch_pr_open']);
   const rows:OwnershipRow[]=[];let foreignCancelled=0;
   for(const {name,task:t,rawFields,evidence} of checked){
@@ -869,15 +903,17 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // a missing checkpoint, or any prior denial/review. No history prose or
     // any new claim permission is exported.
     const h=t.deliveryHandoff,v=t.deploymentVerification;
+    const miaiRecovered=witnessedMiaiRecoveredCompletion({...t,id:taskId});
     const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
+      (!t.history.some((ev:any)=>ev.event===MIAI_MERGED_RECOVERY_EVENT)||miaiRecovered)&&
       !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
       date(h.updatedAt)&&date(h.handedOffAt)&&(Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)||verifiedDirectPostMergeCheckpoint(t,cp,h,date))&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
       present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
       present('resultCommitSha')&&validField(rawFields.resultCommitSha)&&sha(t.resultCommitSha)&&
-      v?.status==='verified'&&v.deployedCommitSha===t.resultCommitSha&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
+      v?.status==='verified'&&(v.deployedCommitSha===t.resultCommitSha||miaiRecovered)&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
       evidence.keys.length>0&&evidence.keys.every(k=>evidence.releases.has(k))&&!heldTargets;
-    const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged'].includes(ev.event)?[i]:[]);
+    const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged',MIAI_MERGED_RECOVERY_EVENT].includes(ev.event)?[i]:[]);
     const startEvents=t.history.filter((ev:any)=>['git_operation_started','git_checkpoint_started','direct_repository_batch_started','worker_reclaimed'].includes(ev.event));
     const completedReceipt=verifiedCompletion&&Date.parse(cp.updatedAt)>=Date.parse(t.history[0].at)&&
       completionIndices.length===1&&Date.parse(t.history[completionIndices[0]].at)===Date.parse(t.completedAt)&&startEvents.length<=1&&startEvents.every((ev:any)=>Date.parse(ev.at)<=Date.parse(cp.updatedAt))&&
@@ -1203,6 +1239,32 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(scoredKeys.has(k))holds.add(k);
       verifiedAliasHold={...pendingAlias,target};
     }
+    // Only the exact reviewed reserved receipt, in the already complete
+    // 13-field scope with verified document parent, proves the actual current
+    // canonical deployment timestamp independently of the later audit time.
+    // Keep all competing later releases/holds and never change native scores.
+    let miaiRecoveryParent:boolean|undefined;
+    if(!wrongTarget&&!pendingAlias&&!unprovenOther&&resolveLiveAlias&&checked.length===docs.length){
+      const c=checked.find(x=>x.name.slice(x.name.lastIndexOf('/')+1)===MIAI_MERGED_RECOVERY_ID);
+      if(c&&c.evidence.valid){
+        const deploymentAt=witnessedMiaiRecoveredReleaseAt({...c.task,id:MIAI_MERGED_RECOVERY_ID});
+        if(deploymentAt!==null){
+          try{miaiRecoveryParent=proveTaskParent?.([...ids])===true;}catch{miaiRecoveryParent=false;}
+          if(miaiRecoveryParent){
+            c.evidence=taskEvidence(c.task,site,evidenceTime,false,deploymentAt);
+            // Replace only this row's conservative temporary hold using the
+            // verified complete raw scope. Keep historic/other Tasks' holds.
+            holds.clear();for(const k of e.heldScoreKeys)holds.add(k);
+            for(const k of e.manualHoldKeys)if(scoredKeys.has(k))holds.add(k);
+            releases.clear();
+            for(const entry of checked){
+              for(const k of entry.evidence.blocked)if(scoredKeys.has(k))holds.add(k);
+              for(const [k,at] of entry.evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
+            }
+          }
+        }
+      }
+    }
     reason='repair_invalid';
     const visits=raw.visits.map(v=>{
       const at=releases.get(v.key);if(!at||!v.routingObservation)return v;
@@ -1226,7 +1288,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // NOT a complete-owner count, even on an otherwise verified worklist.
     const validatedDocCount=resolveLiveAlias?checked.filter(c=>c.evidence.valid&&c.task.siteId===siteId&&c.task.repo===repository).length:0;
     try{
-      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&proveTaskParent?.([...ids])){
+      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&(miaiRecoveryParent??proveTaskParent?.([...ids]))){
         // No reclaim hints across the alias exception, as before.
         if(!pendingAlias)try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
         // The same strict 13-field projection, complete parent and single

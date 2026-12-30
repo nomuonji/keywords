@@ -1,6 +1,7 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
@@ -16,7 +17,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
 });
 import {
   activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, settledLiteralFailureAge, LITERAL_FAILURE_MAX_SKIP_MS, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
+  exactUtcInstant, legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -122,7 +123,7 @@ function listPagesProjects(): Promise<PagesProject[]> {
 
 // Use only the currently canonical deployment of a uniquely bound GitHub
 // Pages project. A historical successful deploy cannot prove the live origin.
-async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string): Promise<ProductionProof | null> {
+async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'resultCommitSha'>, productionUrl: string, explicitCompletionOnly=false): Promise<ProductionProof | null> {
   if (!cloudflareAccountId || !cloudflareApiToken || !task.resultCommitSha || !/^[a-f0-9]{40}$/.test(task.resultCommitSha)) return null;
   const hostname = new URL(productionUrl).hostname;
   const projects = await listPagesProjects();
@@ -140,7 +141,10 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   }
   const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
   const pagesDeploymentId=current.canonical_deployment?.id;
-  return {...proof,...(typeof pagesDeploymentId==='string'?{pagesDeploymentId}:{}),...(legacyPagesOrigin?{legacyPagesOrigin}:{})};
+  const completedAt=current.canonical_deployment?.latest_stage?.ended_on;
+  if(explicitCompletionOnly&&(!exactUtcInstant(completedAt)||completedAt!==proof.at))return null;
+  return {...proof,...(typeof pagesDeploymentId==='string'?{pagesDeploymentId}:{}),...(legacyPagesOrigin?{legacyPagesOrigin}:{}),
+    ...(explicitCompletionOnly&&completedAt?{pagesCompletedAt:completedAt}:{})};
 }
 
 async function readWorkersProof(path: string): Promise<unknown> {
@@ -156,7 +160,7 @@ async function readWorkersProof(path: string): Promise<unknown> {
 
 export async function productionDeployment(
   task: Pick<SeoTaskRecord, 'id' | 'repo' | 'resultCommitSha'>,
-  site: { deploymentProvider: string; productionUrl: string }
+  site: { deploymentProvider: string; productionUrl: string }, explicitCompletionOnly=false
 ): Promise<ProductionProof | null> {
   try {
     if (task.repo === FREE_CONSULT_WORKER.repo || site.productionUrl === FREE_CONSULT_WORKER.origin) {
@@ -167,7 +171,7 @@ export async function productionDeployment(
     if (site.deploymentProvider === 'cloudflare_pages') {
       // An explicitly registered Pages origin cannot be verified by an
       // unrelated GitHub deployment if Pages binding or proof is missing.
-      return await successfulPagesDeployment(task, site.productionUrl);
+      return await successfulPagesDeployment(task, site.productionUrl, explicitCompletionOnly);
     } else if (site.deploymentProvider === 'other' && task.resultCommitSha && cloudflareAccountId && cloudflareApiToken) {
       const hostname = new URL(site.productionUrl).hostname;
       const repository = task.repo;
@@ -501,6 +505,7 @@ async function verifyNewlyCompletedTasks(ids: string[]) {
   }
 }
 
+async function main() {
 if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if (!token) throw Error('Publication verifier credentials are unavailable');
   const id = publicationDispatchTarget(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf-8')));
@@ -587,3 +592,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
 } else {
   console.warn('SEO_DELIVERY_GITHUB_TOKEN missing; publication verifier idle.');
 }
+
+}
+// Importing the existing evidence helpers must not run a publication sweep.
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) await main();

@@ -266,7 +266,7 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.deepEqual(body.structuredQuery.where.fieldFilter,{field:{fieldPath:'siteId'},op:'IN',value:{arrayValue:{values:scopes.map(s=>({stringValue:s.id}))}}});
  // No extra queries, no status filter: cancelled, active and verified rows
  // must all share the exact snapshot; the existing mixed100 is still bounded.
- assert.equal(body.structuredQuery.select.fields.length,10);
+ assert.deepEqual(body.structuredQuery.select.fields.map(f=>f.fieldPath),['siteId','repo','status','targetUrls','resultCommitSha','history','gitOperationCheckpoint','deploymentVerification','executionClaim','deliveryHandoff','completedAt','acceptanceChecks']);
  assert.throws(()=>editorialCohortQuery(['a','a']));
  const at='2026-12-22T12:00:00Z',now=Date.parse(at);
  const url=scope.productionUrl+'blog/pen-care/',refusal=scope.productionUrl+'blog/refused/',active=scope.productionUrl+'blog/active/';

@@ -343,7 +343,9 @@ export async function firestoreEditorialCohortReadOnce(query:unknown,signal:Abor
   const body=query as any,q=body?.structuredQuery,filter=q?.where?.fieldFilter,values=filter?.value?.arrayValue?.values;
   const exact=(v:unknown,keys:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&
     Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-  const projection=EDITORIAL_SCOPE_TASK_PROJECTION.slice(0,10);
+  // Same document limit; two existing acceptance/time fields prove the exact
+  // reserved recovered release without conflating audit time and deployment.
+  const projection=EDITORIAL_SCOPE_TASK_PROJECTION;
   const order=q?.orderBy===undefined||Array.isArray(q.orderBy)&&q.orderBy.length===1&&
     exact(q.orderBy[0],['field','direction'])&&exact(q.orderBy[0].field,['fieldPath'])&&
     q.orderBy[0].field.fieldPath==='siteId'&&['ASCENDING','DESCENDING'].includes(q.orderBy[0].direction);
