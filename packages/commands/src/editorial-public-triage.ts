@@ -1525,6 +1525,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // from this site's already selected URLs, never across origins or runs.
     const samples:{url:string;excerpt:string;excerptSha:string;fullSha:string}[]=[],sinceReceipt:string[]=[];
     const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
+    const hintCanonicalUrls=new Set<string>();
     const fetchWindow=async(batch:string[],policy:ClefSamplePolicy,includeFull=false)=>{
       // bounded parallel public fetches, no auth headers, no redirects
       return Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
@@ -1543,7 +1544,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,policy);
           if(!body)return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           // Same already acquired canonical visible renderer/body selector; no second public fetch.
-          const full=includeFull&&fullCanonical(html,url)?publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3):null;
+          const canonicalFull=includeFull&&fullCanonical(html,url);
+          if(canonicalFull&&options.recheckHints)hintCanonicalUrls.add(url);
+          // A newly requested early revisit cannot grade a different or
+          // ambiguous canonical. Ordinary compatibility behavior is intact.
+          if(hintPriorityKeys.has(canonicalKey(url))&&!canonicalFull)return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
+          const full=canonicalFull?publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3):null;
           const completeArticle=full&&full.fullSha===body.fullSha&&createHash('sha256').update(full.excerpt).digest('hex')===full.fullSha?{...full,excerptSha:full.fullSha}:undefined;
           return {ok:true,url,...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex'),...(completeArticle?{completeArticle}:{})};
         }catch(error){
@@ -1713,7 +1719,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         // Only completed local observations and actually attempted native
         // groups can advance hint cooldown. A fetched but budget-unattempted
         // row stays immediately eligible for the next normal allocation.
-        const observeHint=(u:string,sha:string|null)=>{if(fullMode&&options.recheckHints)options.onRecheckHintObservation?.(u,sha);};
+        const observeHint=(u:string,sha:string|null)=>{if(fullMode&&options.recheckHints)options.onRecheckHintObservation?.(u,hintCanonicalUrls.has(u)?sha:null);};
         const prefix=await runStagedNativePrefix(stages,attempt,local=>{
           observeHint(local.kind==='render_miss'?local.url:local.sample.url,local.kind==='render_miss'?null:local.sample.fullSha);
           if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
