@@ -221,6 +221,18 @@ export type SeoTaskDescendantPublicationBinding = {
   sourceDigest:string;
   scopeDigest:string;
 };
+/** One exact reviewed historical post-publication audit; not a Clef receipt. */
+export type SeoTaskNoEditPublicationBinding={
+  version:1;
+  mode:'reviewed_no_edit_ownership';
+  observedAt:string;
+  observedDeploymentSha:string;
+  pagesDeploymentId:string;
+  deployedAt:string;
+  defaultBranch:'main';
+  defaultHeadSha:string;
+  scopeDigest:string;
+};
 export type SeoTaskDeploymentVerification = {
   status: SeoTaskDeploymentVerificationStatus;
   checkedAt: string | null;
@@ -229,6 +241,7 @@ export type SeoTaskDeploymentVerification = {
   detail: string;
   legacyPagesAliasBinding?: SeoTaskLegacyPagesAliasBinding | null;
   descendantPublicationBinding?: SeoTaskDescendantPublicationBinding | null;
+  noEditPublicationBinding?: SeoTaskNoEditPublicationBinding | null;
 };
 
 export type SeoTaskExecutionClaim = {
