@@ -260,3 +260,183 @@ assert.equal(b.taskOwnershipSnapshot?.rows[0]?.protectedScope,false);
 assert.notEqual(bad.taskOwnershipSnapshot?.rows[0]?.priorOperationUnresolved,false);
 assert.equal(a.activeReviewQueue.length,b.activeReviewQueue.length);
 console.log('Verified descendant ownership receipt regression passed.');
+
+// Exact old 20-URL Task scope from the reviewed case; this private-data-free
+// fixture intentionally omits the producer's evidence lines. The actual
+// pre-image additionally requires the independently observed full hash.
+import {descendantDigest,JOBWORLD_NO_EDIT_ID,JOBWORLD_NO_EDIT_SHA,JOBWORLD_NO_EDIT_DEPLOYMENT,JOBWORLD_NO_EDIT_DEPLOYED_AT,JOBWORLD_NO_EDIT_INTRO_TITLE,exactJobWorldNoEditCandidate,bindJobWorldNoEditObservation,witnessedJobWorldNoEdit,exactJobWorldNoEditOwnershipRow,noEditIntroduction,noEditIntroductionCommit,type NoEditObservation} from '../packages/commands/src/seo-descendant-publication.js';
+import {editorialMixedTaskEvidence,readEditorialCohort,editorialCohortQuery} from '../packages/commands/src/editorial-site-worklist.js';
+import {EDITORIAL_SCOPE_TASK_PROJECTION} from '../packages/db/src/firestore.js';
+import {ownedScope} from '../packages/commands/src/editorial-resume-evidence.js';
+const auditScope:any={
+  "id": "my46-pubverify-job-world-20261230",
+  "siteId": "wiki-job-world",
+  "repo": "nomuonji/job-world",
+  "status": "completed",
+  "resultCommitSha": "9515b7afbf87cb4abc020d8999ad2352bd6e564a",
+  "completedAt": "2026-12-30T10:40:51.041Z",
+  "articleIds": [],
+  "targetUrls": [
+    "https://job.antonbase.com/jobs/hair-stylist",
+    "https://job.antonbase.com/jobs/career-counselor",
+    "https://job.antonbase.com/jobs/harbor-pilot",
+    "https://job.antonbase.com/jobs/manga-assistant",
+    "https://job.antonbase.com/jobs/kimono-dresser",
+    "https://job.antonbase.com/jobs/perfumer",
+    "https://job.antonbase.com/jobs/nail-artist",
+    "https://job.antonbase.com/jobs/tattoo-artist",
+    "https://job.antonbase.com/jobs/taxonomist",
+    "https://job.antonbase.com/jobs/data-center-technician",
+    "https://job.antonbase.com/jobs/jockey",
+    "https://job.antonbase.com/jobs/bread-baker",
+    "https://job.antonbase.com/jobs/golf-greenkeeper",
+    "https://job.antonbase.com/jobs/mushroom-forager",
+    "https://job.antonbase.com/jobs/cheese-maker",
+    "https://job.antonbase.com/jobs/fossil-preparator",
+    "https://job.antonbase.com/jobs/cultural-property-restorer",
+    "https://job.antonbase.com/jobs/tea-master",
+    "https://job.antonbase.com/jobs/document-conservator",
+    "https://job.antonbase.com/jobs/pearl-culturist"
+  ],
+  "acceptanceChecks": [],
+  "history": [
+    {
+      "actor": "my46-recovery",
+      "event": "ready",
+      "detail": "Evidence-backed SEO task recorded in Sites Operator for later implementation; no GitHub Issue required.",
+      "at": "2026-12-30T10:40:42.668Z"
+    },
+    {
+      "actor": "my46-recovery",
+      "event": "worker_claimed",
+      "detail": "Claimed execution with ephemeral run my46-jobworld-verify-20261230T1035Z; lease expires 2026-12-30T11:10:47.813Z.",
+      "at": "2026-12-30T10:40:47.813Z"
+    },
+    {
+      "actor": "my46-recovery",
+      "event": "post_publication_verification_completed",
+      "detail": "MY-46 JobWorld 公開後検証。実 PR/merge、本番成功、対象レコードと全文 SHA を照合。Git 変更なし。",
+      "at": "2026-12-30T10:40:51.041Z"
+    }
+  ],
+  "executionClaim": null,
+  "gitOperationCheckpoint": null,
+  "deliveryHandoff": {
+    "updatedAt": null,
+    "prUrl": null,
+    "branch": null,
+    "handedOffAt": null,
+    "prNumber": null,
+    "validationSummary": "",
+    "baseSha": null,
+    "state": "none",
+    "headSha": null,
+    "lastError": ""
+  },
+  "deploymentVerification": {
+    "detail": "Cloudflare Pages 693615cb-ca32-4551-9c57-33c200261997 success; main 9515b7afbf87cb4abc020d8999ad2352bd6e564a。20 URL の HTTP/canonical/robots/全文 SHA とスコア記録を照合。PR 時点と本番の対象 JSON レコード一致。Git 変更なし。",
+    "status": "verified",
+    "checkedAt": "2026-12-30T10:40:49.661Z",
+    "productionUrl": "https://job.antonbase.com/",
+    "deployedCommitSha": "9515b7afbf87cb4abc020d8999ad2352bd6e564a"
+  }
+};
+const auditedScopeSha='6cd321f06166b3755c06bba51c6318607721f642e6589ccdf796e9e3d3d28c87';
+assert.equal(descendantDigest(auditScope),auditedScopeSha);
+const auditNow=Date.parse('2026-12-30T10:55:00.000Z'),auditRead='2026-12-30T10:50:00.000Z';
+const auditObservation:NoEditObservation={version:1,mode:'reviewed_no_edit_ownership',observedAt:'2026-12-30T10:45:00.000Z',
+ observedDeploymentSha:JOBWORLD_NO_EDIT_SHA,pagesDeploymentId:JOBWORLD_NO_EDIT_DEPLOYMENT,deployedAt:JOBWORLD_NO_EDIT_DEPLOYED_AT,
+ defaultBranch:'main',defaultHeadSha:JOBWORLD_NO_EDIT_SHA};
+const auditProof={...auditObservation,scopeDigest:descendantDigest({taskScopeSha:auditedScopeSha,observation:auditObservation})};
+const auditFixture={...auditScope,revision:3,updatedAt:auditScope.completedAt,createdAt:auditScope.history[0].at,
+ taskType:'technical',createdBy:'my46-recovery',dedupeKey:'my46-published-verification:job-world:20261230',evaluation:null,
+ gitOperationCheckpointRequired:true,evidence:['not the protected actual evidence']};
+assert.equal(exactJobWorldNoEditCandidate(auditFixture),false); // no caller-created provenance
+assert.equal(bindJobWorldNoEditObservation({...auditFixture,revision:4},auditObservation,auditNow),null);
+const audited={...auditScope,deploymentVerification:{...auditScope.deploymentVerification,noEditPublicationBinding:auditProof}};
+assert.deepEqual(witnessedJobWorldNoEdit(audited,auditNow),auditProof);
+assert.equal(witnessedJobWorldNoEdit(auditScope,auditNow),null);
+for(const t of [
+ {...audited,id:'other'}, {...audited,repo:'nomuonji/other'}, {...audited,status:'in_progress'},
+ {...audited,articleIds:['wrong-id']}, {...audited,targetUrls:audited.targetUrls.slice(1)},
+ {...audited,targetUrls:[...audited.targetUrls].reverse()}, {...audited,executionClaim:{actor:'other'}},
+ {...audited,history:[...audited.history,{event:'authorization_denied',actor:'other',detail:'denied',at:auditRead}]},
+ {...audited,history:[...audited.history,{event:'unknown',actor:'other',detail:'unknown',at:auditRead}]},
+ {...audited,gitOperationCheckpoint:{phase:'started'}},
+ {...audited,deliveryHandoff:{...audited.deliveryHandoff,state:'merged'}},
+ {...audited,deploymentVerification:{...audited.deploymentVerification,checkedAt:auditRead}},
+ {...audited,deploymentVerification:{...audited.deploymentVerification,noEditPublicationBinding:{...auditProof,deployedAt:auditRead}}},
+ {...audited,deploymentVerification:{...audited.deploymentVerification,noEditPublicationBinding:{...auditProof,scopeDigest:'0'.repeat(64)}}}
+])assert.equal(witnessedJobWorldNoEdit(t,auditNow),null);
+const {articleIds:_auditArticleIds,...auditProjection}=audited;
+assert.deepEqual(witnessedJobWorldNoEdit(auditProjection,auditNow,true),auditProof);
+assert.equal(witnessedJobWorldNoEdit(auditProjection,auditNow),null);
+assert.equal(witnessedJobWorldNoEdit(audited,auditNow,true),null);
+await assert.rejects(()=>seoTaskUpdate({id:JOBWORLD_NO_EDIT_ID,expectedRevision:3,noEditPublicationBinding:auditProof}),/unrecognized/i);
+await assert.rejects(()=>seoTaskUpdate({id:JOBWORLD_NO_EDIT_ID,expectedRevision:3,deploymentVerification:{status:'verified',noEditPublicationBinding:auditProof}}),/unrecognized/i);
+
+const auditOrigin='https://job.antonbase.com/',auditUrl=auditScope.targetUrls[0],auditSite={id:auditScope.siteId,repository:auditScope.repo,productionUrl:auditOrigin},
+ auditParent='projects/p/databases/(default)/documents/seoTasks',auditName=auditParent+'/'+JOBWORLD_NO_EDIT_ID;
+const auditOldAt='2026-12-30T10:00:00.000Z',auditCaptured='2026-12-30T10:05:00.000Z';
+const auditRaw:any={...raw,capturedAt:auditCaptured,
+ queue:[{url:auditUrl,observedAt:auditOldAt,excerptSha:score,valueRisk:.5619,claimRisk:.1634,bodyExtractorVersion:'job-world-profile-v1'}],
+ visits:[{key:canonicalKey(auditUrl),at:auditOldAt,scoredAt:auditOldAt,fullSha:score,excerptSha:score,valueRisk:.5619,claimRisk:.1634,scoreRubricVersion:'reader-value-v3',bodyExtractorVersion:'job-world-profile-v1',routingObservation:{inventorySeenAt:auditCaptured}}],
+ queueRouting:{...raw.queueRouting,capturedAt:auditCaptured}};
+const auditDoc=(t:any,projection:readonly string[]=EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION,id=false)=>{
+ const fields=Object.fromEntries(projection.map(k=>[k,field(t[k])]));
+ if(id)fields.id=field(JOBWORLD_NO_EDIT_ID);
+ return {name:auditName,fields};
+};
+const auditScoped=(t:any,parent=true,id=false)=>siteEditorialWorklist(auditScope.siteId,auditOrigin,auditRaw,
+ async()=>[{document:auditDoc(t,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION,id),readTime:auditRead}],auditNow,auditScope.repo,async()=>null,names=>parent&&names.every(n=>n===auditName));
+const auditBefore:any=await auditScoped(auditScope),auditAfter:any=await auditScoped(audited);
+assert.ok(auditBefore.taskOwnershipSnapshot?.rows[0]?.protectedScope);
+const nonOwner=auditAfter.taskOwnershipSnapshot?.rows[0];
+assert.equal(nonOwner?.protectedScope,false);
+assert.equal(nonOwner?.requiresPathProof,false);
+assert.equal(nonOwner?.priorOperationUnresolved,false);
+assert.deepEqual(nonOwner?.reviewedNoEditOwnership,auditProof);
+assert.equal(auditBefore.scopedRepairQueue.counts.recheck,1);
+assert.equal(auditAfter.scopedRepairQueue.counts.clefPassCurrent,0);
+assert.equal(auditAfter.activeReviewQueue.length,1);
+assert.equal((await auditScoped(audited,false) as any).taskOwnershipSnapshot,undefined);
+assert.equal((await auditScoped(audited,true,true) as any).taskOwnershipSnapshot?.rows[0]?.protectedScope,true);
+assert.equal(exactJobWorldNoEditOwnershipRow(nonOwner,auditSite.id,auditSite.repository,auditNow),true);
+for(const r of [
+ {...nonOwner,taskId:'another'}, {...nonOwner,protectedScope:true}, {...nonOwner,recordedRefusal:true},
+ {...nonOwner,articleIds:['unexpected']}, {...nonOwner,checkpoint:{state:'recorded'}}, {...nonOwner,targetUrls:[auditUrl]},
+ {...nonOwner,reviewedNoEditOwnership:undefined}
+])assert.equal(exactJobWorldNoEditOwnershipRow(r,auditSite.id,auditSite.repository,auditNow),false);
+const auditMixed=editorialMixedTaskEvidence(audited,auditSite,auditNow,auditDoc(audited),auditParent);
+assert.equal(auditMixed?.releases.get(canonicalKey(auditUrl)),Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+const auditDaily=readEditorialCohort([{document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead}],
+ [auditSite],auditNow,Date.parse(auditRead),editorialCohortQuery([auditSite.id]),auditParent,true);
+assert.equal(auditDaily.bySite.get(auditSite.id)?.releases.get(canonicalKey(auditUrl)),Date.parse(JOBWORLD_NO_EDIT_DEPLOYED_AT));
+assert.equal(readEditorialCohort([{document:auditDoc(audited,EDITORIAL_SCOPE_TASK_PROJECTION),readTime:auditRead}],
+ [auditSite],auditNow,Date.parse(auditRead),editorialCohortQuery([auditSite.id]),'projects/foreign/databases/(default)/documents/seoTasks',true).status,'unavailable');
+// The genuine non-owning audit row no longer blocks a fresh/settled task on
+// its own exact URL or a different URL. Every other ambiguous/colliding row
+// (including another technical-looking zero-ID record) still blocks.
+for(const canonicalUrl of [auditUrl,auditOrigin+'jobs/another-job']){
+ const src:any={siteId:auditSite.id,repository:auditScope.repo,origin:new URL(auditOrigin).origin,canonicalUrl,path:'src/data/jobs.json'};
+ const current:any={id:'genuine-ready-revision',articleIds:['article-current'],targetUrls:[canonicalUrl]};
+ const readyRow={...nonOwner,taskId:current.id,status:'ready',articleIds:current.articleIds,targetUrls:current.targetUrls,reviewedNoEditOwnership:undefined,
+  protectedScope:true,requiresPathProof:true,requiresIdentityProof:true};
+ const ownerScope:any={snapshot:{...auditAfter.taskOwnershipSnapshot,taskCount:2,rows:[nonOwner,readyRow]},knownOwnedPaths:[],
+  ownershipScopeInspected:true,pathAndIdentityProofComplete:true,registryConfirmed:true,noConflictingRefOrPr:true,exactCurrentInventoryObserved:true};
+ assert.equal(ownedScope(src,current,ownerScope,true,auditNow),true);
+ for(const r of [{...nonOwner,taskId:'fake'}, {...nonOwner,reviewedNoEditOwnership:undefined}, {...nonOwner,recordedRefusal:true}]){
+  assert.equal(ownedScope(src,current,{...ownerScope,snapshot:{...ownerScope.snapshot,rows:[r,readyRow]}},true,auditNow),false);
+ }
+ assert.equal(ownedScope(src,current,{...ownerScope,snapshot:{...ownerScope.snapshot,taskCount:3,rows:[nonOwner,nonOwner,readyRow]}},true,auditNow),false);
+ assert.equal(ownedScope(src,current,{...ownerScope,noConflictingRefOrPr:false},true,auditNow),false);
+}
+const jobEvent={...event,head_commit:{id:after,message:JOBWORLD_NO_EDIT_INTRO_TITLE}};
+const jobIntro=noEditIntroduction(jobEvent)!;
+assert.deepEqual(jobIntro,{sha:after,before});
+const jobFiles=['packages/commands/src/seo-descendant-publication.ts','packages/db/src/site-operations-schema.ts','packages/commands/src/remote-site-operations.ts',
+ 'scripts/seo-publication-verifier.ts','scripts/seo-delivery-controller.ts','packages/commands/src/editorial-site-worklist.ts','packages/commands/src/editorial-resume-evidence.ts','scripts/seo-descendant-publication-smoke.ts']
+ .map(filename=>({filename,status:'modified',sha:'c'.repeat(40)}));
+assert.equal(noEditIntroductionCommit(jobIntro,{...metadata,files:jobFiles}),true);
+assert.equal(noEditIntroductionCommit(jobIntro,{...metadata,files:jobFiles.slice(1)}),false);
+console.log('Reviewed exact Job World no-edit ownership: scope, old provider timestamp, unchanged score, same/different URL resume, forged and foreign negatives passed.');
