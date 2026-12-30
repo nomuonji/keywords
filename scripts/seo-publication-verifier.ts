@@ -1,6 +1,7 @@
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { FREE_CONSULT_WORKER, freeConsultWorkerProduction } from './seo-worker-publication-evidence.js';
 import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import {
   seoTaskList, seoTaskGet, seoTaskUpdate, siteRegistryGet, siteRegistryList,
   optimizationEventList, optimizationEventUpdate
@@ -501,6 +502,7 @@ async function verifyNewlyCompletedTasks(ids: string[]) {
   }
 }
 
+async function main() {
 if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
   if (!token) throw Error('Publication verifier credentials are unavailable');
   const id = publicationDispatchTarget(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH ?? '', 'utf-8')));
@@ -587,3 +589,7 @@ if (process.env.SEO_PUBLICATION_EXACT_DISPATCH === '1') {
 } else {
   console.warn('SEO_DELIVERY_GITHUB_TOKEN missing; publication verifier idle.');
 }
+
+}
+// Importing the existing evidence helpers must not run a publication sweep.
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) await main();

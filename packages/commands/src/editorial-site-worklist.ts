@@ -5,6 +5,7 @@ import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, readEditorialRepairRout
 import { extractVerifiedReleaseDocuments, validateVerifiedReleaseTasks } from './editorial-release-lookup.js';
 import { verifiedLegacyPagesTargets } from './editorial-legacy-pages-binding.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { MIAI_MERGED_RECOVERY_ID, MIAI_MERGED_RECOVERY_EVENT, witnessedMiaiRecoveredCompletion, witnessedMiaiRecoveredReleaseAt } from './seo-miai-merged-recovery.js';
 import { CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 
@@ -789,7 +790,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
   const verifiedCompletionEvents=new Set([...noWriteEvents,'worker_reclaimed','draft_editorial_pass_pending_release',
     'worker_git_handoff_intent','direct_repository_batch_merged','production_rendered_body_verified','git_operation_started',
     'delivery_push_reconciled','delivery_pr_opened','central_ci_passed','delivery_merged','deployment_verified','direct_pr_open',
-    'git_handoff_intent','production_verified','delivery_push_pending','git_checkpoint_started','git_checkpoint_handoff_intent',
+    'git_handoff_intent','production_verified','delivery_push_pending','git_checkpoint_started','git_checkpoint_handoff_intent',MIAI_MERGED_RECOVERY_EVENT,
     'delivery_failed','central_ci_target_verifier_retry','delivery_branch_push_pending','clef_native_retrospective','direct_repository_batch_pr_open']);
   const rows:OwnershipRow[]=[];let foreignCancelled=0;
   for(const {name,task:t,rawFields,evidence} of checked){
@@ -869,15 +870,17 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // a missing checkpoint, or any prior denial/review. No history prose or
     // any new claim permission is exported.
     const h=t.deliveryHandoff,v=t.deploymentVerification;
+    const miaiRecovered=witnessedMiaiRecoveredCompletion({...t,id:taskId});
     const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
+      (!t.history.some((ev:any)=>ev.event===MIAI_MERGED_RECOVERY_EVENT)||miaiRecovered)&&
       !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
       date(h.updatedAt)&&date(h.handedOffAt)&&(Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)||verifiedDirectPostMergeCheckpoint(t,cp,h,date))&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
       present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
       present('resultCommitSha')&&validField(rawFields.resultCommitSha)&&sha(t.resultCommitSha)&&
-      v?.status==='verified'&&v.deployedCommitSha===t.resultCommitSha&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
+      v?.status==='verified'&&(v.deployedCommitSha===t.resultCommitSha||miaiRecovered)&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
       evidence.keys.length>0&&evidence.keys.every(k=>evidence.releases.has(k))&&!heldTargets;
-    const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged'].includes(ev.event)?[i]:[]);
+    const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged',MIAI_MERGED_RECOVERY_EVENT].includes(ev.event)?[i]:[]);
     const startEvents=t.history.filter((ev:any)=>['git_operation_started','git_checkpoint_started','direct_repository_batch_started','worker_reclaimed'].includes(ev.event));
     const completedReceipt=verifiedCompletion&&Date.parse(cp.updatedAt)>=Date.parse(t.history[0].at)&&
       completionIndices.length===1&&Date.parse(t.history[completionIndices[0]].at)===Date.parse(t.completedAt)&&startEvents.length<=1&&startEvents.every((ev:any)=>Date.parse(ev.at)<=Date.parse(cp.updatedAt))&&
@@ -1203,6 +1206,26 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(scoredKeys.has(k))holds.add(k);
       verifiedAliasHold={...pendingAlias,target};
     }
+    // Only the exact reviewed reserved receipt, in the already complete
+    // 13-field scope with verified document parent, proves the actual current
+    // canonical deployment timestamp independently of the later audit time.
+    // Keep all competing later releases/holds and never change native scores.
+    let miaiRecoveryParent:boolean|undefined;
+    if(!wrongTarget&&!pendingAlias&&!unprovenOther&&resolveLiveAlias&&checked.length===docs.length){
+      const c=checked.find(x=>x.name.slice(x.name.lastIndexOf('/')+1)===MIAI_MERGED_RECOVERY_ID);
+      if(c&&c.evidence.valid&&c.evidence.releases.size===c.task.targetUrls.length){
+        const deploymentAt=witnessedMiaiRecoveredReleaseAt({...c.task,id:MIAI_MERGED_RECOVERY_ID});
+        if(deploymentAt!==null){
+          try{miaiRecoveryParent=proveTaskParent?.([...ids])===true;}catch{miaiRecoveryParent=false;}
+          if(miaiRecoveryParent){
+            for(const k of c.evidence.releases.keys())c.evidence.releases.set(k,deploymentAt);
+            releases.clear();
+            for(const entry of checked)for(const [k,at] of entry.evidence.releases)
+              releases.set(k,Math.max(releases.get(k)??0,at));
+          }
+        }
+      }
+    }
     reason='repair_invalid';
     const visits=raw.visits.map(v=>{
       const at=releases.get(v.key);if(!at||!v.routingObservation)return v;
@@ -1226,7 +1249,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // NOT a complete-owner count, even on an otherwise verified worklist.
     const validatedDocCount=resolveLiveAlias?checked.filter(c=>c.evidence.valid&&c.task.siteId===siteId&&c.task.repo===repository).length:0;
     try{
-      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&proveTaskParent?.([...ids])){
+      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&(miaiRecoveryParent??proveTaskParent?.([...ids]))){
         // No reclaim hints across the alias exception, as before.
         if(!pendingAlias)try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
         // The same strict 13-field projection, complete parent and single

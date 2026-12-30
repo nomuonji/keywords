@@ -1,7 +1,8 @@
 import {selectDeliverySite} from './seo-delivery-site-selection.js';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import {
   seoTaskGet,
+  reconcileExactMiaiMergedRecovery,
   seoTaskList,
   seoTaskUpdate,
   siteRegistryList,
@@ -9,6 +10,7 @@ import {
 } from '../packages/commands/src/remote-site-operations.js';
 import type { SeoTaskDeliveryHandoff, SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 import { seoDeliveryMergePayload } from '../packages/commands/src/seo-delivery-merge.js';
+import { MIAI_MERGED_RECOVERY_ID, exactMiaiRecoveryCandidate, miaiRecoveryIntroduction } from '../packages/commands/src/seo-miai-merged-recovery.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { requiresEditorialReview, editorialMergeDecision, type EditorialReview, type EditorialFile } from './seo-editorial-merge-gate.js';
 import { preparedRefWriteRequest } from '../packages/commands/src/seo-handoff-admission.js';
@@ -1085,6 +1087,28 @@ async function main() {
   // idle cron now performs one status query rather than scanning every site.
   const recoveryBudget = recoveryAttemptBudget(maxTasks,Date.now());
   const initialInProgress = (await seoTaskList({ status: 'in_progress', limit: 100 })).items;
+  // One reviewed exact historical case, only on this code introduction's
+  // already existing push run. The event is a wake hint, not authorization.
+  // Reuse the scoped first snapshot or, if it lacks the exact ID, permit one
+  // exact point read inside the verifier. No additional global query/poll.
+  let miaiIntro=false;
+  if(!dryRun&&process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH){
+    try{miaiIntro=miaiRecoveryIntroduction(JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')));}catch{/* fail closed */}
+  }
+  if(miaiIntro){
+    const known=initialInProgress.find(task=>task.id===MIAI_MERGED_RECOVERY_ID);
+    if(!known||exactMiaiRecoveryCandidate(known)){
+      try {
+        const settled=await reconcileExactMiaiMergedRecovery(MIAI_MERGED_RECOVERY_ID,known?.revision??4);
+        if(settled)console.log('Exact already-merged Miai Task settled with verified publication; no Clef score changed.');
+        else console.log('Exact Miai recovery evidence unavailable or changed; prior owner retained.');
+      } catch(error) {
+        if(firestoreRateLimited(error))throw error;
+        // No fallback transport or repeated recovery after a failed observation.
+        console.warn('Exact Miai historical recovery not settled: '+(error instanceof Error?error.message:'unknown'));
+      }
+    }
+  }
 
   // Keep the exact Task records returned by the initial read. Reusing the
   // reconciliation return value avoids another global Firestore status scan.
