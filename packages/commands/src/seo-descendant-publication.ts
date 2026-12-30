@@ -24,7 +24,7 @@ export const descendantInstant=(raw:unknown):number=>{
  const normalized=m[1]+'.'+(m[2]??'').padEnd(3,'0').slice(0,3)+'Z',at=Date.parse(normalized);
  return Number.isFinite(at)&&new Date(at).toISOString()===normalized?at:NaN;
 };
-const scopeOrigin=(u:unknown):string|null=>{try{if(typeof u!=='string')return null;const x=new URL(u);return x.href===u&&x.protocol==='https:'&&!x.username&&!x.password&&!x.search&&!x.hash&&x.pathname==='/'?x.origin:null;}catch{return null;}};
+const scopeOrigin=(u:unknown):string|null=>{try{if(typeof u!=='string')return null;const x=new URL(u);return x.href===u&&x.protocol==='https:'&&!x.port&&!x.username&&!x.password&&!x.search&&!x.hash&&x.pathname==='/'?x.origin:null;}catch{return null;}};
 const target=(u:unknown,origin:string):string|null=>{try{if(typeof u!=='string'||/%|[?#]/.test(u))return null;const x=new URL(u);return x.href===u&&x.origin===origin&&!x.username&&!x.password&&x.pathname!=='/'&&!x.pathname.startsWith('//')?x.pathname.replace(/\/+$/,''):null;}catch{return null;}};
 
 // The same Git compare HTTP response already used for ancestry must be
@@ -33,6 +33,8 @@ const target=(u:unknown,origin:string):string|null=>{try{if(typeof u!=='string'|
 export function completeDescendantPaths(raw:unknown,base:string,head:string):string[]|null{
  if(!obj(raw)||!sha(base)||!sha(head)||base===head||raw.status!=='ahead'||!Number.isSafeInteger(raw.ahead_by)||raw.ahead_by<=0||raw.behind_by!==0||
   raw.base_commit?.sha!==base||raw.merge_base_commit?.sha!==base||!Array.isArray(raw.commits)||!raw.commits.length||
+  !Number.isSafeInteger(raw.total_commits)||raw.total_commits!==raw.ahead_by||raw.commits.length!==raw.ahead_by||raw.commits.length>=250||
+  raw.commits.some((x:any)=>!obj(x)||!sha(x.sha)||x.sha===base)||new Set(raw.commits.map((x:any)=>x.sha)).size!==raw.commits.length||
   raw.commits.at(-1)?.sha!==head||!Array.isArray(raw.files)||raw.files.length>=300)return null;
  const files:string[]=[];
  for(const f of raw.files){

@@ -141,13 +141,16 @@ const row={
 const blobs=["57e80d237e499f8f60f726a802a5a96db4c79cb2","23418a549338b9a12c2515d654ce805811c27f54","800b534a0154ec3885f247a57e0c34fb3a9282e4"];
 const now=Date.parse('2026-12-30T09:10:00.000Z');
 const result=old.resultCommitSha,observed='979e725714a5179a6b6068b6f2f28ddfac103a0e';
-const relation={status:'ahead',ahead_by:3,behind_by:0,base_commit:{sha:result},merge_base_commit:{sha:result},commits:[{sha:observed}],files:[{filename:'src/content/blog/other.md',status:'modified'}]};
+const relation={status:'ahead',ahead_by:3,behind_by:0,total_commits:3,base_commit:{sha:result},merge_base_commit:{sha:result},commits:[{sha:'d'.repeat(40)},{sha:'e'.repeat(40)},{sha:observed}],files:[{filename:'src/content/blog/other.md',status:'modified'}]};
 assert.deepEqual(completeDescendantPaths(relation,result,observed),['src/content/blog/other.md']);
 assert.equal(descendantScopeUnchanged(old.gitOperationCheckpoint.paths,completeDescendantPaths(relation,result,observed)),true);
 for(const x of [
  {...relation,status:'diverged'}, {...relation,behind_by:1}, {...relation,ahead_by:0},
  {...relation,base_commit:{sha:'a'.repeat(40)}}, {...relation,merge_base_commit:{sha:'b'.repeat(40)}},
- {...relation,commits:[{sha:'c'.repeat(40)}]}, {...relation,commits:[]}, {...relation,files:undefined},
+ {...relation,commits:[{sha:'c'.repeat(40)}]}, {...relation,commits:[]}, {...relation,commits:[{sha:observed}]},
+ {...relation,total_commits:4}, {...relation,total_commits:undefined}, {...relation,commits:[{sha:'bad'},relation.commits[1],relation.commits[2]]},
+ {...relation,commits:[relation.commits[0],relation.commits[0],relation.commits[2]]},
+ {...relation,ahead_by:250,total_commits:250,commits:Array.from({length:250},(_,i)=>({sha:i===249?observed:i.toString(16).padStart(40,'0')}))}, {...relation,files:undefined},
  {...relation,files:[{filename:'x',status:'renamed',previous_filename:'src/data/worstEncounters.json'}]},
  {...relation,files:[{filename:'../x',status:'modified'}]},
  {...relation,files:[{filename:'x',status:'modified'},{filename:'x',status:'added'}]},
@@ -166,6 +169,7 @@ for(const p of [{...pr,merged:false},{...pr,merge_commit_sha:'a'.repeat(40)},{..
 assert.equal(descendantPrScope(old,pr,[{filename:'other',status:'modified'}],'main'),false);
 assert.equal(descendantPrScope(old,pr,[{filename:cp.paths[0],status:'renamed'}],'main'),false);
 assert.equal(descendantCandidate(old,'https://miai.antonbase.com/'),true);
+assert.equal(descendantCandidate({...old,deploymentVerification:{...old.deploymentVerification,productionUrl:'https://miai.antonbase.com:8443/'},targetUrls:['https://miai.antonbase.com:8443/deai-wa-saiaku/improv-day/'],acceptanceChecks:[{...old.acceptanceChecks[0],url:'https://miai.antonbase.com:8443/deai-wa-saiaku/improv-day/'}]},'https://miai.antonbase.com:8443/'),false);
 assert.equal(exactImprovHistoricalCandidate(old),true);
 assert.equal(exactImprovHistoricalCandidate({...old,revision:11}),false);
 assert.equal(exactImprovHistoricalCandidate({...old,executionSummary:old.executionSummary+' changed'}),false);
