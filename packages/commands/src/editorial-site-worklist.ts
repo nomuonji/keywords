@@ -710,6 +710,38 @@ type UnstartedAliasHold={name:string;task:any;rawFields:Record<string,unknown>;s
 // the normal scoped queue. Export that row as *protected* provenance, not
 // as ordinary source ownership or a new release/claim. Preserve the actual
 // persisted source and the separately proved current canonical identity.
+// A historical direct merge records the real PR merge instant in handedOffAt,
+// then the Worker persists the handed_off checkpoint and server completion.
+// Accept this opposite order only for the explicit old direct receipt shape;
+// it is completed-path diagnostic evidence, never a new claim or release.
+function verifiedDirectPostMergeCheckpoint(t:any,cp:any,h:any,date:(v:unknown)=>v is string):boolean {
+  if(cp?.phase!=='handed_off'||h?.state!=='merged'||typeof cp.detail!=='string'||
+    !cp.detail.startsWith('Direct-Repo-Batch: v1\n')||h.validationSummary!==cp.detail||
+    !date(cp.updatedAt)||!date(h.handedOffAt)||!date(h.updatedAt)||!date(t.completedAt)||
+    h.updatedAt!==t.completedAt||
+    !(Date.parse(h.handedOffAt)<Date.parse(cp.updatedAt)&&Date.parse(cp.updatedAt)<=Date.parse(h.updatedAt)))return false;
+  const history=t.history;
+  // This is the old direct complete shape only, not a way to adopt a
+  // reclaimed, interrupted or otherwise ambiguous operation. Current
+  // direct receipts with the original timestamp order use the old lane.
+  const prefixEvents=['ready','worker_claimed','git_checkpoint_started','git_checkpoint_handoff_intent','direct_repository_batch_merged'];
+  if(t.repo==='nomuonji/moteru-lab'||!Array.isArray(history)||history.length<5||
+    prefixEvents.some((event,n)=>history[n]?.event!==event)||
+    history.slice(5).some((e:any)=>!['production_rendered_body_verified','deployment_verified','production_verified','clef_native_retrospective'].includes(e?.event)))return false;
+  const [,c,a,i,m]=history,actor=c?.actor;
+  if(typeof actor!=='string'||!actor.trim()||[a,i,m].some(e=>e?.actor!==actor)||
+    ![c,a,i,m].every(e=>date(e?.at))||
+    !(Date.parse(c.at)<=Date.parse(a.at)&&Date.parse(a.at)<=Date.parse(i.at)&&Date.parse(i.at)<=Date.parse(h.handedOffAt))||
+    m.at!==t.completedAt||typeof cp.runId!=='string'||cp.runId.trim()!==cp.runId||cp.runId.length<8||cp.runId.length>120||typeof c.detail!=='string')return false;
+  // Only the exact server-generated claim event grammar is used; a score,
+  // permission, or other free-text assertion is not evidence.
+  const prefix='Claimed execution with ephemeral run '+cp.runId+'; lease expires ';
+  if(!c.detail.startsWith(prefix)||!c.detail.endsWith('.'))return false;
+  const expires=c.detail.slice(prefix.length,-1),expiry=Date.parse(expires);
+  const leaseMinutes=(expiry-Date.parse(c.at))/60000;
+  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires)&&Number.isFinite(expiry)&&
+    new Date(expiry).toISOString()===expires&&Number.isSafeInteger(leaseMinutes)&&leaseMinutes>=15&&leaseMinutes<=180&&expiry>Date.parse(t.completedAt);
+}
 function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number,aliasHold?:UnstartedAliasHold):OwnershipSnapshotBuild {
   const rowCount=checked.length+(aliasHold?1:0);
   if(!site.repository||!rowCount||rowCount>=EDITORIAL_SCOPE_TASK_LIMIT)return {reason:'scope_unconfirmed'};
@@ -840,7 +872,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
       !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
-      date(h.updatedAt)&&date(h.handedOffAt)&&Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
+      date(h.updatedAt)&&date(h.handedOffAt)&&(Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)||verifiedDirectPostMergeCheckpoint(t,cp,h,date))&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
       present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
       present('resultCommitSha')&&validField(rawFields.resultCommitSha)&&sha(t.resultCommitSha)&&
       v?.status==='verified'&&v.deployedCommitSha===t.resultCommitSha&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
