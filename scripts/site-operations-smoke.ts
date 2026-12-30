@@ -1176,7 +1176,7 @@ try {
     return (await response.json() as any).result;
   };
   const listing = await call('tools/list', {});
-  assert.equal(listing.tools.length, 58);
+  assert.equal(listing.tools.length, 59);
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'seo_editorial_candidate_review'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_agent_context'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_portfolio_policy_get'));
@@ -1221,6 +1221,7 @@ try {
   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_planning_digest_get'));
    assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_portfolio_receipt_get'));
    assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_recheck_hints_save'));
+   assert.ok(listing.tools.some((tool: any) => tool.name === 'seo_editorial_signed_public_observations_save'));
   assert.ok(!listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_save'));
   assert.ok(listing.tools.some((tool: any) => tool.name === 'site_metric_snapshot_list'));
   const createTaskTool = listing.tools.find((tool: any) => tool.name === 'seo_task_create');

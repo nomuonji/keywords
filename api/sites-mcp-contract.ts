@@ -38,6 +38,7 @@ export const SITES_MCP_TOOL_NAMES = [
   'seo_planning_digest_get',
   'seo_planning_digest_list',
   'seo_editorial_recheck_hints_save',
+  'seo_editorial_signed_public_observations_save',
   'seo_editorial_portfolio_receipt_get',
   'seo_task_get',
   'seo_task_create',
