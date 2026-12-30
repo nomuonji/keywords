@@ -1678,7 +1678,15 @@ export async function optimizationEventCreate(input: unknown) {
 
 export async function optimizationEventList(input: unknown) {
   const args = z.object(optimizationEventListShape).strict().parse(input); await ensureSite(args.siteId);
-  const items = (await queryBySite('optimizationEvents', args.siteId, 1000)).filter((item: any) => (!args.articleId || item.articleId === args.articleId) && (!args.phase || item.phase === args.phase) && (!args.result || item.result === args.result))
+  const matches: Array<[string, unknown]> = [['siteId', args.siteId]];
+  if (args.articleId) matches.push(['articleId', args.articleId]);
+  if (args.phase) matches.push(['phase', args.phase]);
+  if (args.result) matches.push(['result', args.result]);
+  const docs = await queryByEqualities('optimizationEvents', matches, 1000);
+  // Keep the unfiltered human feed unchanged. A filtered result at the
+  // hard cap is ambiguous; never silently hide a matching event.
+  if (matches.length > 1 && docs.length >= 1000) throw new Error('Optimization Event filtered query exceeds 999 matches; pagination is required');
+  const items = docs.map(decoded).filter((item: any) => (!args.articleId || item.articleId === args.articleId) && (!args.phase || item.phase === args.phase) && (!args.result || item.result === args.result))
     .sort((a: any, b: any) => String(b.updatedAt).localeCompare(String(a.updatedAt))).slice(0, args.limit) as OptimizationEvent[];
   return { items };
 }

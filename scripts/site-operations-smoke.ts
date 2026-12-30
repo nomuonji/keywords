@@ -7,6 +7,7 @@ import {
   metricSnapshotSave,
   optimizationContext,
   optimizationEventCreate,
+  optimizationEventList,
   optimizationEventUpdate,
   siteArticleSave,
   siteRegistryGet,
@@ -38,6 +39,9 @@ const docs = new Map<string, any>();
 let sequence = 0;
 let seoTaskCollectionScans = 0;
 let seoTaskDocumentsRead = 0;
+let optimizationEventDocumentsRead = 0;
+let optimizationEventQueryCount = 0;
+let rejectOptimizationEventQuery = false;
 let articleRegistryQueries = 0;
 const seoTaskStatusQueries: string[] = [];
 const firestorePointReads: string[] = [];
@@ -76,6 +80,10 @@ globalThis.fetch = async (input, init) => {
   if (url.endsWith(':runQuery')) {
     const query = body.structuredQuery;
     const collection = query.from[0].collectionId;
+    if(collection==='optimizationEvents'){
+      optimizationEventQueryCount++;
+      if(rejectOptimizationEventQuery)return Response.json({error:{message:'daily quota exceeded'}},{status:429});
+    }
     if (collection === 'articles') articleRegistryQueries++;
     const filters = query.where.compositeFilter?.filters ?? [query.where];
     const queryField = (fields: any, fieldPath: string) => fieldPath.split('.').reduce((node, key) => node?.mapValue?.fields?.[key] ?? node?.[key], fields);
@@ -85,6 +93,7 @@ globalThis.fetch = async (input, init) => {
       .slice(0, Number(query.limit ?? 500))
       .map(document => ({ document }));
     if (collection === 'seoTasks') seoTaskDocumentsRead += rows.length;
+    if (collection === 'optimizationEvents') optimizationEventDocumentsRead += rows.length;
     return Response.json(rows);
   }
 
@@ -1512,6 +1521,51 @@ try {
     assert.deepEqual(ordinary.articleIds,['article-a']);
   }
   console.log('Publication failed receipt heartbeat: same immutable scope and >=48h only, exact revision and audit path; 0 registry query vs 1 ordinary, real recovery links late article.');
+  // Exact server-side event filters must retain legacy strict matching and presentation order.
+  const eventSite='event-list-fixture';
+  const eventSitePath=root+'sites/'+eventSite;
+  const originalSite=docs.get(root+'sites/site-a');
+  docs.set(eventSitePath,{...originalSite,name:eventSitePath,fields:{...originalSite.fields,id:field(eventSite)}});
+  const seedEvent=(id:string,fields:Record<string,unknown>)=>{
+    const name=root+'optimizationEvents/'+id;
+    docs.set(name,{ name, fields:Object.fromEntries(Object.entries({id,siteId:eventSite,...fields}).map(([k,v])=>[k,field(v)])),updateTime:'seed-'+id });
+  };
+  const validEvent={articleId:'article-exact',phase:'proposed',result:'pending',updatedAt:'2099-01-01T00:00:00.000Z'};
+  for(let i=0;i<988;i++) seedEvent('event-unrelated-'+i,{...validEvent,...(i%3===0?{articleId:'other-article'}:i%3===1?{phase:'implemented'}:{result:'inconclusive'}),updatedAt:'2026-01-01T00:00:00.000Z'});
+  seedEvent('event-tie-a',validEvent);
+  seedEvent('event-tie-b',validEvent);
+  seedEvent('event-old',{...validEvent,updatedAt:'2027-01-01T00:00:00.000Z'});
+  for(const [id,invalid] of Object.entries({missingArticle:{articleId:undefined},nullArticle:{articleId:null},emptyArticle:{articleId:''},aliasPhase:{phase:'PROPOSED'},missingPhase:{phase:undefined},missingResult:{result:undefined},nullResult:{result:null},aliasResult:{result:'PENDING'}})){
+    const legacy:Record<string,unknown>={...validEvent,...invalid,updatedAt:'2028-01-01T00:00:00.000Z'};
+    for(const key of Object.keys(legacy))if(legacy[key]===undefined)delete legacy[key];
+    seedEvent('event-legacy-'+id,legacy);
+  }
+  const eventArgs={siteId:eventSite,articleId:'article-exact',phase:'proposed',result:'pending',limit:2} as const;
+  let readBefore=optimizationEventDocumentsRead;
+  const exactEvents=await optimizationEventList(eventArgs);
+  assert.deepEqual(exactEvents.items.map(x=>x.id),['event-tie-a','event-tie-b']);
+  assert.equal(optimizationEventDocumentsRead-readBefore,3,'read only equalities-matching rows (not site 999); retain local latest order/limit');
+  const noResult=await optimizationEventList({siteId:eventSite,articleId:'article-exact',phase:'proposed',limit:100});
+  assert.ok(noResult.items.some(x=>x.id==='event-legacy-missingResult'));
+  assert.ok(noResult.items.some(x=>x.id==='event-legacy-nullResult'));
+  readBefore=optimizationEventDocumentsRead;
+  const noFilter=await optimizationEventList({siteId:eventSite,limit:3});
+  assert.deepEqual(noFilter.items.map(x=>x.id),['event-tie-a','event-tie-b','event-legacy-missingArticle']);
+  assert.equal(optimizationEventDocumentsRead-readBefore,999,'no-filter site feed unchanged');
+  seedEvent('event-1000th-unrelated',{...validEvent,articleId:'other-article'});
+  seedEvent('event-hidden-exact',{...validEvent,updatedAt:'2100-01-01T00:00:00.000Z'});
+  readBefore=optimizationEventDocumentsRead;
+  assert.deepEqual((await optimizationEventList(eventArgs)).items.map(x=>x.id),['event-hidden-exact','event-tie-a']);
+  assert.equal(optimizationEventDocumentsRead-readBefore,4,'find legitimate matching row beyond prior site cap without broadening filters');
+  for(let i=0;i<996;i++)seedEvent('event-exact-cap-'+i,validEvent);
+  readBefore=optimizationEventDocumentsRead;
+  await assert.rejects(optimizationEventList(eventArgs),/filtered query exceeds 999 matches/);
+  assert.equal(optimizationEventDocumentsRead-readBefore,1000,'exact cap fails closed');
+  rejectOptimizationEventQuery=true;
+  const eventCallsBefore=optimizationEventQueryCount;
+  await assert.rejects(optimizationEventList(eventArgs),/Firestore request failed \(429\)/);
+  assert.equal(optimizationEventQueryCount-eventCallsBefore,1,'daily quota is propagated without retry');
+  console.log('Optimization Event list: exact server filters, legacy compatibility, cap and quota behavior verified.');
   console.log('site operations smoke passed: evaluator provenance, run leases, structured centralized delivery handoff, controller-owned completion, separate deployment verification, dedupe, normalized site/article identities, optimization cooldown and updated MCP contract');
 } finally {
   globalThis.fetch = originalFetch;
