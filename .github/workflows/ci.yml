@@ -83,6 +83,7 @@ jobs:
             npm run test:site-structure
             npm run test:site-operations
             npm run test:firestore-retry
+            node --test scripts/seo-firestore-stash.test.mjs
             npm run test:firestore-routing
             npm run test:remote-sites
             npm run test:remote-articles
