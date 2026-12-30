@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EDITORIAL_RECHECK_HINT_FIELD,readEditorialRecheckHints,settleEditorialRecheckHints } from '../packages/commands/src/editorial-recheck-hints.js';
 import { editorialCoverageDemand, createPublicScoreObservation, buildEditorialPortfolioReceipt, EDITORIAL_PORTFOLIO_RECEIPT_PATH, persistEditorialPortfolioReceipt, type EditorialPortfolioSiteObservation } from '../packages/commands/src/editorial-portfolio-receipt.js';
 import { fetchSitemapUrls } from '@keywords/research/sitemap';
 import { siteRegistryList, siteArticleList, seoTaskEditorialMixedRead, seoTaskEditorialHoldsRead } from '../packages/commands/src/remote-site-operations.js';
@@ -216,6 +217,18 @@ for(const site of editorialProcessingSites){
       const releaseLookupReason=scopedComplete?null:!observedCohortStatus?'outside_daily_site_cohort':observedCohortStatus!=='sampled'?('site_cohort_'+observedCohortStatus):'site_task_evidence_incomplete';
       const scopeFlags={heldLookupComplete:scopedComplete,releaseLookupComplete:scopedComplete,manuallyHeldKeys:manualHolds.get(site.id)};
       const validArticle=(url:string,expectedOrigin:string)=>publicArticleUrl(url,expectedOrigin)===url&&articleRoute(url)!=='utility'&&!/\/{2,}/.test(new URL(url).pathname);
+      // Hints are private bounded selection metadata in this same digest.
+      // Neither a caller URL nor a saved prior score can expand inventory,
+      // establish ownership or grant an extra native allocation.
+      const hintIdentity={siteId:site.id,repository:site.repository??'',origin};
+      const hints=(()=>{try{
+        if(!doc||!scopedComplete||!complete||inventoryReason||configuredV2||
+          doc.name!==firestoreDocumentNameFor(routeFirestoreRequest(path),path.slice(1))||
+          value(doc.fields.siteId)!==site.id||value(doc.fields.repository)!==site.repository||
+          ![origin,origin+'/'].includes(value(doc.fields.productionUrl))||![origin,origin+'/'].includes(site.productionUrl)||!doc.fields[EDITORIAL_RECHECK_HINT_FIELD])return null;
+        return readEditorialRecheckHints(value(doc.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
+      }catch{return null;}})();
+      const hintObservations=new Map<string,string|null>(),hintUrls=new Set(hints?.targets.map(h=>h.url)??[]);
       let pilot:ReturnType<typeof scheduledReviewedEditorialPilot>=null,fullPilotDoc:Record<string,unknown>|undefined;
       if(configuredV2){
         // Reuse the exact one existing document and immutable current Task
@@ -244,6 +257,8 @@ for(const site of editorialProcessingSites){
       const previousFull=!!previous&&(Array.isArray(previous.queue)&&previous.queue.some(q=>q.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3)||Array.isArray(previous.visits)&&previous.visits.some(v=>v.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3||v.lastNativeAttempt?.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3));
       if(!configuredV2&&doc&&site.searchConsoleProperty&&urls.length&&(previousFull||scopedComplete&&complete&&!inventoryReason)&&!incompatibleOrdinaryFullHistory(previous)){
         fullDoc=Object.fromEntries(Object.entries(doc.fields??{}).map(([k,v])=>[k,value(v)]));
+        // Reserve the largest possible same-CAS attempt timestamp shape before any native call.
+        if(hints?.targets.length)fullDoc[EDITORIAL_RECHECK_HINT_FIELD]={...hints,targets:hints.targets.map(h=>({...h,lastAttemptAt:new Date().toISOString()}))};
         const bound=editorialV2StorageReserveBound(origin,adaptiveScanLimit(urls.length,previous?.queue.length??0),field);
         const snapshot=previous??{status:'skipped',capturedAt:new Date().toISOString(),cursor:null,inventoryCount:0,attempted:0,scored:0,queue:[],visits:[]};
         if(bound!==null&&reserveV2DigestCapacity(fullDoc,field,{success:snapshot,failure:snapshot},bound)){
@@ -251,7 +266,7 @@ for(const site of editorialProcessingSites){
         }
       }
       const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin,previous);
-      result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
+      result=await triage(origin,urls,previous,{onFreshPublicScore:publicScoreObservation.observe,blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(hints?.targets.length&&reserveFullPolicyStorage?{recheckHints:hints,onRecheckHintObservation:(url:string,sha:string|null)=>{if(hintUrls.has(url))hintObservations.set(url,sha);}}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
       if(['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
         // No mutation or source fallback on an ambiguous migrated snapshot.
         if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
@@ -265,7 +280,9 @@ for(const site of editorialProcessingSites){
       // Non-GSC sites and sites with no usable rendered inventory also receive
       // the existing read-only local Git source rotation; no raw Git text is sent.
       const source=(!site.searchConsoleProperty||!urls.length)?await scanSource(String(site.repository??''),previousSource):undefined;
-      const patch=doc?{editorialTriage:result,...(source?{editorialSourceScan:source}:{})}:{siteId:site.id,repository:site.repository??'',productionUrl:site.productionUrl,generatedAt:result.capturedAt,measurementUnavailable:true,inventoryCount:null,selectedCount:0,pages:[],statuses:{},editorialTriage:result,...(source?{editorialSourceScan:source}:{})};
+      const nextHints=hints&&hintObservations.size?settleEditorialRecheckHints(hints,result,hintObservations,canonicalKey):null;
+      const hintPatch=nextHints&&JSON.stringify(nextHints)!==JSON.stringify(hints)?{[EDITORIAL_RECHECK_HINT_FIELD]:nextHints}:{};
+      const patch=doc?{editorialTriage:result,...hintPatch,...(source?{editorialSourceScan:source}:{})}:{siteId:site.id,repository:site.repository??'',productionUrl:site.productionUrl,generatedAt:result.capturedAt,measurementUnavailable:true,inventoryCount:null,selectedCount:0,pages:[],statuses:{},editorialTriage:result,...(source?{editorialSourceScan:source}:{})};
       // Defensive final size check for a real attempted pilot. Conservative
       // preflight reserves the whole bounded remaining run; an unexpected
       // overflow or CAS failure must never lead to a second pilot send. Its
@@ -296,6 +313,15 @@ for(const site of editorialProcessingSites){
           saved.updateTime!==doc?.updateTime&&saved.fields?.editorialTriage)
           confirmedPublicScores=publicScoreObservation.confirmedDetailed(result,value(saved.fields.editorialTriage));
       }catch{/* Optional observation only: missing readback never discards the ordinary routing receipt. */}
+      // A successful hint CAS readback is only a routing diagnostic, never
+      // a new score or queue departure. Misses remain in the same field.
+      if(nextHints&&Object.hasOwn(hintPatch,EDITORIAL_RECHECK_HINT_FIELD))try{
+        const expectedName=firestoreDocumentNameFor(routeFirestoreRequest(path,{method:'PATCH'}),path.slice(1));
+        const stored=readEditorialRecheckHints(value(saved.fields[EDITORIAL_RECHECK_HINT_FIELD]),hintIdentity,validArticle,canonicalKey,Date.now());
+        if(saved.name===expectedName&&doc.name===expectedName&&Number.isFinite(Date.parse(saved.updateTime))&&saved.updateTime!==doc.updateTime&&
+          JSON.stringify(stored)===JSON.stringify(nextHints)&&JSON.stringify(settleEditorialRecheckHints(hints!,value(saved.fields.editorialTriage),hintObservations,canonicalKey))===JSON.stringify(nextHints))
+          console.log(JSON.stringify({event:'editorial_recheck_hints',siteId:site.id,attempted:hintObservations.size,remaining:nextHints.targets.length,settled:hints!.targets.length-nextHints.targets.length,writeReadback:'confirmed'}));
+      }catch{/* normal editorial results and receipt are unaffected */}
       receiptObservations.push({siteId:site.id,...(confirmedPublicScores??{}),status:result.status==='failed'?'failed':result.status==='sampled'&&repair.coverage==='sampled'&&repair.counts?'sampled':'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});
       console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:result.status,inventory:result.inventoryCount,eligible:result.eligibleCount,excluded:result.excludedCount,taskSuppressed:result.taskSuppressed,recentReleasePriority:result.recentReleasePriority??0,scoreRequestAttemptsByCardinality:result.scoreRequestAttemptsByCardinality??[0,0,0,0],releasePrioritySingletonAttempts:result.releasePrioritySingletonAttempts??0,releasePrioritySingletonScored:result.releasePrioritySingletonScored??0,deferred:result.deferred,attempted:result.attempted,scored:result.scored,reused:result.reused,inputTokens:result.inputTokens,estimatedNeurons:result.estimatedNeurons,historicalScoredRows:result.queue.length,queued:repair.counts?.actionable??null,repairQueue:repair.counts,repairCoverage:repair.coverage,releaseLookup,releaseLookupReason,reason:result.reason??null,stopCause:result.stopCause??null,renderDiagnostics:result.renderDiagnostics??null,sourceFallback:source?.status??null}));
     }catch{receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'inventory_or_persistence_unavailable'}));}
