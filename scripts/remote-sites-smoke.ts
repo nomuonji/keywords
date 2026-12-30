@@ -129,6 +129,27 @@ try {
   const { seoAgentContext } = await import('../packages/commands/src/seo-agent-policy.js');
   const manager = seoAgentContext({ role: 'planner' }) as any;
   assert.equal(manager.policyVersion, '1.34.5');
+  // MCP bootstrap already supplies the live policy/recovery through its two
+  // existing point reads (verified in site-operations-smoke). Ensure the
+  // planner contract no longer mandates duplicate reads, but preserves
+  // fallback, active-recovery site clearance, and mutation safety.
+  const discipline = manager.runContract.startupReadDiscipline;
+  assert.match(discipline.snapshotScope, /never a cross-run cache/);
+  assert.deepEqual(discipline.bootstrap, ['seo_agent_context.macroPolicy.policy', 'seo_agent_context.recovery.portfolio', 'seo_agent_context.recovery.effectivePolicy']);
+  assert.match(discipline.allocationRevisionCheck, /policyRevision.*policy.revision.*macroPolicyRevision/);
+  assert.match(discipline.readPolicyAgain, /missing, inconsistent, changed or stale/);
+  assert.match(discipline.readRecoveryAgain, /site details are omitted.*active recovery clearance.*seo_recovery_status\(siteId\).*portfolio-wide recovery review/);
+  assert.match(discipline.normalMode, /initial normal-mode gate.*Do not scan all recovery sites/);
+  assert.match(discipline.siteScope, /exact registered site.*site_registry_get.*seo_planning_digest_get\(siteId\).*portfolio selection.*pagination/);
+  assert.match(discipline.enforcement, /ownership.*refusal.*incident.*clearance.*revision.*authorization/);
+  assert.ok(!manager.runContract.start.includes('seo_portfolio_policy_get and seo_portfolio_allocation_status'));
+  assert.ok(!manager.runContract.start.includes('seo_recovery_status (mandatory mode gate)'));
+  assert.ok(manager.runContract.start.some((s: string) => /mandatory initial mode gate/.test(s)));
+  assert.ok(manager.runContract.start.some((s: string) => /compare policyRevision/.test(s)));
+  assert.ok(!manager.runContract.start.includes('site_registry_list(status=active)'));
+  assert.ok(!manager.runContract.start.includes('seo_planning_digest_list'));
+  assert.ok(manager.runContract.start.some((s: string) => /Known exact registered site: site_registry_get.*seo_planning_digest_get.*genuine portfolio selection only.*site_registry_list.*seo_planning_digest_list once each/.test(s)));
+  assert.match(manager.contentQualityAudit.proactiveSourceMaintenance ?? JSON.stringify(manager), /exact registered site.*seo_planning_digest_get\(siteId\).*without a portfolio digest list/);
   assert.ok(manager.instructions.some((s: string) => s.includes('CONTINUOUS IMPROVEMENT LOOP:') && s.includes('next resumption condition')));
   assert.match(manager.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(manager.indexation.requiredDecisionCheck, /each site/i);
