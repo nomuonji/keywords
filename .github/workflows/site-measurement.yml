@@ -30,8 +30,6 @@ on:
       - 'packages/commands/src/bing-webmaster.ts'
       - 'packages/commands/src/bing-dns-proof.ts'
       - 'packages/commands/src/editorial-source-scan.ts'
-      - 'packages/commands/src/editorial-public-triage.ts'
-      - 'scripts/editorial-public-triage-batch.ts'
       - 'packages/commands/src/seo-planning-digest-refresh.ts'
       - 'scripts/site-measurement-batch.ts'
   schedule:
