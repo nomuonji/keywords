@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {firestore,firestoreDocumentNameFor,routeFirestoreRequest,field,value} from '../../db/src/firestore.js';
+import {firestoreEditorialRecheckHintOnce,firestoreDocumentNameFor,routeFirestoreRequest,field,value} from '../../db/src/firestore.js';
 import {articleRoute,canonicalKey,editorialRequiresLocalReview,publicArticleUrl} from './editorial-public-triage.js';
 import {appendEditorialRecheckHints,readEditorialRecheckHints,EDITORIAL_RECHECK_HINT_FIELD,MAX_EDITORIAL_RECHECK_HINTS,type EditorialRecheckHints} from './editorial-recheck-hints.js';
 
@@ -36,10 +36,11 @@ export async function seoEditorialRecheckHintsSave(input:unknown) {
   if(originOf(a.origin)!==a.origin||!publicArticleUrl(a.origin+'/editorial-check',a.origin)||editorialRequiresLocalReview(a.origin))throw Error('Unsupported editorial recheck origin');
   // Reject malformed input before any database call.
   if(a.targets.some(t=>!validEditorialRecheckTarget(t.url,a.origin))||new Set(a.targets.map(t=>canonicalKey(t.url))).size!==a.targets.length)throw Error('Invalid or duplicate editorial recheck target');
-  const sitePath='/sites/'+a.siteId,site=await firestore(sitePath);
+  const signal=AbortSignal.timeout(40_000);
+  const sitePath='/sites/'+a.siteId,site=await firestoreEditorialRecheckHintOnce(a.siteId,'registry',signal);
   if(!exactDoc(site,sitePath)||get(site,'id')!==undefined&&get(site,'id')!==a.siteId||
     get(site,'status')!=='active'||get(site,'repository')!==a.repository||originOf(get(site,'productionUrl'))!==a.origin)throw Error('Active registered editorial site identity mismatch');
-  const path='/seoPlanningDigests/'+a.siteId,doc=await firestore(path);
+  const path='/seoPlanningDigests/'+a.siteId,doc=await firestoreEditorialRecheckHintOnce(a.siteId,'digest',signal);
   if(!exactDoc(doc,path)||get(doc,'siteId')!==a.siteId||get(doc,'repository')!==a.repository||originOf(get(doc,'productionUrl'))!==a.origin)throw Error('Existing editorial digest identity mismatch');
   const prior:EditorialRecheckHints|null=Object.hasOwn(doc.fields,EDITORIAL_RECHECK_HINT_FIELD)?
     readEditorialRecheckHints(get(doc,EDITORIAL_RECHECK_HINT_FIELD),id,validEditorialRecheckTarget,canonicalKey,timestamp):{version:1,...id,targets:[]};
@@ -50,7 +51,7 @@ export async function seoEditorialRecheckHintsSave(input:unknown) {
   if(Buffer.byteLength(JSON.stringify({fields:{...doc.fields,...fields}}),'utf8')>500_000)throw Error('Editorial recheck hint digest capacity exceeded');
   const patch=path+'?updateMask.fieldPaths='+EDITORIAL_RECHECK_HINT_FIELD+'&currentDocument.updateTime='+encodeURIComponent(doc.updateTime);
   const init:RequestInit={method:'PATCH',body:JSON.stringify({fields})};
-  const saved=await firestore(patch,init);
+  const saved=await firestoreEditorialRecheckHintOnce(a.siteId,'save',signal,{expectedUpdateTime:doc.updateTime,hints:next});
   if(!exactDoc(saved,patch,init)||Date.parse(saved.updateTime)<Date.parse(doc.updateTime)||saved.updateTime===doc.updateTime||
     get(saved,'siteId')!==a.siteId||get(saved,'repository')!==a.repository||originOf(get(saved,'productionUrl'))!==a.origin||
     JSON.stringify(readEditorialRecheckHints(get(saved,EDITORIAL_RECHECK_HINT_FIELD),id,validEditorialRecheckTarget,canonicalKey,Date.now()))!==JSON.stringify(next))throw Error('Editorial recheck hint write outcome unconfirmed; read the digest before retrying');
