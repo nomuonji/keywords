@@ -243,7 +243,7 @@ try{
  // signed/native sensitive-path filters remain unchanged.
  const napSite={id:'otonano-reset',repository:'nomuonji/otonano_reset-blog',productionUrl:'https://otonano.antonbase.com/',status:'active'};
  const napOrigin=new URL(napSite.productionUrl).origin,napUrl=napOrigin+'/blog/2026-08-26-nap-cannot-sleep-adult/';
- const napHtml=html(napUrl,'synthetic nap guide'),napSample=finalDraftSample(napUrl,napOrigin,napHtml,V3)!;assert.ok(napSample);
+ const napHtml='<!DOCTYPE html><html><head><link rel="canonical" href="'+napUrl+'"></head><body><main><article><div class="prose"><div class="title"><h1>Reader guide</h1></div><p>'+text(napUrl,'synthetic nap guide')+'</p><div class="share-section"></div></div></article></main></body></html>',napSample=finalDraftSample(napUrl,napOrigin,napHtml,V3)!;assert.ok(napSample);
  const nap={...l1,siteId:napSite.id,repository:napSite.repository,canonicalUrl:napUrl,fullSha:napSample.fullSha};
  assert.ok(legacyOwnerRecord(nap,now));assert.equal(scopeUrl(napUrl),false);
  for(const record of [{...nap,siteId:'other-site'},{...nap,repository:'owner/other'},{...nap,canonicalUrl:napUrl+'?x=1'},{...nap,canonicalUrl:napOrigin+'/blog/other-adult/'},{...nap,canonicalUrl:napUrl.replace('otonano.','other.')},{...nap,canonicalUrl:napUrl+'#'}])assert.equal(legacyOwnerRecord(record,now),null);
