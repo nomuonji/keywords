@@ -1,4 +1,4 @@
-import { completeDescendantPaths, descendantScopeUnchanged, descendantPrScope, descendantCandidate, descendantDigest, exactImprovHistoricalCandidate, improvHistoricalRowProof, witnessedDescendantPublication, type DescendantObservation } from '../packages/commands/src/seo-descendant-publication.js';
+import { completeDescendantPaths, descendantScopeUnchanged, descendantPrScope, descendantCandidate, descendantDigest, exactImprovHistoricalCandidate, improvHistoricalRowProof, witnessedDescendantPublication, type DescendantObservation, exactJobWorldNoEditCandidate, JOBWORLD_NO_EDIT_SHA, JOBWORLD_NO_EDIT_DEPLOYMENT, JOBWORLD_NO_EDIT_DEPLOYED_AT, witnessedJobWorldNoEdit, type NoEditObservation } from '../packages/commands/src/seo-descendant-publication.js';
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { createHash } from 'node:crypto';
 import { jobWorldProfileText } from '../packages/commands/src/editorial-job-profile.js';
@@ -443,6 +443,46 @@ export async function enrichExactImprovHistoricalOwnership(task:SeoTaskRecord):P
  const unchanged={status:old.status,checkedAt:old.checkedAt,productionUrl:old.productionUrl,deployedCommitSha:old.deployedCommitSha,detail:old.detail};
  const saved=await seoTaskUpdate({id:task.id,expectedRevision:task.revision,deploymentVerification:unchanged},undefined,observation);
  return witnessedDescendantPublication(saved)&&saved.deploymentVerification.checkedAt===old.checkedAt&&saved.deploymentVerification.deployedCommitSha===old.deployedCommitSha;
+}
+
+// One independently reviewed existing post-publication audit. Its Task
+// scope/evidence is pinned, the actual canonical deployment predates the
+// Task, and the existing managed Git credential must confirm the exact
+// default branch still points to that commit. No article/native/DB scan.
+export async function enrichExactJobWorldNoEditOwnership(task:SeoTaskRecord):Promise<boolean>{
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='nomuonji/keywords'||
+  process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_WORKFLOW!=='seo-delivery-controller'||process.env.SEO_DELIVERY_DRY_RUN==='1'||
+  !exactJobWorldNoEditCandidate(task)||!cloudflareAccountId||!cloudflareApiToken)return false;
+ const origin='https://job.antonbase.com/',projects=await listPagesProjects();
+ const selected=boundGitHubPagesProject(projects,task.repo,new URL(origin).hostname);
+ if(!selected)return false;
+ const project=await cloudflare<PagesProject>('/projects/'+encodeURIComponent(selected.name));
+ const deployed=exactGitHubPagesProduction(project,JOBWORLD_NO_EDIT_SHA);
+ if(project.name!==selected.name||!boundGitHubPagesProject([project],task.repo,new URL(origin).hostname)||
+   project.production_branch!=='main'||project.canonical_deployment?.id!==JOBWORLD_NO_EDIT_DEPLOYMENT||
+   project.canonical_deployment?.latest_stage?.ended_on!==JOBWORLD_NO_EDIT_DEPLOYED_AT||
+   !deployed||deployed.at!==JOBWORLD_NO_EDIT_DEPLOYED_AT||!exactUtcInstant(deployed.at)||
+   !(Date.parse(deployed.at)<Date.parse(task.createdAt)))return false;
+ const gitRepo=await descendantGit<any>(task.repo,'');
+ if(gitRepo?.full_name!==task.repo||gitRepo.default_branch!=='main')return false;
+ const head=await descendantGit<any>(task.repo,'/git/ref/heads/main');
+ if(head?.ref!=='refs/heads/main'||head.object?.type!=='commit'||head.object.sha!==JOBWORLD_NO_EDIT_SHA)return false;
+ // Preserve any actual task-bound reference or PR even though the stored
+ // audit did not record Git work. Exact empty successful replies only.
+ const refs=await descendantGit<unknown[]>(task.repo,'/git/matching-refs/heads/seo/'+encodeURIComponent(task.id));
+ if(!Array.isArray(refs)||refs.length!==0)return false;
+ const prs=await descendantGit<unknown[]>(task.repo,'/pulls?state=all&per_page=100&head='+encodeURIComponent('nomuonji:seo/'+task.id));
+ if(!Array.isArray(prs)||prs.length!==0)return false;
+ const proof:ProductionProof={...deployed,pagesDeploymentId:JOBWORLD_NO_EDIT_DEPLOYMENT,pagesCompletedAt:JOBWORLD_NO_EDIT_DEPLOYED_AT,
+  pagesProjectName:project.name,pagesBranch:'main'};
+ if(!await canonicalDescendantStillCurrent(task,origin,proof))return false;
+ const observation:NoEditObservation={version:1,mode:'reviewed_no_edit_ownership',observedAt:new Date().toISOString(),
+  observedDeploymentSha:JOBWORLD_NO_EDIT_SHA,pagesDeploymentId:JOBWORLD_NO_EDIT_DEPLOYMENT,deployedAt:JOBWORLD_NO_EDIT_DEPLOYED_AT,
+  defaultBranch:'main',defaultHeadSha:JOBWORLD_NO_EDIT_SHA};
+ const old=task.deploymentVerification;
+ const unchanged={status:old.status,checkedAt:old.checkedAt,productionUrl:old.productionUrl,deployedCommitSha:old.deployedCommitSha,detail:old.detail};
+ const saved=await seoTaskUpdate({id:task.id,expectedRevision:task.revision,deploymentVerification:unchanged},undefined,undefined,observation);
+ return !!witnessedJobWorldNoEdit(saved)&&saved.deploymentVerification.checkedAt===old.checkedAt&&saved.deploymentVerification.deployedCommitSha===old.deployedCommitSha;
 }
 
 type PublicationResult = 'verified' | 'identity_only' | 'pending' | 'failed' | 'skipped';
