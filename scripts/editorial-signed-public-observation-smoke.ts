@@ -250,9 +250,14 @@ try{
  for(const record of [{...nap,siteId:'other-site'},{...nap,repository:'owner/other'},{...nap,canonicalUrl:napUrl+'?x=1'},{...nap,canonicalUrl:napOrigin+'/blog/other-adult/'},{...nap,canonicalUrl:napUrl.replace('otonano.','other.')},{...nap,canonicalUrl:napUrl+'#'}])assert.equal(legacyOwnerRecord(record,now),null);
  let napFetches=0,napWrites=0;
  const napName='projects/test/databases/(default)/documents/seoPlanningDigests/'+napSite.id;
- const napOld={...old,queue:[],visits:[],inventoryCount:1,queueRouting:{...old.queueRouting,unscoredInInventory:1}};
+ const napMiss={key:canonicalKey(napUrl),at:capture,unavailable:true,pendingScoreReason:'render_unavailable'};
+ const napOld={...old,queue:[],visits:[napMiss],inventoryCount:1,queueRouting:{...old.queueRouting,unscoredInInventory:1}};
  let napDoc={name:napName,updateTime:capture,fields:{siteId:field(napSite.id),repository:field(napSite.repository),productionUrl:field(napSite.productionUrl),editorialTriage:field(napOld)}};
  const napWriter=createSignedPublicObservationsWriter({keys:()=>null,site:async()=>napSite,get:async()=>structuredClone(napDoc),save:async(_id,t,ut)=>{assert.equal(ut,napDoc.updateTime);napWrites++;napDoc={...napDoc,updateTime:iso(now+napWrites),fields:{...napDoc.fields,editorialTriage:field(t)}};return structuredClone(napDoc);},expectedName:()=>napName,clock:()=>now,inventory:async()=>({complete:true,rejectedUrls:0,urls:[napUrl]}),fetcher:async(u)=>{assert.equal(String(u),napUrl);napFetches++;const r=new Response(napHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:napUrl});return r;}});
+ const validNapDoc=structuredClone(napDoc);
+ napDoc={...napDoc,fields:{...napDoc.fields,editorialTriage:field({...napOld,visits:[{...napMiss,fullSha:hash('unknown prior body')}]})}};
+ assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).results[0]?.reason,'ambiguous_historical_scope');assert.equal(napWrites,0);assert.equal(napFetches,0);
+ napDoc=validNapDoc;
  assert.equal((await napWriter({siteId:napSite.id,receipts:[{...nap,fullSha:hash('wrong body')}]})).results[0]?.reason,'current_v3_public_body_mismatch');assert.equal(napWrites,0);
  assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).legacyImported,1);assert.equal(napWrites,1);assert.equal(napFetches,2);
  assert.equal(readEditorialRepairRouting(value(napDoc.fields.editorialTriage) as EditorialTriage,canonicalKey,now).legacyOwnerCurrent?.legacy_owner_pass_current,1);

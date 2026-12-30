@@ -11,7 +11,7 @@ import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signe
 import { requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK } from './editorial-repair-queue.js';
 import { knownSamplePolicy, CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V3 } from './editorial-sample-policy.js';
 import { isLegacyOwnerOtonaNap, verifySignedPublicClefReceipt, signedReceiptMatchesCurrentSample, publicClefKeys, boundedSignedObservations, sameSignedPublicReceipt,
-  signedPublicCanonicalJson, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
+  signedPublicCanonicalJson, publicObservationOriginalScope, signedOverlayState, signedOverlayMatchesScope, signedOriginalScope, signedHistoricalIdentity, currentSignedObservation, signedObservationReusable, SIGNED_PUBLIC_OBSERVATION_LIMIT, SIGNED_PUBLIC_OBSERVATION_BYTES, SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT,
   type SignedPublicClefReceipt, type SignedPublicObservation, type PublicClefKeyring } from './editorial-signed-public-observation.js';
 
 const MAX_HTML=500000;
@@ -129,7 +129,7 @@ async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknow
    if(!legacyOwnerObservationReusable(existing,q,v,started)||existing.scopeKind==='current_sitemap'&&!await inInventory(u)){
     out('held','legacy_observation_renewal_scope_unverified');continue;}
    scopeKind=existing.scopeKind;priorIdentitySha=existing.priorIdentitySha;
-  }else if(!q&&!v){
+  }else if(!q&&publicObservationOriginalScope({canonicalUrl:u,observedAt,scopeKind:'current_sitemap',priorIdentitySha:null},undefined,v)){
    if(!await inInventory(u)){out('held','current_sitemap_membership_unverified');continue;}
    scopeKind='current_sitemap';priorIdentitySha=null;
   }else if(q&&v){
