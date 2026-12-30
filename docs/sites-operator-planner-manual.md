@@ -74,7 +74,11 @@ Source Poolが429等で利用不可なら、その一回の該当ソース調査
 
 Actorの正本は [sites-operator-actor-model.md](./sites-operator-actor-model.md)。このマニュアルの"Planner"は、3時間ごとに起動する**単一のSEO Manager**の旧API role名(`role=planner`)であり、別エージェントではない。旧My PortalのSEO Managerはarchive済。
 
-各Manager Runは最初に `seo_agent_context(role=planner)`、`seo_portfolio_policy_get`、`seo_portfolio_allocation_status`、`seo_recovery_status` を読み、**最新の政策レコードを正本**とする。これらを読まずに旧run contractの数値や前回会話のポリシーに従わない。
+各Manager Runは最初に `seo_agent_context(role=planner)` を読み、応答に含まれる **最新のMacro Policy（macroPolicy.policy）と復旧モード（recovery.portfolio/effectivePolicy）を正本** とする。同じrunの完全な応答を得た直後に同じ政策・復旧モードのためだけに `seo_portfolio_policy_get` や全体の `seo_recovery_status` を呼び直さない。既存の `seo_portfolio_allocation_status` は必要であり、応答の policyRevision と bootstrap の macroPolicy.policy.revision / recovery.macroPolicyRevision を照合する。欠損・不一致・変化の兆候・鮮度不足・前回runの記録しかない場合は対応する正規APIを再取得し、確認できない場合は不明扱いとする。
+
+bootstrap はサイト別復旧状態を省略する。そのため recovery 中の個別サイトの解除状態に依存する判断では `seo_recovery_status(siteId)` を、全体復旧レビューではポートフォリオ版を使用する。通常モードでは完全なbootstrapで初回のモード確認が成立し、そのためだけに全サイトの復旧状態を一覧取得しない。現在のTask所有権、拒否、revision、incident/clearance、acceptance、承認の各更新ゲートは省略しない。これは同一run内の読取重複削減であり、runをまたぐキャッシュではない。
+
+既知の登録 siteId の作業に限定される場合、サイト一覧を再取得せず `site_registry_get` と `seo_planning_digest_get(siteId)` を使用する。本当のポートフォリオ選定では必要な各一覧を一度読み、同じ選定内で結果を使う。ページ不足は全件と見なさない。
 
 現在の政策は `Objective / Allocation / Risk / Constraints / Evaluation` から構成される。配分比率・bucket ID・task数の目標・レビュー周期・回復時のgrowth許可は**マネージャー実装の固定定数ではない**。以降、投資方針が変更されてもManager/Workerのアーキテクチャを書き換えず、`seo_portfolio_policy_update(expectedRevision, policy, decisionReason, updatedBy)` で差し替える。
 
