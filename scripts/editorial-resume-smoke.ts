@@ -5,7 +5,7 @@ import {runDraftWorklist,runResumedDraftWorklist,preflightResumedDraftWorklist} 
 import {replayArchivedOrdinaryUnmet,currentResumedEditingSample,editingWorkReceipt} from '../packages/commands/src/editorial-draft-worklist.js';
 import {verifyHistoricalResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
-import {prepareDirectReceipt,prepareResumedDirectReceipt,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt,prepareResumedDirectReceipt,prepareResumedPassHistory,preflightFreshDelivery} from './seo-direct-receipt-plan.mjs';
 const now=Date.now(),ts=(offset:number)=>new Date(now+offset).toISOString(),sha=(s:string)=>createHash('sha256').update(s).digest('hex');
 const blob=(s:string)=>createHash('sha1').update('blob '+Buffer.byteLength(s)+'\0').update(s).digest('hex');
 const origin='https://fixture.antonbase.com',url=origin+'/articles/resume-unit/',repo='fixture-owner/fixture-repo',siteId='fixture-site',id='synthetic-resume-task',articleId='synthetic-article';
@@ -191,4 +191,79 @@ assert.equal(done.resultCommitSha,merge);assert.equal(done.status,'completed');a
 await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedRequiredChecksAndReleaseConditions:false}}));
 await assert.rejects(prepareResumedDirectReceipt({...finish,observed:{...finish.observed,verifiedMergedCandidateBlobSha:'e'.repeat(40)}}));
 assert.throws(()=>prepareDirectReceipt({...intent,observed:{...intent.observed,authorizedFreshDirectTask:true}})); // distinct tag
+// Real ordering: the authorized worker records the typed PASS with its
+// ordinary task CAS before the first direct checkpoint. Use the returned
+// envelope, not a new native call, a guessed revision or a new task read.
+const passRequest:any=await prepareResumedPassHistory({reviewInput:record,evidence:e});
+assert.equal(passRequest.id,id);assert.equal(passRequest.expectedRevision,pending.revision);
+assert.equal(passRequest.claimRunId,pending.executionClaim.runId);
+assert.equal(passRequest.appendHistory.actor,actor);
+assert.equal(passRequest.appendHistory.event,'draft_editorial_pass_pending_release');
+const passDetail=JSON.parse(passRequest.appendHistory.detail);
+assert.equal(passDetail.valueRisk,.149);assert.equal(passDetail.claimRisk,.1);
+assert.equal(passDetail.fullSha,sample.fullSha);assert.equal(passDetail.excerptSha,sample.excerptSha);
+assert.equal(passDetail.draftRevision,record.version.revision);
+assert.equal(passDetail.nativeReceivedAt,e.live.candidate.native.receivedAt);
+const noNative=structuredClone(e);delete noNative.live.candidate.native;
+await assert.rejects(prepareResumedPassHistory({reviewInput:record,evidence:noNative}));
+await assert.rejects(prepareResumedPassHistory({reviewInput:{...record,response:{...passResponse,results:[{valueRisk:.01,claimRisk:.1}]}},evidence:e}));
+await new Promise(r=>setTimeout(r,10));
+const passAt=new Date().toISOString();
+const passTask={...pending,revision:pending.revision+1,updatedAt:passAt,
+  executionClaim:{...pending.executionClaim,heartbeatAt:passAt,expiresAt:new Date(Date.parse(passAt)+120*60000).toISOString()},
+  history:[...pending.history,{...passRequest.appendHistory,at:passAt}]};
+const passReceipt=env(passRequest,passTask,passAt);
+const typedStart={...start,task:passTask,passReceipt};
+const typedStartArgs:any=await prepareResumedDirectReceipt(typedStart);
+assert.equal(typedStartArgs.expectedRevision,passTask.revision);
+assert.equal(typedStartArgs.claimRunId,passTask.executionClaim.runId);
+assert.equal(typedStartArgs.gitOperationCheckpoint.paths[0],path);
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:undefined}));
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:null}));
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,task:pending}));
+const passBad=[
+ (p:any)=>{const d=JSON.parse(p.request.appendHistory.detail);d.valueRisk=.01;p.request.appendHistory.detail=JSON.stringify(d);p.rawResponse.structuredContent.history.at(-1).detail=p.request.appendHistory.detail;},
+ (p:any)=>{const d=JSON.parse(p.request.appendHistory.detail);d.fullSha='f'.repeat(64);p.request.appendHistory.detail=JSON.stringify(d);p.rawResponse.structuredContent.history.at(-1).detail=p.request.appendHistory.detail;},
+ (p:any)=>{p.request.appendHistory.event='editorial_pass_pending_release';p.rawResponse.structuredContent.history.at(-1).event=p.request.appendHistory.event;},
+ (p:any)=>{p.request.expectedRevision--;},
+ (p:any)=>{p.request.claimRunId='foreign-run';},
+ (p:any)=>{p.request.appendHistory.actor='other-worker';p.rawResponse.structuredContent.history.at(-1).actor='other-worker';},
+ (p:any)=>{p.receivedAt=e.live.candidate.native.receivedAt;},
+ (p:any)=>{p.rawResponse.isError=true;},
+ (p:any)=>{p.rawResponse.structuredContent.revision++;},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.runId='other-run';},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.actor='other-worker';},
+ (p:any)=>{p.rawResponse.structuredContent.executionClaim.expiresAt=ts(-1);},
+ (p:any)=>{p.rawResponse.structuredContent.status='ready';p.rawResponse.structuredContent.executionClaim=null;},
+ (p:any)=>{p.rawResponse.structuredContent.gitOperationCheckpoint={phase:'refused'};},
+ (p:any)=>{p.rawResponse.structuredContent.history.push({...p.rawResponse.structuredContent.history.at(-1)});},
+ (p:any)=>{p.rawResponse.structuredContent.history.push({event:'authorization_denied',actor,detail:'Synthetic refusal',at:passAt});},
+ (p:any)=>{p.rawResponse.structuredContent.recoveryRequired=true;},
+ (p:any)=>{p.rawResponse.structuredContent.targetUrls=[url+'other/'];},
+ (p:any)=>{p.rawResponse.structuredContent.acceptanceChecks=[{url,containsText:'Unrelated',internalLinks:[]}];}
+];
+for(const alter of passBad){
+ const x=structuredClone(passReceipt);alter(x);sync(x);
+ await assert.rejects(prepareResumedDirectReceipt({...typedStart,task:x.rawResponse.structuredContent,passReceipt:x}));
+}
+const brokenPass=structuredClone(passReceipt);brokenPass.rawResponse.content[0].text='{}';
+await assert.rejects(prepareResumedDirectReceipt({...typedStart,passReceipt:brokenPass}));
+const typedStartReceipt=await syntheticCheckpoint(passTask,typedStartArgs),typedStarted=typedStartReceipt.rawResponse.structuredContent;
+const typedIntent={...intent,passReceipt,task:typedStarted,stageProofs:[{stage:'started',observed:typedStart.observed,receipt:typedStartReceipt}]};
+const typedIntentArgs:any=await prepareResumedDirectReceipt(typedIntent);
+assert.equal(typedIntentArgs.expectedRevision,typedStarted.revision);
+const typedIntentReceipt=await syntheticCheckpoint(typedStarted,typedIntentArgs),typedIntended=typedIntentReceipt.rawResponse.structuredContent;
+const typedFinish={...finish,passReceipt,task:typedIntended,stageProofs:[...typedIntent.stageProofs,{stage:'handoff_intent',observed:typedIntent.observed,receipt:typedIntentReceipt}]};
+const typedDone:any=await prepareResumedDirectReceipt(typedFinish);
+assert.equal(typedDone.expectedRevision,typedIntended.revision);assert.equal(typedDone.status,'completed');assert.equal(typedDone.resultCommitSha,merge);
+await assert.rejects(prepareResumedDirectReceipt({...typedFinish,passReceipt:undefined}));
+await assert.rejects(prepareResumedDirectReceipt({...typedFinish,observed:{...typedFinish.observed,verifiedRequiredChecksAndReleaseConditions:false}}));
+const badTypedChain=structuredClone(typedIntent);
+badTypedChain.stageProofs[0].receipt.rawResponse.structuredContent.history.at(-1).detail='Tampered pass';
+sync(badTypedChain.stageProofs[0].receipt);badTypedChain.task=badTypedChain.stageProofs[0].receipt.rawResponse.structuredContent;
+await assert.rejects(prepareResumedDirectReceipt(badTypedChain));
+const unknownTypedChain=structuredClone(typedIntent);
+unknownTypedChain.stageProofs[0].receipt.rawResponse.structuredContent.history.push({...unknownTypedChain.task.history.at(-1),event:'worker_operation_refused'});
+sync(unknownTypedChain.stageProofs[0].receipt);unknownTypedChain.task=unknownTypedChain.stageProofs[0].receipt.rawResponse.structuredContent;
+await assert.rejects(prepareResumedDirectReceipt(unknownTypedChain));
 console.log('Synthetic one-settled-run resume: archived proof + new live claim, iterative miss, exact native pass, dispatch/direct start+intent+merge preview, negative source/owner/refusal/claim/receipt paths. No connector or publication.');

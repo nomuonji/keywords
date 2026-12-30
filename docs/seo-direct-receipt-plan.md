@@ -51,8 +51,22 @@ permissions, writes, authentication, scheduling, or queue release authority.
 Its input includes the actual current Task, active new `claimRunId`, stage
 and ordinary verified observations, plus the independently acquired
 `reviewInput`, trusted resume `evidence`, and actual prior `stageProofs`.
-Every stage replays the bound exact new native pending-release pass. The
-start must use the exact current source base and one source path, with the
+Every stage replays the bound exact new native pending-release pass. If the
+active worker records the typed PASS first, use the private in-process
+`prepareResumedPassHistory({reviewInput,evidence})` to preview the ordinary
+`seo_task_update` arguments. Its deterministic detail binds the canonical URL,
+draft/source/body hashes, native scores and invocation time. Submit only
+while authorized under that exact active claim; pass the actual successful
+returned request/response/received-time envelope as `passReceipt` at each
+subsequent stage, along with the original pre-note `reviewInput`. The helper
+verifies the one revision increment, unchanged claim owner and run, renewed
+lease, exact event and immutable Task fields; it does not call Firestore or
+Clef. A missing or altered receipt cannot authorize a post-note revision.
+Do not use this path for a released/expired/reassigned or legacy Task, or
+reconstruct native evidence from history prose. The previous pre-note path
+remains valid for its original exact same-run input.
+
+The start must use the exact current source base and one source path, with the
 verified final source Git blob matching the editorial revision.
 `handoff_intent` requires the existing complete commit/parent/tree/blob
 readback and matching verified candidate blob, plus the actual successful

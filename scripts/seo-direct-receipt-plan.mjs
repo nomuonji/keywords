@@ -214,9 +214,28 @@ function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new 
 // The actual server's unchanged Direct-Repo-Batch marker and receipt fields
 // are reused; the local sub-marker makes resume provenance non-interchangeable.
 const resumedTag=mark+'Verified same-task editorial resume: v1\n';
-export async function prepareResumedDirectReceipt({task,claimRunId,stage,observed,reviewInput,evidence,stageProofs}) {
+// Produce the existing typed history CAS from the same independently
+// witnessed native result. No extra read, model call, or write is done here.
+function resumedPassHistoryRequest(reviewInput,evidence,review) {
+  const t=reviewInput.currentTask,c=t.executionClaim;
+  const detail=JSON.stringify({canonicalUrl:review.canonicalUrl,draftRevision:review.revision,
+    source:review.source,fullSha:review.fullSha,excerptSha:review.excerptSha,
+    samplePolicyVersion:review.candidateSamplePolicyVersion,rubricVersion:'reader-value-v3',
+    valueRisk:review.valueRisk,claimRisk:review.claimRisk,nativeReceivedAt:evidence.live.candidate.native.receivedAt,
+    candidateArtifactSha:evidence.live.candidate.rawArtifactSha});
+  insist(detail.length<=2000,'bounded exact witnessed native pass history');
+  return {id:t.id,expectedRevision:t.revision,claimRunId:c.runId,
+    appendHistory:{actor:c.actor,event:'draft_editorial_pass_pending_release',detail}};
+}
+export async function prepareResumedPassHistory({reviewInput,evidence}) {
   const {runResumedDraftWorklist}=await import('./editorial-draft-worklist-cli.js');
-  const {verifyResumedCheckpointReceipt}=await import('../packages/commands/src/editorial-resume-evidence.js');
+  const dispatch=runResumedDraftWorklist('dispatch',reviewInput,evidence);
+  insist(dispatch.state==='resume_release_proposal_only','current exact resume native pass and independent evidence required');
+  return resumedPassHistoryRequest(reviewInput,evidence,dispatch.review);
+}
+export async function prepareResumedDirectReceipt({task,claimRunId,stage,observed,reviewInput,evidence,stageProofs,passReceipt}) {
+  const {runResumedDraftWorklist}=await import('./editorial-draft-worklist-cli.js');
+  const {verifyResumedCheckpointReceipt,verifyResumedPassReceipt}=await import('../packages/commands/src/editorial-resume-evidence.js');
   const {isDeepStrictEqual:equal}=await import('node:util');
   const dispatch=runResumedDraftWorklist('dispatch',reviewInput,evidence);
   insist(dispatch.state==='resume_release_proposal_only','current exact resume native pass and independent evidence required');
@@ -233,6 +252,16 @@ export async function prepareResumedDirectReceipt({task,claimRunId,stage,observe
   const stages=['started','handoff_intent','handed_off'],index=stages.indexOf(stage);
   insist(index>=0&&Array.isArray(stageProofs)&&stageProofs.length===index,'exact prior same-run checkpoint receipt chain required');
   let current=reviewInput.currentTask,after=Date.parse(evidence.live.candidate.native.receivedAt);
+  // A real typed history note increments the revision and renews the same
+  // lease. Reuse its returned CAS envelope rather than querying again or
+  // requiring a duplicate native invocation. It must precede all checkpoints.
+  // No receipt means the existing pre-note route remains unchanged.
+  if(passReceipt!==undefined){
+    const expected=resumedPassHistoryRequest(reviewInput,evidence,dispatch.review);
+    current=verifyResumedPassReceipt(current,passReceipt,expected,after);
+    insist(current,'exact successful same-run typed native pass CAS required');
+    after=Date.parse(passReceipt.receivedAt);
+  }
   for(let i=0;i<index;i++){
     const p=stageProofs[i],phase=stages[i];
     insist(p?.stage===phase&&p.receipt?.request?.gitOperationCheckpoint?.phase===phase,'actual ordered checkpoint receipt required');
