@@ -1,4 +1,4 @@
-import { witnessedDescendantPublication } from './seo-descendant-publication.js';
+import { witnessedDescendantPublication,witnessedJobWorldNoEdit,JOBWORLD_NO_EDIT_ID } from './seo-descendant-publication.js';
 import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
@@ -404,9 +404,9 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,reviewedVer
     const reserved=t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev.event));
     // Never let a later audit date from a reserved recovery become a false
     // release observation. An incomplete exact proof is conservatively held.
-    if(reserved&&(!Number.isSafeInteger(reviewedVerifiedReleaseAt)||reviewedVerifiedReleaseAt!<=0||
+    if((reserved||reviewedVerifiedReleaseAt!==undefined)&&(!Number.isSafeInteger(reviewedVerifiedReleaseAt)||reviewedVerifiedReleaseAt!<=0||
       reviewedVerifiedReleaseAt!>Date.parse(t.deploymentVerification.checkedAt)))return quarantine(true);
-    for(const k of keys)if(!identityOnly.has(k))releases.set(k,reserved?reviewedVerifiedReleaseAt!:Date.parse(t.deploymentVerification.checkedAt));
+    for(const k of keys)if(!identityOnly.has(k))releases.set(k,reviewedVerifiedReleaseAt??Date.parse(t.deploymentVerification.checkedAt));
   }
   return {keys,blocked,manual,releases,valid:true};
 }
@@ -517,7 +517,10 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
         const reviewedAt=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&isReviewedMergedRecoveryId(taskId)&&
           !Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
           ?witnessedReviewedRecoveredReleaseAt({...t,id:taskId},true):null;
-        const e=taskEvidence(t,site,evidenceTime,true,reviewedAt??undefined);
+        const noEdit=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
+          taskId===JOBWORLD_NO_EDIT_ID&&!Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
+          ?witnessedJobWorldNoEdit({...t,id:taskId},evidenceTime,true):null;
+        const e=taskEvidence(t,site,evidenceTime,true,reviewedAt??(noEdit?Date.parse(noEdit.deployedAt):undefined));
         const reserved=Array.isArray(t.history)&&t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev?.event));
         if(reserved&&reviewedAt===null)e.valid=false;
         if(reviewedAt!==null&&e.valid&&e.releases.size===t.targetUrls.length){
@@ -705,7 +708,12 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
       (id!==JOBWORLD_J82_RECOVERY_ID||!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
       ?witnessedReviewedRecoveredReleaseAt({...decodeTask(d),id}):null;
     const matched=reviewedAt!==null&&witnessedReviewedRecoveredReleaseAt(t as any)===reviewedAt?reviewedAt:null;
-    const e=taskEvidence(t,site,now,true,matched??undefined);
+    const noEditRaw=d&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&
+      id===JOBWORLD_NO_EDIT_ID&&d.name===expectedParent+'/'+id&&
+      (!Object.hasOwn(d.fields??{},'id')||validField(d.fields.id)&&value(d.fields.id)===id)
+      ?witnessedJobWorldNoEdit({...decodeTask(d),id},now):null;
+    const noEdit=noEditRaw&&noEditRaw.scopeDigest===witnessedJobWorldNoEdit(t,now)?.scopeDigest?noEditRaw:null;
+    const e=taskEvidence(t,site,now,true,matched??(noEdit?Date.parse(noEdit.deployedAt):undefined));
     if(!e.valid)return null;
     return e;
   }catch{return null;}
@@ -732,6 +740,7 @@ type OwnershipRow={
   taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold';recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
   checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
   handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
+  reviewedNoEditOwnership?:NonNullable<ReturnType<typeof witnessedJobWorldNoEdit>>;
 };
 type TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1';siteId:string;repository:string;
   sourceCapturedAt:string;taskReadTime:string;taskCount:number;purpose:'task_list_projection_only';rows:OwnershipRow[]};
@@ -994,7 +1003,10 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
       // A later possible write or second completion cannot be absorbed by an
       // earlier receipt (and legacy multi-start scope remains uncertain).
       t.history.slice(completionIndices[0]+1).every((ev:any)=>['production_rendered_body_verified','deployment_verified','production_verified','clef_native_retrospective'].includes(ev.event));
-    const priorOperationUnresolved=!completedReceipt&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
+    const noEdit=!Object.hasOwn(rawFields,'id')&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
+      checkpoint.state==='none'&&claimState==='none'&&handoffState==='none'
+      ?witnessedJobWorldNoEdit({...t,id:taskId},now):null;
+    const priorOperationUnresolved=!completedReceipt&&!noEdit&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
       checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||
       !present('resultCommitSha')||t.resultCommitSha!==null||!present('completedAt')||t.completedAt!==null);
     const protectedScope=targetScope!=='same_origin'||active.has(t.status)||priorDenialOrReview||priorOperationUnresolved||heldTargets||
@@ -1002,7 +1014,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
       claimState!=='none'||!['none','merged'].includes(handoffState);
     rows.push({taskId,status:t.status,targetUrls:[...t.targetUrls],articleIds:[...t.articleIds],targetScope,recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
       checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',
-      requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0});
+      requiresIdentityProof:targetScope!=='same_origin'||t.articleIds.length>0,...(noEdit?{reviewedNoEditOwnership:noEdit}:{})});
   }
   if(aliasHold){
     const {name,task:t,rawFields,source,target}=aliasHold;
@@ -1335,6 +1347,26 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
               for(const k of entry.evidence.blocked)if(scoredKeys.has(k))holds.add(k);
               for(const [k,at] of entry.evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
             }
+          }
+        }
+      }
+    }
+    // Exact independently proved no-edit audit: use the actual old provider
+    // timestamp for this row only. Preserve every competing release and any
+    // later timestamp already in the digest; never clear old score/hold state.
+    if(!wrongTarget&&!pendingAlias&&!unprovenOther&&resolveLiveAlias&&checked.length===docs.length){
+      const c=checked.find(x=>x.name.slice(x.name.lastIndexOf('/')+1)===JOBWORLD_NO_EDIT_ID&&!Object.hasOwn(x.rawFields,'id'));
+      const proof=c&&c.evidence.valid?witnessedJobWorldNoEdit({...c.task,id:JOBWORLD_NO_EDIT_ID},evidenceTime):null;
+      if(c&&proof){
+        try{reviewedRecoveryParent??=proveTaskParent?.([...ids])===true;}catch{reviewedRecoveryParent=false;}
+        if(reviewedRecoveryParent){
+          c.evidence=taskEvidence(c.task,site,evidenceTime,false,Date.parse(proof.deployedAt));
+          holds.clear();for(const k of e.heldScoreKeys)holds.add(k);
+          for(const k of e.manualHoldKeys)if(scoredKeys.has(k))holds.add(k);
+          releases.clear();
+          for(const entry of checked){
+            for(const k of entry.evidence.blocked)if(scoredKeys.has(k))holds.add(k);
+            for(const [k,at] of entry.evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
           }
         }
       }
