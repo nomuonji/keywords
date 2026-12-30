@@ -8,6 +8,7 @@ import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../pac
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
  signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
+import { LEGACY_OWNER_KIND,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
 
 // The deployed Vercel function compiles source-relative .js imports; a TS
@@ -126,7 +127,7 @@ try{
  const opaqueRoute=readEditorialRepairRouting(opaqueHeld,canonicalKey,now);assert.equal(opaqueRoute.counts?.clefPassCurrent,1);assert.equal(opaqueRoute.signedPublicCurrent?.heldNewInventoryEvidence,1);
 
  // A real failed ordinary render must not deadlock a durable signed receipt.
- const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:'2027-01-01',ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});
+ const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:iso(at).slice(0,10),ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});
  const missFetch:typeof fetch=async input=>{assert.ok(bodies.has(String(input)));return new Response('',{status:503});};
  const miss=await daily(ov,urls[0],now+1000,missFetch);
  assert.equal(miss.visits?.find(v=>v.key===canonicalKey(urls[0]))?.pendingScoreReason,'render_unavailable');
@@ -153,5 +154,72 @@ try{
  assert.equal(counts.native,0);
  doc=makeDoc(changedPrior,iso(now+1000));assert.equal((await write({siteId:site.id,receipts:[a]})).results[0]?.status,'held');assert.equal(counts.save,savesBefore+1);
  clockNow=now+31*86400000;await assert.rejects(write({siteId:site.id,receipts:[a]}),/Invalid signed/);
+
+ // Import old owner summaries separately, with no signing key/provider and
+ // no fabricated scoredAt, excerpt, rubric, native receipt or formal pass.
+ clockNow=now;doc=makeDoc(old,capture);configured=false;
+ const archive=(u:string,unknown=false):LegacyOwnerRecord=>({kind:LEGACY_OWNER_KIND,siteId:site.id,repository:site.repository,canonicalUrl:u,fullSha:finalDraftSample(u,origin,bodies.get(u)!,V3)!.fullSha,
+  samplePolicyVersion:unknown?null:V3,valueRisk:.09,claimRisk:unknown?null:.51,sourcePageId:'page_fixture',sourceBlockId:'block-'+u.split('/').at(-2),sourceCheckedAt:iso(now-5000),sourceScoredAt:null,sourceExcerptSha:null,sourceRubricVersion:null});
+ const l1=archive(urls[0]),l2=archive(unscored,true),beforeLegacy={...counts};
+ await assert.rejects(write({siteId:site.id,receipts:[l1,a]}),/mixed legacy/);assert.equal(counts.get,beforeLegacy.get);
+ const migrated=await write({siteId:site.id,receipts:[l1,l2]});
+ assert.equal(migrated.legacyImported,2);assert.equal(migrated.formalNativePassed,0);
+ assert.equal(counts.site,beforeLegacy.site+1);assert.equal(counts.get,beforeLegacy.get+1);assert.equal(counts.save,beforeLegacy.save+1);assert.equal(counts.native,0);
+ const archiveOverlay=value(doc.fields.editorialTriage) as EditorialTriage;
+ assert.deepEqual(archiveOverlay.queue,old.queue);assert.deepEqual(archiveOverlay.visits,old.visits);
+ assert.equal(archiveOverlay.legacyPublicObservations?.find(o=>o.record.canonicalUrl===unscored)?.record.samplePolicyVersion,null);
+ assert.equal(archiveOverlay.legacyPublicObservations?.[0].record.sourceScoredAt,null);
+ const archiveRoute=readEditorialRepairRouting(archiveOverlay,canonicalKey,now);
+ assert.equal(archiveRoute.counts?.clefPassCurrent,0);assert.equal(archiveRoute.counts?.actionable,2);
+ assert.equal(archiveRoute.legacyOwnerCurrent?.legacy_owner_pass_current,2);
+ assert.ok(!archiveRoute.activeReviewQueue.some(q=>q.url===urls[0]));
+ const replayBefore=counts.save;
+ assert.deepEqual((await write({siteId:site.id,receipts:[l1,l2]})).results.map(x=>x.status),['already_legacy','already_legacy']);assert.equal(counts.save,replayBefore);
+ const heldArchive=structuredClone(archiveOverlay);heldArchive.queueRouting!.heldScoreKeys=[canonicalKey(urls[0])];heldArchive.queueRouting!.heldInScope=1;heldArchive.queueRouting!.manualHoldKeys=[canonicalKey(urls[0])];
+ const heldArchiveRoute=readEditorialRepairRouting(heldArchive,canonicalKey,now);
+ assert.equal(heldArchiveRoute.counts?.held,1);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.legacy_owner_pass_current,1);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.held,1);
+ const legacyDay=now+2*86400000+1000;
+ const reusedLegacy=await daily(archiveOverlay,urls[0],legacyDay,fetcher);
+ assert.equal(reusedLegacy.legacyOwnerReused,1);assert.equal(reusedLegacy.scored,0);assert.equal(reusedLegacy.reused??0,0);assert.equal(counts.native,0);
+ assert.equal(reusedLegacy.queue.find(q=>q.url===urls[0])?.valueRisk,.5);
+ assert.equal(readEditorialRepairRouting(reusedLegacy,canonicalKey,legacyDay).legacyOwnerCurrent?.legacy_owner_pass_current,1);
+ const reusedFirstLegacy=await daily(archiveOverlay,unscored,legacyDay,fetcher);
+ assert.equal(reusedFirstLegacy.legacyOwnerReused,1);assert.equal(reusedFirstLegacy.scored,0);assert.equal(reusedFirstLegacy.visits?.find(v=>v.key===canonicalKey(unscored)),undefined);
+ // New body is not transferred or treated as the old quality record. It can
+ // enter the existing native path only as a genuinely distinct new sample.
+ bodies.set(urls[0],html(urls[0],'brand new distinct version'));let attemptedNew=0;
+ const changedLegacy=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{attemptedNew++;throw Error('synthetic native stop');},budgetDay:iso(legacyDay+1000).slice(0,10),ordinaryFullPolicy:true},fetcher,()=>new Date(legacyDay+1000))(origin,[urls[0]],archiveOverlay,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});
+ assert.equal(changedLegacy.legacyOwnerReused??0,0);assert.equal(changedLegacy.legacyPublicObservations?.find(o=>o.record.canonicalUrl===urls[0])?.invalidatedAt,iso(legacyDay+1000));assert.equal(attemptedNew,1);
+ assert.ok(!readEditorialRepairRouting(changedLegacy,canonicalKey,legacyDay+1000).legacyOwnerCurrent?.passUrls.includes(urls[0]));
+ bodies.set(urls[0],html(urls[0],'changed'));
+ // Newer actual formal same-body result wins over legacy owner's different score.
+ doc=makeDoc(next,iso(now+30000));clockNow=now+60000;
+ const conflict=await write({siteId:site.id,receipts:[l1]});assert.equal(conflict.results[0]?.status,'held');assert.equal(conflict.results[0]?.reason,'formal_same_body_conflict');
+ assert.equal(value(doc.fields.editorialTriage).legacyPublicObservations,undefined);
+
+ // Unknown or newer native attempt is not displaced by a publication check
+ // timestamp; actual source score time takes precedence when recorded.
+ doc=makeDoc(old,capture);clockNow=now;
+ const attemptedPrior=structuredClone(old);
+ attemptedPrior.visits![0].lastNativeAttempt={at:iso(now-50000),fullSha:hash('previous attempted body'),excerptSha:hash('previous attempted body'),samplePolicyVersion:V3,outcome:'response_unknown'} as any;
+ doc=makeDoc(attemptedPrior,capture);
+ const attemptBefore=counts.save;
+ assert.equal((await write({siteId:site.id,receipts:[l1]})).results[0]?.reason,'native_attempt_precedence_unverified');
+ assert.equal((await write({siteId:site.id,receipts:[{...l1,sourceScoredAt:iso(now-100000)}]})).results[0]?.reason,'native_attempt_precedence_unverified');
+ assert.equal(counts.save,attemptBefore);
+ const unknownNative=structuredClone(old);unknownNative.queue[0].excerptSha=l1.fullSha;unknownNative.queue[0].samplePolicyVersion=V3;
+ unknownNative.visits![0].fullSha=l1.fullSha;unknownNative.visits![0].excerptSha=l1.fullSha;unknownNative.visits![0].samplePolicyVersion=V3;
+ doc=makeDoc(unknownNative,capture);
+ assert.equal((await write({siteId:site.id,receipts:[l1]})).results[0]?.reason,'existing_same_body_formal_unverified');
+ assert.equal(counts.save,attemptBefore);
+ // A legacy owner's current fail must not promote the prior different-body
+ // formal pass into a current native pass.
+ const oldPassed=structuredClone(old);oldPassed.queue[0].valueRisk=.10;oldPassed.visits![0].valueRisk=.10;
+ doc=makeDoc(oldPassed,capture);
+ const legacyFail=await write({siteId:site.id,receipts:[{...l1,valueRisk:.20}]});assert.equal(legacyFail.legacyImported,1);
+ const failRoute=readEditorialRepairRouting(value(doc.fields.editorialTriage) as EditorialTriage,canonicalKey,now);
+ assert.equal(failRoute.legacyOwnerCurrent?.legacy_owner_fail_current,1);assert.equal(failRoute.counts?.clefPassCurrent,0);
+ assert.equal(failRoute.recheckEvidence?.historicalNativeAtOrBelowThreshold,1);
+ console.log('legacy owner current complete V3 migration: separate historical summary, no formal pass or repeat native, one CAS, changed/held/newer proof PASS');
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}
