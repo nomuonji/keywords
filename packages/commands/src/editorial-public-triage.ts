@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { prioritizeEditorialRecheckHints, type EditorialRecheckHints } from './editorial-recheck-hints.js';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
@@ -1369,7 +1370,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
   const v2RunAssessed=new Set(offlineAll?.previouslyAssessedExcerptShas);
   // Only bounded codes, never an upstream body or URL.
   const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;reserveFullPolicyStorage?:(prospective:unknown)=>boolean;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;reserveFullPolicyStorage?:(prospective:unknown)=>boolean;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void;recheckHints?:EditorialRecheckHints;onRecheckHintObservation?:(url:string,fullSha:string|null)=>void}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const pilot=draftV2?.mode==='offline-target-pilot'?draftV2.context:options.reviewedPilot;
     if(options.reviewedPilot&&(!isReviewedPilotContext(options.reviewedPilot)||draftV2||options.reviewedPilot.entry.origin!==origin||!config.budgetDay))throw Error('inactive_sample_policy');
@@ -1495,10 +1496,15 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // including every reserved unknown-route slot. Rotate the residual
     // ordinary budget itself (same eligible inventory, cooldown and cursors)
     // so continuous verified releases cannot starve that lane.
-    const selected=priorityKeys.size?[
+    const hintPriority=fullMode&&options.recheckHints?.origin===origin?
+      prioritizeEditorialRecheckHints(options.recheckHints,eligible,priorityKeys,Math.floor(limit/2)-priorityKeys.size,at,canonicalKey):[];
+    const hintPriorityKeys=new Set(hintPriority.map(canonicalKey));
+    const allPriorityKeys=new Set([...priorityKeys,...hintPriorityKeys]);
+    const selected=allPriorityKeys.size?[
       ...prioritized.filter(u=>priorityKeys.has(canonicalKey(u))),
-      ...selectEligible(eligible.filter(u=>!priorityKeys.has(canonicalKey(u))),base.cursor,
-        rotationVisits,at,limit-priorityKeys.size,base.routeCursors,v2Mode?deferredCursors:undefined).selected,
+      ...hintPriority,
+      ...selectEligible(eligible.filter(u=>!allPriorityKeys.has(canonicalKey(u))),base.cursor,
+        rotationVisits,at,limit-allPriorityKeys.size,base.routeCursors,v2Mode?deferredCursors:undefined).selected,
     ]:selection.selected;
     base.recentReleasePriority=priorityKeys.size;
     base.deferred=selection.deferred;
@@ -1521,7 +1527,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
     const fetchWindow=async(batch:string[],policy:ClefSamplePolicy,includeFull=false)=>{
       // bounded parallel public fetches, no auth headers, no redirects
-      return Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
+      const rendered=await Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
         try{
           if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return {ok:false,failure:'sensitive_path_excluded'};
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
@@ -1544,6 +1550,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           return {ok:false,failure:error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error'};
         }
       }));
+      // Internal bounded observer only: no caller-provided score, URL, or
+      // release authority enters the existing fetch/native path.
+      if(fullMode&&options.recheckHints&&options.onRecheckHintObservation)
+        rendered.forEach((r,i)=>options.onRecheckHintObservation!(batch[i],r.ok?r.fullSha:null));
+      return rendered;
     };
     if(v2Mode||fullMode){
       // Normal rotation is shared. Only the one reviewed target may enter
@@ -1557,7 +1568,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
       const samplePolicyDeferrals:Partial<Record<SamplePolicyDeferral,number>>={};
       type Answer={valueRisk:number;claimRisk:number;native:NativeSampleReceipt};
-      const advance=(u:string,noSend=false)=>{const key=canonicalKey(u);if(priorityKeys.has(key))return;cursor=u;const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;deferredCursors[lane]=noSend?key:null;}};
+      const advance=(u:string,noSend=false)=>{const key=canonicalKey(u);if(allPriorityKeys.has(key))return;cursor=u;const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;deferredCursors[lane]=noSend?key:null;}};
       const newRows=(s:NativeSample,a:Answer,scoreAt:string)=>{
         const key=canonicalKey(s.url),old=history.get(key),bodyExtractorVersion=requiredPublicExtractorVersion(s.url);
         const extraction=bodyExtractorVersion?{bodyExtractorVersion}:{};
@@ -1600,7 +1611,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const sameFull=oldPolicy===CLEF_SAMPLE_POLICY_V3&&exact===CLEF_SAMPLE_POLICY_V3&&!!old&&!!s.completeArticle&&s.completeArticle.fullSha===old.fullSha&&old.excerptSha===s.completeArticle.excerptSha&&!old.lastNativeAttempt&&old.pendingScoreReason===undefined;
             // An early slot is ONLY for the previously failed exact live body.
             // A different body may use the normal due/release lane later.
-            if(old&&earlyRecheck(old)&&at-Date.parse(old.at)<30*86400000&&!priorityKeys.has(key)&&!sameLegacy){
+            if(old&&earlyRecheck(old)&&at-Date.parse(old.at)<30*86400000&&!allPriorityKeys.has(key)&&!sameLegacy){
               stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state',recheckMismatch:true}});continue;
             }
             // An unchanged public V1 FAIL may enter exactly one distinct full
@@ -1852,7 +1863,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       }
       // Priority revisits must not jump the ordinary rotation cursor.
       for(const u of sinceReceipt){
-        if(priorityKeys.has(canonicalKey(u)))continue;
+        if(allPriorityKeys.has(canonicalKey(u)))continue;
         cursor=u;
         const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;if(mixed)deferredCursors[lane]=null;}
       }
