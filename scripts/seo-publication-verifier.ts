@@ -1,3 +1,4 @@
+import { completeDescendantPaths, descendantScopeUnchanged, descendantPrScope, descendantCandidate, descendantDigest, exactImprovHistoricalCandidate, improvHistoricalRowProof, witnessedDescendantPublication, type DescendantObservation } from '../packages/commands/src/seo-descendant-publication.js';
 import { linkIdentity, generatedAnchorDestinations } from './seo-anchor-evidence.js';
 import { createHash } from 'node:crypto';
 import { jobWorldProfileText } from '../packages/commands/src/editorial-job-profile.js';
@@ -21,7 +22,7 @@ const publicationQuotaBlocked = (error: unknown) => reportFirestoreQuota(error, 
 });
 import {
   activePublicationTasks, boundLiteralFailureDetail, unchangedSettledLiteralFailure, settledLiteralFailureAge, LITERAL_FAILURE_MAX_SKIP_MS, boundGitHubPagesProject, boundLegacyPagesOrigin, completedProductionPagesDeployment, duePublicationBatch, exactGitHubPagesProduction,
-  exactUtcInstant, legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
+  exactUtcInstant, sameDescendantPagesDeployment, legacyPagesHtmlTarget, publicationAttemptStillCurrent, needsLegacyPagesBinding, aliasEnrichmentStillCurrent, publicationDispatchTarget, publicationTargetIds, publicationWaitBudget, type PagesProject, type ProductionProof
 } from './seo-publication-evidence.js';
 
 const token = process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim() ?? '';
@@ -42,7 +43,7 @@ async function gh<T>(url: string): Promise<T> {
 export async function comparePublicationCommits(
   repository: string, base: string, head: string,
   repositoryToken: string = token || proofToken
-): Promise<{ status: string }> {
+): Promise<{ status: string; changedPaths?:string[] }> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)
       || repository.split('/').some(part => part === '.' || part === '..')
       || !/^[a-f0-9]{40}$/.test(base) || !/^[a-f0-9]{40}$/.test(head)) {
@@ -57,7 +58,10 @@ export async function comparePublicationCommits(
   const result = await response.json() as { status?: string; ahead_by?: number; behind_by?: number };
   // An ancestry proof requires both relation and the expected numeric shape.
   if (result.status === 'ahead' && Number.isSafeInteger(result.ahead_by)
-      && result.ahead_by! > 0 && result.behind_by === 0) return { status: 'ahead' };
+      && result.ahead_by! > 0 && result.behind_by === 0) {
+    const paths=response.headers.get('link')?.includes('rel="next"')?null:completeDescendantPaths(result,base,head);
+    return {status:'ahead',...(paths!==null?{changedPaths:paths}:{})};
+  }
   if (result.status === 'identical' && result.ahead_by === 0 && result.behind_by === 0) return { status: 'identical' };
   return { status: 'unproven' };
 }
@@ -139,16 +143,21 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   if (!sha) return null;
   const proof = exactGitHubPagesProduction(current, sha);
   if (!proof) return null;
+  let changedPaths:string[]|undefined;
   if (sha !== task.resultCommitSha) {
     const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
     if (relation.status !== 'ahead') return null;
+    changedPaths=relation.changedPaths;
   }
   const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
   const pagesDeploymentId=current.canonical_deployment?.id;
   const completedAt=current.canonical_deployment?.latest_stage?.ended_on;
   if(explicitCompletionOnly&&(!exactUtcInstant(completedAt)||completedAt!==proof.at))return null;
+  const explicit=exactUtcInstant(completedAt)!==null&&completedAt===proof.at;
+  const descendant=changedPaths!==undefined&&explicit&&!!current.production_branch;
   return {...proof,...(typeof pagesDeploymentId==='string'?{pagesDeploymentId}:{}),...(legacyPagesOrigin?{legacyPagesOrigin}:{}),
-    ...(explicitCompletionOnly&&completedAt?{pagesCompletedAt:completedAt}:{})};
+    ...((explicitCompletionOnly||descendant)&&completedAt?{pagesCompletedAt:completedAt}:{}),
+    ...(descendant?{descendantChangedPaths:changedPaths,pagesProjectName:current.name,pagesBranch:current.production_branch}:{})};
 }
 
 async function readWorkersProof(path: string): Promise<unknown> {
@@ -359,6 +368,82 @@ async function connectEvent(task: SeoTaskRecord, publishedAt: string) {
   }
 }
 
+// Only the already-authenticated managed repository read credential, with the
+// same fixed GET/redirect semantics as the existing comparison. No retries
+// or alternate transport after a denial.
+async function descendantGit<T>(repository:string,suffix:string):Promise<T|null>{
+ const repositoryToken=token||proofToken;
+ if(!repositoryToken||!/^[-.\w]+\/[-.\w]+$/.test(repository))return null;
+ const r=await fetch(api(repository,suffix),{method:'GET',headers:{...headers,authorization:'Bearer '+repositoryToken},redirect:'error',signal:AbortSignal.timeout(10_000)});
+ if(!r.ok||r.headers.get('link')?.includes('rel="next"'))return null;
+ return r.json() as Promise<T>;
+}
+type DescendantFacts={sourceDigest:string;sourceScope:'unchanged_paths'|'improv_day_row'};
+async function actualDescendantPr(task:SeoTaskRecord,proof:ProductionProof):Promise<{pr:any;files:any[]}|null>{
+ const n=task.deliveryHandoff.prNumber;
+ if(!n||!proof.pagesBranch)return null;
+ const pr=await descendantGit<any>(task.repo,'/pulls/'+n);
+ if(!pr||pr.changed_files!==task.gitOperationCheckpoint?.paths.length)return null;
+ const files=await descendantGit<any[]>(task.repo,'/pulls/'+n+'/files?per_page=100');
+ return files&&descendantPrScope(task,pr,files,proof.pagesBranch)?{pr,files}:null;
+}
+async function canonicalDescendantStillCurrent(task:SeoTaskRecord,productionUrl:string,proof:ProductionProof):Promise<boolean>{
+ if(!proof.pagesProjectName)return false;
+ const current=await cloudflare<PagesProject>('/projects/'+encodeURIComponent(proof.pagesProjectName));
+ return sameDescendantPagesDeployment(current,task.repo,productionUrl,proof);
+}
+async function observeGenericDescendant(task:SeoTaskRecord,productionUrl:string,deployed:ProductionProof):Promise<DescendantFacts|'changed'|null>{
+ // Most releases are the exact SHA. Do not make extra requests on those, on
+ // ambiguous compare responses, changed touched paths, or noneligible Tasks.
+ if(!descendantCandidate(task,productionUrl)||deployed.sha===task.resultCommitSha||!deployed.pagesCompletedAt||
+  !deployed.pagesDeploymentId||!descendantScopeUnchanged(task.gitOperationCheckpoint?.paths,deployed.descendantChangedPaths))return null;
+ const pr=await actualDescendantPr(task,deployed);
+ if(!pr)return null;
+ if(!await canonicalDescendantStillCurrent(task,productionUrl,deployed))return 'changed';
+ return {sourceScope:'unchanged_paths',sourceDigest:descendantDigest({result:task.resultCommitSha,deployed:deployed.sha,
+  paths:task.gitOperationCheckpoint!.paths,changes:deployed.descendantChangedPaths,pr:pr.pr.number,files:pr.files.map(f=>({filename:f.filename,status:f.status}))})};
+}
+function descendantObservation(facts:DescendantFacts,proof:ProductionProof,mode:DescendantObservation['mode'],observedAt:string):DescendantObservation{
+ return {version:1,mode,observedAt,observedDeploymentSha:proof.sha,pagesDeploymentId:proof.pagesDeploymentId!,deployedAt:proof.pagesCompletedAt!,...facts};
+}
+
+// One explicitly reviewed old *completed* task, not a generic backfill.
+// Its historic release was already verified. Only enrich its existing
+// ownership proof; never write a new release timestamp or a native score.
+export async function enrichExactImprovHistoricalOwnership(task:SeoTaskRecord):Promise<boolean>{
+ if(process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_REPOSITORY!=='nomuonji/keywords'||
+  process.env.GITHUB_REF!=='refs/heads/main'||process.env.GITHUB_EVENT_NAME!=='push'||process.env.GITHUB_WORKFLOW!=='seo-delivery-controller'||
+  !exactImprovHistoricalCandidate(task))return false;
+ const site=await siteRegistryGet({id:task.siteId});
+ if(site.status!=='active'||site.repository!==task.repo||site.productionUrl!=='https://miai.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')return false;
+ const old=task.deploymentVerification,proof=await productionDeployment(task,site,true);
+ if(!proof||proof.sha!=='979e725714a5179a6b6068b6f2f28ddfac103a0e'||!proof.pagesCompletedAt||!proof.pagesDeploymentId||
+  !proof.descendantChangedPaths)return false;
+ // Historical and current deployments must each be real descendants. The
+ // reviewed renderer and data-loader have not changed; shared data siblings
+ // may differ, so independently compare only the exact target record below.
+ const routePaths=['src/pages/deai-wa-saiaku/[id].astro','src/lib/offlineEncounters.ts'];
+ const past=await comparePublicationCommits(task.repo,task.resultCommitSha!,old.deployedCommitSha!);
+ if(past.status!=='ahead'||!descendantScopeUnchanged(routePaths,past.changedPaths)||
+  !descendantScopeUnchanged(routePaths,proof.descendantChangedPaths))return false;
+ const pr=await actualDescendantPr(task,proof);
+ if(!pr)return false;
+ const files=[];
+ for(const ref of [task.resultCommitSha!,old.deployedCommitSha!,proof.sha]){
+  const f=await descendantGit<any>(task.repo,'/contents/src/data/worstEncounters.json?ref='+ref);
+  if(!f)return false;files.push(f);
+ }
+ const sourceDigest=improvHistoricalRowProof(files);
+ if(!sourceDigest)return false;
+ const aliases:{sourceUrl:string;targetUrl:string}[]=[];
+ await publicEvidence(task,site.productionUrl,undefined,aliases);
+ if(aliases.length||!await canonicalDescendantStillCurrent(task,site.productionUrl,proof))return false;
+ const observation=descendantObservation({sourceScope:'improv_day_row',sourceDigest},proof,'historical_ownership_only',new Date().toISOString());
+ const unchanged={status:old.status,checkedAt:old.checkedAt,productionUrl:old.productionUrl,deployedCommitSha:old.deployedCommitSha,detail:old.detail};
+ const saved=await seoTaskUpdate({id:task.id,expectedRevision:task.revision,deploymentVerification:unchanged},undefined,observation);
+ return witnessedDescendantPublication(saved)&&saved.deploymentVerification.checkedAt===old.checkedAt&&saved.deploymentVerification.deployedCommitSha===old.deployedCommitSha;
+}
+
 type PublicationResult = 'verified' | 'identity_only' | 'pending' | 'failed' | 'skipped';
 export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias = false, deferUnchangedFailure = false): Promise<PublicationResult> {
   if (task.status !== 'completed' || (task.deploymentVerification.status === 'verified' && !(enrichAlias&&needsLegacyPagesBinding(task)))) return 'skipped';
@@ -469,6 +554,15 @@ export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias
     return 'skipped';
   }
   if(enrichAlias&&!observedAliases.length)return 'skipped';
+  let descendantFacts:DescendantFacts|'changed'|null=null;
+  if(!enrichAlias&&!observedAliases.length){
+    try{descendantFacts=await observeGenericDescendant(current,site.productionUrl,deployed);}
+    catch{console.warn(`${task.id}: exact descendant ownership proof unavailable; no binding.`);}
+    if(descendantFacts==='changed'){
+      console.log(`${task.id}: canonical deployment changed during verification; stale evidence ignored.`);
+      return 'skipped';
+    }
+  }
   const observedAt=new Date().toISOString();
   const checkedAt=enrichAlias?task.deploymentVerification.checkedAt!:observedAt;
   const deploymentVerification = { status: 'verified' as const, checkedAt,
@@ -490,7 +584,8 @@ export async function verify(task: SeoTaskRecord, immediate = false, enrichAlias
     }
   }
   if(enrichAlias&&!binding)return 'skipped';
-  await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification}, binding);
+  const descendant=descendantFacts&&typeof descendantFacts==='object'?descendantObservation(descendantFacts,deployed,'release_verified',observedAt):undefined;
+  await seoTaskUpdate({id:task.id,expectedRevision:current.revision,deploymentVerification}, binding, descendant);
   if(!enrichAlias)await connectEvent(task, deployed.at);
   console.log(`${task.id}: verified ${deployed.sha}; optimization window linked where uniquely matched.`);
   return 'verified';

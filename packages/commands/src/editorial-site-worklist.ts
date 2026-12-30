@@ -1,3 +1,4 @@
+import { witnessedDescendantPublication } from './seo-descendant-publication.js';
 import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
@@ -921,7 +922,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
       date(h.updatedAt)&&date(h.handedOffAt)&&(Date.parse(cp.updatedAt)<=Date.parse(h.handedOffAt)||verifiedDirectPostMergeCheckpoint(t,cp,h,date))&&Date.parse(h.handedOffAt)<=Date.parse(h.updatedAt)&&
       present('completedAt')&&validField(rawFields.completedAt)&&date(t.completedAt)&&Date.parse(h.updatedAt)<=Date.parse(t.completedAt)&&
       present('resultCommitSha')&&validField(rawFields.resultCommitSha)&&sha(t.resultCommitSha)&&
-      v?.status==='verified'&&(v.deployedCommitSha===t.resultCommitSha||reviewedRecovered)&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
+      v?.status==='verified'&&(v.deployedCommitSha===t.resultCommitSha||reviewedRecovered||(!Object.hasOwn(rawFields,'id')&&witnessedDescendantPublication({...t,id:taskId},now)))&&date(v.checkedAt)&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&
       evidence.keys.length>0&&evidence.keys.every(k=>evidence.releases.has(k))&&!heldTargets;
     const completionIndices=t.history.flatMap((ev:any,i:number)=>['delivery_merged','direct_repository_batch_merged',MIAI_MERGED_RECOVERY_EVENT,JOBWORLD_J82_RECOVERY_EVENT].includes(ev.event)?[i]:[]);
     const startEvents=t.history.filter((ev:any)=>['git_operation_started','git_checkpoint_started','direct_repository_batch_started','worker_reclaimed'].includes(ev.event));

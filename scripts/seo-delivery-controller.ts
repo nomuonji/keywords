@@ -1,3 +1,4 @@
+import { IMPROV_HISTORICAL_ID, descendantIntroduction, descendantIntroductionCommit } from '../packages/commands/src/seo-descendant-publication.js';
 import {selectDeliverySite} from './seo-delivery-site-selection.js';
 import { appendFileSync, readFileSync } from 'node:fs';
 import {
@@ -1092,13 +1093,13 @@ async function main() {
   // already existing push run. The event is a wake hint, not authorization.
   // Reuse the scoped first snapshot or, if it lacks the exact ID, permit one
   // exact point read inside the verifier. No additional global query/poll.
-  let historicalIntro:'miai'|'j82'|null=null;
+  let historicalIntro:'miai'|'j82'|'improv'|null=null;
   if(!dryRun&&process.env.GITHUB_EVENT_NAME==='push'&&process.env.GITHUB_EVENT_PATH){
     try{
       const event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
-      const miaiHint=miaiRecoveryIntroduction(event),j82Hint=j82RecoveryIntroduction(event);
-      const hint=miaiHint??j82Hint;
-      if(hint&&!(miaiHint&&j82Hint)&&hint.sha===process.env.GITHUB_SHA){
+      const miaiHint=miaiRecoveryIntroduction(event),j82Hint=j82RecoveryIntroduction(event),improvHint=descendantIntroduction(event);
+      const hints=[miaiHint,j82Hint,improvHint].filter(Boolean),hint=miaiHint??j82Hint??improvHint;
+      if(hint&&hints.length===1&&hint.sha===process.env.GITHUB_SHA){
         // One exact central-repo metadata read with its existing credential.
         const commitToken=process.env.SEO_PUBLICATION_GITHUB_TOKEN?.trim()||token;
         const response=await fetch(api('nomuonji/keywords','/commits/'+hint.sha),{
@@ -1108,12 +1109,27 @@ async function main() {
           const metadata=await response.json();
           if(miaiHint&&miaiRecoveryIntroductionCommit(hint,metadata))historicalIntro='miai';
           if(j82Hint&&j82RecoveryIntroductionCommit(hint,metadata))historicalIntro='j82';
+          if(improvHint&&descendantIntroductionCommit(hint,metadata))historicalIntro='improv';
         }
         if(!historicalIntro)console.log('Historical introduction commit proof unavailable; no recovery attempted.');
       }
     }catch{console.log('Historical introduction wake evidence unavailable; no recovery attempted.');}
   }
-  if(historicalIntro){
+  if(historicalIntro==='improv'){
+    // This reviewed Task is already completed, so it is not in the existing
+    // in-progress status snapshot. One exact read, then the normal verifier
+    // and existing revision CAS. Never retry this introduction lookup.
+    try{
+      const task=await seoTaskGet({id:IMPROV_HISTORICAL_ID});
+      const {enrichExactImprovHistoricalOwnership}=await import('./seo-publication-verifier.js');
+      if(await enrichExactImprovHistoricalOwnership(task))
+        console.log('Exact historic Improv day descendant ownership enriched; old release and Clef scores unchanged.');
+      else console.log('Exact historic Improv day evidence unavailable or changed; prior owner retained.');
+    }catch(error){
+      if(firestoreRateLimited(error))throw error;
+      console.warn('Exact historic Improv day ownership not enriched: '+(error instanceof Error?error.message:'unknown'));
+    }
+  }else if(historicalIntro){
     const j82=historicalIntro==='j82',id=j82?JOBWORLD_J82_RECOVERY_ID:MIAI_MERGED_RECOVERY_ID;
     const label=j82?'Job World J82':'Miai';
     const candidate=j82?exactJobWorldJ82RecoveryCandidate:exactMiaiRecoveryCandidate;
