@@ -260,6 +260,7 @@ type Routing = {
   evidenceCoverage: RoutingEvidenceCoverage | null;
   samplePolicyBreakdown: SamplePolicyBreakdown | null;
   signedPublicCurrent?: {observed:number;latestAt:string|null;newInventory:number;newInventoryFail:number;heldNewInventoryEvidence:number};
+  // held overlaps quality pass/fail when edit scope is held or incomplete.
   legacyOwnerCurrent?:{status:'observed'|'unavailable';legacy_owner_pass_current:number;legacy_owner_fail_current:number;held:number;other:number;passUrls:string[]};
 };
 
@@ -400,13 +401,14 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
    }
    newSignedKeys.add(key);return [observationToNativeRows(o,key).q];
   });
-  // Legacy owner records are current quality observations, never native pass
-  // receipts. First sitemap observations cannot consume opaque held counts.
+  // Current owner quality is independent of edit ownership. The held
+  // diagnostic overlaps pass/fail; it does not revoke a verified body match.
+  // First sitemap observations never consume opaque held/unscored counts.
   for(const o of legacy??[]){
     const u=o.record.canonicalUrl,key=keyForUrl(u);
     if(!key||rawKeys.has(key))continue;
     if(signedAffected.has(u)||!currentLegacyOwnerObservation(o,undefined,visits.get(key),now)){legacyOther++;continue;}
-    if(unscoredHoldUncertain||signedManualHolds?.has(key)||held.has(key)){legacyHeld++;continue;}
+    if(unscoredHoldUncertain||signedManualHolds?.has(key)||held.has(key))legacyHeld++;
     if(o.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)legacyPassUrls.push(u);else legacyFails++;
   }
   const seen = new Set<string>(), activeReviewQueue: ReviewCandidate[] = [], recheckSample: Routing['recheckSample'] = [];
@@ -421,16 +423,20 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
     seen.add(key);
     const ownerLegacy=legacyByUrl.get(q.url),vOriginal=visits.get(key);
     const ownerCurrent=ownerLegacy&&!duplicateVisitKeys.has(key)&&!signedAffected.has(q.url)&&currentLegacyOwnerObservation(ownerLegacy,q,vOriginal,now);
-    if(held.has(key)||ownerCurrent&&signedManualHolds?.has(key)){if(ownerCurrent)legacyHeld++;continue;}
+    const editHeld=held.has(key)||!!signedManualHolds?.has(key);
+    if(ownerCurrent&&ownerLegacy){
+      if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)legacyPassUrls.push(q.url);else legacyFails++;
+      if(editHeld||!e.heldLookupComplete||!signedManualHolds)legacyHeld++;
+    }
+    if(held.has(key)||ownerCurrent&&editHeld)continue;
     if(ownerLegacy){
       if(!ownerCurrent)legacyOther++;
-      else if(!e.heldLookupComplete||!signedManualHolds){legacyHeld++;recheck++;recheckEvidence.unknownOrIncompatible++;continue;}
-      else if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK){legacyPassUrls.push(q.url);continue;}
+      else if(ownerLegacy.record.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)continue;
       else {
         // The exact current owner record fails, so the old native score is
         // historical even when it was a pass. Do not claim a new native fail
         // either; retain the separate owner fail and recheck classification.
-        legacyFails++;recheck++;
+        recheck++;
         const oldPolicy=verifiedNativeReceiptPolicy(q,vOriginal,captured);
         if(oldPolicy===null)recheckEvidence.unknownOrIncompatible++;
         else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK)recheckEvidence.historicalNativeAboveThreshold++;

@@ -7,8 +7,8 @@ import { prepareEditorialQueueEvidence, readEditorialRepairRouting } from '../pa
 import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
- signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
-import { LEGACY_OWNER_KIND,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
+ scopeUrl, signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
+import { LEGACY_OWNER_KIND,legacyOwnerRecord,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
 
 // The deployed Vercel function compiles source-relative .js imports; a TS
@@ -177,7 +177,17 @@ try{
  assert.deepEqual((await write({siteId:site.id,receipts:[l1,l2]})).results.map(x=>x.status),['already_legacy','already_legacy']);assert.equal(counts.save,replayBefore);
  const heldArchive=structuredClone(archiveOverlay);heldArchive.queueRouting!.heldScoreKeys=[canonicalKey(urls[0])];heldArchive.queueRouting!.heldInScope=1;heldArchive.queueRouting!.manualHoldKeys=[canonicalKey(urls[0])];
  const heldArchiveRoute=readEditorialRepairRouting(heldArchive,canonicalKey,now);
- assert.equal(heldArchiveRoute.counts?.held,1);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.legacy_owner_pass_current,1);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.held,1);
+ assert.equal(heldArchiveRoute.counts?.held,1);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.legacy_owner_pass_current,2);assert.equal(heldArchiveRoute.legacyOwnerCurrent?.held,1);
+ const partialHolds=structuredClone(heldArchive);partialHolds.queueRouting!.heldLookupComplete=false;partialHolds.queueRouting!.manualHoldKeys=undefined as any;
+ const partialRoute=readEditorialRepairRouting(partialHolds,canonicalKey,now);
+ assert.equal(partialRoute.legacyOwnerCurrent?.legacy_owner_pass_current,2);assert.equal(partialRoute.legacyOwnerCurrent?.held,2);
+ assert.equal(partialRoute.counts?.held,1);assert.equal(partialRoute.counts?.clefPassCurrent,0);
+ assert.ok(!partialRoute.activeReviewQueue.some(q=>q.url===urls[0]));
+ const unknownOnly=structuredClone(archiveOverlay);unknownOnly.queueRouting!.heldLookupComplete=false;
+ const unknownRoute=readEditorialRepairRouting(unknownOnly,canonicalKey,now);
+ assert.equal(unknownRoute.legacyOwnerCurrent?.legacy_owner_pass_current,2);assert.equal(unknownRoute.legacyOwnerCurrent?.held,2);
+ assert.equal(unknownRoute.counts?.held,0);assert.equal(unknownRoute.counts?.recheck,2);assert.equal(unknownRoute.counts?.clefPassCurrent,0);
+ assert.ok(!unknownRoute.activeReviewQueue.some(q=>q.url===urls[0]));
  const legacyDay=now+2*86400000+1000;
  const reusedLegacy=await daily(archiveOverlay,urls[0],legacyDay,fetcher);
  assert.equal(reusedLegacy.legacyOwnerReused,1);assert.equal(reusedLegacy.scored,0);assert.equal(reusedLegacy.reused??0,0);assert.equal(counts.native,0);
@@ -217,9 +227,35 @@ try{
  const oldPassed=structuredClone(old);oldPassed.queue[0].valueRisk=.10;oldPassed.visits![0].valueRisk=.10;
  doc=makeDoc(oldPassed,capture);
  const legacyFail=await write({siteId:site.id,receipts:[{...l1,valueRisk:.20}]});assert.equal(legacyFail.legacyImported,1);
- const failRoute=readEditorialRepairRouting(value(doc.fields.editorialTriage) as EditorialTriage,canonicalKey,now);
+ const legacyFailedOverlay=value(doc.fields.editorialTriage) as EditorialTriage;
+ const failRoute=readEditorialRepairRouting(legacyFailedOverlay,canonicalKey,now);
  assert.equal(failRoute.legacyOwnerCurrent?.legacy_owner_fail_current,1);assert.equal(failRoute.counts?.clefPassCurrent,0);
  assert.equal(failRoute.recheckEvidence?.historicalNativeAtOrBelowThreshold,1);
+ const unknownFail=structuredClone(legacyFailedOverlay);unknownFail.queueRouting!.heldLookupComplete=false;
+ const unknownFailRoute=readEditorialRepairRouting(unknownFail,canonicalKey,now);
+ assert.equal(unknownFailRoute.legacyOwnerCurrent?.legacy_owner_fail_current,1);assert.equal(unknownFailRoute.legacyOwnerCurrent?.held,1);
+ assert.equal(unknownFailRoute.counts?.clefPassCurrent,0);assert.equal(unknownFailRoute.counts?.actionable,0);assert.equal(unknownFailRoute.counts?.recheck,3);
+ const knownFail=structuredClone(unknownFail);knownFail.queueRouting!.heldScoreKeys=[canonicalKey(urls[0])];knownFail.queueRouting!.heldInScope=1;
+ const knownFailRoute=readEditorialRepairRouting(knownFail,canonicalKey,now);
+ assert.equal(knownFailRoute.legacyOwnerCurrent?.legacy_owner_fail_current,1);assert.equal(knownFailRoute.counts?.held,1);assert.equal(knownFailRoute.counts?.recheck,2);
+ // The archived sleep article is not adult content. Only this exact legacy
+ // site/repository/URL tuple can pass the owner archive admission; ordinary
+ // signed/native sensitive-path filters remain unchanged.
+ const napSite={id:'otonano-reset',repository:'nomuonji/otonano_reset-blog',productionUrl:'https://otonano.antonbase.com/',status:'active'};
+ const napOrigin=new URL(napSite.productionUrl).origin,napUrl=napOrigin+'/blog/2026-08-26-nap-cannot-sleep-adult/';
+ const napHtml=html(napUrl,'synthetic nap guide'),napSample=finalDraftSample(napUrl,napOrigin,napHtml,V3)!;assert.ok(napSample);
+ const nap={...l1,siteId:napSite.id,repository:napSite.repository,canonicalUrl:napUrl,fullSha:napSample.fullSha};
+ assert.ok(legacyOwnerRecord(nap,now));assert.equal(scopeUrl(napUrl),false);
+ for(const record of [{...nap,siteId:'other-site'},{...nap,repository:'owner/other'},{...nap,canonicalUrl:napUrl+'?x=1'},{...nap,canonicalUrl:napOrigin+'/blog/other-adult/'},{...nap,canonicalUrl:napUrl.replace('otonano.','other.')},{...nap,canonicalUrl:napUrl+'#'}])assert.equal(legacyOwnerRecord(record,now),null);
+ let napFetches=0,napWrites=0;
+ const napName='projects/test/databases/(default)/documents/seoPlanningDigests/'+napSite.id;
+ const napOld={...old,queue:[],visits:[],inventoryCount:1,queueRouting:{...old.queueRouting,unscoredInInventory:1}};
+ let napDoc={name:napName,updateTime:capture,fields:{siteId:field(napSite.id),repository:field(napSite.repository),productionUrl:field(napSite.productionUrl),editorialTriage:field(napOld)}};
+ const napWriter=createSignedPublicObservationsWriter({keys:()=>null,site:async()=>napSite,get:async()=>structuredClone(napDoc),save:async(_id,t,ut)=>{assert.equal(ut,napDoc.updateTime);napWrites++;napDoc={...napDoc,updateTime:iso(now+napWrites),fields:{...napDoc.fields,editorialTriage:field(t)}};return structuredClone(napDoc);},expectedName:()=>napName,clock:()=>now,inventory:async()=>({complete:true,rejectedUrls:0,urls:[napUrl]}),fetcher:async(u)=>{assert.equal(String(u),napUrl);napFetches++;const r=new Response(napHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:napUrl});return r;}});
+ assert.equal((await napWriter({siteId:napSite.id,receipts:[{...nap,fullSha:hash('wrong body')}]})).results[0]?.reason,'current_v3_public_body_mismatch');assert.equal(napWrites,0);
+ assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).legacyImported,1);assert.equal(napWrites,1);assert.equal(napFetches,2);
+ assert.equal(readEditorialRepairRouting(value(napDoc.fields.editorialTriage) as EditorialTriage,canonicalKey,now).legacyOwnerCurrent?.legacy_owner_pass_current,1);
+ assert.equal((await napWriter({siteId:napSite.id,receipts:[nap]})).results[0]?.status,'already_legacy');assert.equal(napFetches,2);assert.equal(napWrites,1);
  console.log('legacy owner current complete V3 migration: separate historical summary, no formal pass or repeat native, one CAS, changed/held/newer proof PASS');
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}
