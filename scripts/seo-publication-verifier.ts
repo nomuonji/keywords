@@ -43,7 +43,7 @@ async function gh<T>(url: string): Promise<T> {
 export async function comparePublicationCommits(
   repository: string, base: string, head: string,
   repositoryToken: string = token || proofToken
-): Promise<{ status: string; changedPaths?:string[] }> {
+): Promise<{ status: string; changedPaths?:string[]; changedDigest?:string }> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)
       || repository.split('/').some(part => part === '.' || part === '..')
       || !/^[a-f0-9]{40}$/.test(base) || !/^[a-f0-9]{40}$/.test(head)) {
@@ -60,7 +60,7 @@ export async function comparePublicationCommits(
   if (result.status === 'ahead' && Number.isSafeInteger(result.ahead_by)
       && result.ahead_by! > 0 && result.behind_by === 0) {
     const paths=response.headers.get('link')?.includes('rel="next"')?null:completeDescendantPaths(result,base,head);
-    return {status:'ahead',...(paths!==null?{changedPaths:paths}:{})};
+    return {status:'ahead',...(paths!==null?{changedPaths:paths,changedDigest:descendantDigest((result as any).files.map((f:any)=>({filename:f.filename,status:f.status,sha:f.sha})).sort((a:any,b:any)=>a.filename<b.filename?-1:a.filename>b.filename?1:0))}:{})};
   }
   if (result.status === 'identical' && result.ahead_by === 0 && result.behind_by === 0) return { status: 'identical' };
   return { status: 'unproven' };
@@ -143,21 +143,22 @@ async function successfulPagesDeployment(task: Pick<SeoTaskRecord, 'repo' | 'res
   if (!sha) return null;
   const proof = exactGitHubPagesProduction(current, sha);
   if (!proof) return null;
-  let changedPaths:string[]|undefined;
+  let changedPaths:string[]|undefined,changedDigest:string|undefined;
   if (sha !== task.resultCommitSha) {
     const relation = await comparePublicationCommits(task.repo, task.resultCommitSha, sha);
     if (relation.status !== 'ahead') return null;
     changedPaths=relation.changedPaths;
+    changedDigest=relation.changedDigest;
   }
   const legacyPagesOrigin = boundLegacyPagesOrigin(projects, current, task.repo, productionUrl);
   const pagesDeploymentId=current.canonical_deployment?.id;
   const completedAt=current.canonical_deployment?.latest_stage?.ended_on;
   if(explicitCompletionOnly&&(!exactUtcInstant(completedAt)||completedAt!==proof.at))return null;
   const explicit=exactUtcInstant(completedAt)!==null&&completedAt===proof.at;
-  const descendant=changedPaths!==undefined&&explicit&&!!current.production_branch;
+  const descendant=changedPaths!==undefined&&changedDigest!==undefined&&explicit&&!!current.production_branch;
   return {...proof,...(typeof pagesDeploymentId==='string'?{pagesDeploymentId}:{}),...(legacyPagesOrigin?{legacyPagesOrigin}:{}),
     ...((explicitCompletionOnly||descendant)&&completedAt?{pagesCompletedAt:completedAt}:{}),
-    ...(descendant?{descendantChangedPaths:changedPaths,pagesProjectName:current.name,pagesBranch:current.production_branch}:{})};
+    ...(descendant?{descendantChangedPaths:changedPaths,descendantChangedDigest:changedDigest,pagesProjectName:current.name,pagesBranch:current.production_branch}:{})};
 }
 
 async function readWorkersProof(path: string): Promise<unknown> {
@@ -396,12 +397,12 @@ async function observeGenericDescendant(task:SeoTaskRecord,productionUrl:string,
  // Most releases are the exact SHA. Do not make extra requests on those, on
  // ambiguous compare responses, changed touched paths, or noneligible Tasks.
  if(!descendantCandidate(task,productionUrl)||deployed.sha===task.resultCommitSha||!deployed.pagesCompletedAt||
-  !deployed.pagesDeploymentId||!descendantScopeUnchanged(task.gitOperationCheckpoint?.paths,deployed.descendantChangedPaths))return null;
+  !deployed.pagesDeploymentId||!deployed.descendantChangedDigest||!descendantScopeUnchanged(task.gitOperationCheckpoint?.paths,deployed.descendantChangedPaths))return null;
  const pr=await actualDescendantPr(task,deployed);
  if(!pr)return null;
  if(!await canonicalDescendantStillCurrent(task,productionUrl,deployed))return 'changed';
  return {sourceScope:'unchanged_paths',sourceDigest:descendantDigest({result:task.resultCommitSha,deployed:deployed.sha,
-  paths:task.gitOperationCheckpoint!.paths,changes:deployed.descendantChangedPaths,pr:pr.pr.number,files:pr.files.map(f=>({filename:f.filename,status:f.status}))})};
+  paths:task.gitOperationCheckpoint!.paths,changes:deployed.descendantChangedPaths,changedDigest:deployed.descendantChangedDigest,pr:pr.pr.number,files:pr.files.map(f=>({filename:f.filename,status:f.status,sha:f.sha}))})};
 }
 function descendantObservation(facts:DescendantFacts,proof:ProductionProof,mode:DescendantObservation['mode'],observedAt:string):DescendantObservation{
  return {version:1,mode,observedAt,observedDeploymentSha:proof.sha,pagesDeploymentId:proof.pagesDeploymentId!,deployedAt:proof.pagesCompletedAt!,...facts};

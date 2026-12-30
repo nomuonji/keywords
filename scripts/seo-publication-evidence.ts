@@ -76,7 +76,7 @@ export function boundLegacyPagesOrigin(projects: PagesProject[], current: PagesP
   return 'https://' + alias;
 }
 
-export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string; pagesCompletedAt?: string; pagesProjectName?:string; pagesBranch?:string; descendantChangedPaths?:string[]};
+export type ProductionProof = {sha: string; at: string; legacyPagesOrigin?: string; providerDetail?: string; pagesDeploymentId?: string; pagesCompletedAt?: string; pagesProjectName?:string; pagesBranch?:string; descendantChangedPaths?:string[]; descendantChangedDigest?:string};
 export function sameDescendantPagesDeployment(project:PagesProject,repository:string,origin:string,proof:ProductionProof):boolean{
   try{
     const current=exactGitHubPagesProduction(project,proof.sha);

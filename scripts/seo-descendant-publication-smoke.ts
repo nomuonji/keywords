@@ -141,7 +141,7 @@ const row={
 const blobs=["57e80d237e499f8f60f726a802a5a96db4c79cb2","23418a549338b9a12c2515d654ce805811c27f54","800b534a0154ec3885f247a57e0c34fb3a9282e4"];
 const now=Date.parse('2026-12-30T09:10:00.000Z');
 const result=old.resultCommitSha,observed='979e725714a5179a6b6068b6f2f28ddfac103a0e';
-const relation={status:'ahead',ahead_by:3,behind_by:0,total_commits:3,base_commit:{sha:result},merge_base_commit:{sha:result},commits:[{sha:'d'.repeat(40)},{sha:'e'.repeat(40)},{sha:observed}],files:[{filename:'src/content/blog/other.md',status:'modified'}]};
+const relation={status:'ahead',ahead_by:3,behind_by:0,total_commits:3,base_commit:{sha:result},merge_base_commit:{sha:result},commits:[{sha:'d'.repeat(40)},{sha:'e'.repeat(40)},{sha:observed}],files:[{filename:'src/content/blog/other.md',status:'modified',sha:'a'.repeat(40)}]};
 assert.deepEqual(completeDescendantPaths(relation,result,observed),['src/content/blog/other.md']);
 assert.equal(descendantScopeUnchanged(old.gitOperationCheckpoint.paths,completeDescendantPaths(relation,result,observed)),true);
 for(const x of [
@@ -151,7 +151,8 @@ for(const x of [
  {...relation,total_commits:4}, {...relation,total_commits:undefined}, {...relation,commits:[{sha:'bad'},relation.commits[1],relation.commits[2]]},
  {...relation,commits:[relation.commits[0],relation.commits[0],relation.commits[2]]},
  {...relation,ahead_by:250,total_commits:250,commits:Array.from({length:250},(_,i)=>({sha:i===249?observed:i.toString(16).padStart(40,'0')}))}, {...relation,files:undefined},
- {...relation,files:[{filename:'x',status:'renamed',previous_filename:'src/data/worstEncounters.json'}]},
+ {...relation,files:[{filename:'x',status:'renamed',sha:'a'.repeat(40),previous_filename:'src/data/worstEncounters.json'}]},
+ {...relation,files:[{filename:'x',status:'modified'}]},{...relation,files:[{filename:'x',status:'modified',sha:'invalid'}]},
  {...relation,files:[{filename:'../x',status:'modified'}]},
  {...relation,files:[{filename:'x',status:'modified'},{filename:'x',status:'added'}]},
  {...relation,files:Array.from({length:300},(_,i)=>({filename:'x'+i,status:'modified'}))}
@@ -162,11 +163,12 @@ assert.equal(descendantScopeUnchanged([],['other']),false);
 assert.equal(descendantScopeUnchanged(old.gitOperationCheckpoint.paths,null),false);
 const cp=old.gitOperationCheckpoint,h=old.deliveryHandoff;
 const pr={number:41,state:'closed',merged:true,draft:false,html_url:h.prUrl,head:{sha:cp.headSha,ref:cp.branch,repo:{full_name:old.repo}},base:{sha:cp.baseSha,ref:'main',repo:{full_name:old.repo}},merge_commit_sha:result,merged_at:'2026-12-15T14:43:47Z',changed_files:1};
-const files=[{filename:cp.paths[0],status:'modified'}];
+const files=[{filename:cp.paths[0],status:'modified',sha:'a'.repeat(40)}];
 assert.equal(descendantPrScope(old,pr,files,'main'),true);
 for(const p of [{...pr,merged:false},{...pr,merge_commit_sha:'a'.repeat(40)},{...pr,base:{...pr.base,ref:'other'}},{...pr,head:{...pr.head,sha:'b'.repeat(40)}},{...pr,changed_files:2}])
  assert.equal(descendantPrScope(old,p,files,'main'),false);
-assert.equal(descendantPrScope(old,pr,[{filename:'other',status:'modified'}],'main'),false);
+assert.equal(descendantPrScope(old,pr,[{filename:'other',status:'modified',sha:'a'.repeat(40)}],'main'),false);
+assert.equal(descendantPrScope(old,pr,[{filename:cp.paths[0],status:'modified'}],'main'),false);
 assert.equal(descendantPrScope(old,pr,[{filename:cp.paths[0],status:'renamed'}],'main'),false);
 assert.equal(descendantCandidate(old,'https://miai.antonbase.com/'),true);
 assert.equal(descendantCandidate({...old,deploymentVerification:{...old.deploymentVerification,productionUrl:'https://miai.antonbase.com:8443/'},targetUrls:['https://miai.antonbase.com:8443/deai-wa-saiaku/improv-day/'],acceptanceChecks:[{...old.acceptanceChecks[0],url:'https://miai.antonbase.com:8443/deai-wa-saiaku/improv-day/'}]},'https://miai.antonbase.com:8443/'),false);
@@ -198,7 +200,7 @@ for(const mutated of [
 ])assert.equal(witnessedDescendantPublication(mutated,now),false);
 for(const obs of [
  {...history,observedAt:'2026-12-30T10:00:00.000Z'}, {...history,deployedAt:'2026-02-30T00:00:00Z'},
- {...history,observedDeploymentSha:'a'.repeat(40)}, {...history,sourceScope:'unchanged_paths'}
+ {...history,observedDeploymentSha:'a'.repeat(40)}, {...history,sourceScope:'unchanged_paths'}, {...history,deployedAt:'2026-12-30T09:05:00.000999Z'}
 ])assert.equal(bindDescendantObservation(old,obs as any,now),null);
 assert.equal(Number.isFinite(descendantInstant('2026-02-30T00:00:00Z')),false);
 const normal={...old,id:'generic-task',gitOperationCheckpoint:{...cp,branch:'seo/generic-task'},deliveryHandoff:{...h,branch:'seo/generic-task'},

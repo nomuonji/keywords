@@ -38,7 +38,7 @@ export function completeDescendantPaths(raw:unknown,base:string,head:string):str
   raw.commits.at(-1)?.sha!==head||!Array.isArray(raw.files)||raw.files.length>=300)return null;
  const files:string[]=[];
  for(const f of raw.files){
-  if(!obj(f)||!descendantPath(f.filename)||!['added','modified','removed'].includes(f.status)||f.previous_filename!=null||files.some(p=>descendantPathConflict(p,f.filename)))return null;
+  if(!obj(f)||!descendantPath(f.filename)||!sha(f.sha)||!['added','modified','removed'].includes(f.status)||f.previous_filename!=null||files.some(p=>descendantPathConflict(p,f.filename)))return null;
   files.push(f.filename);
  }
  return files.sort();
@@ -58,7 +58,7 @@ export function descendantPrScope(t:any,p:unknown,files:unknown,defaultBranch:st
   p.head?.sha===cp.headSha&&p.head.ref===cp.branch&&p.head.repo?.full_name===t.repo&&p.base?.repo?.full_name===t.repo&&p.base.sha===cp.baseSha&&
   text(defaultBranch)&&p.base.ref===defaultBranch&&p.base.ref!==cp.branch&&p.merge_commit_sha===t.resultCommitSha&&Number.isFinite(descendantInstant(p.merged_at))&&
   descendantInstant(p.merged_at)<=descendantInstant(t.completedAt)&&Number.isSafeInteger(p.changed_files)&&p.changed_files===cp.paths.length&&files.length===cp.paths.length&&
-  files.every(f=>obj(f)&&descendantPath(f.filename)&&['added','modified','removed'].includes(f.status)&&f.previous_filename==null)&&
+  files.every(f=>obj(f)&&descendantPath(f.filename)&&sha(f.sha)&&['added','modified','removed'].includes(f.status)&&f.previous_filename==null)&&
   new Set(files.map(f=>f.filename)).size===files.length&&cp.paths.every((path:string)=>files.some(f=>f.filename===path));
 }
 
@@ -95,6 +95,7 @@ function observationOK(t:any,o:unknown,now:number):o is DescendantObservation{
    !['unchanged_paths','improv_day_row'].includes(o.sourceScope)||!digest(o.sourceDigest)||!sha(o.observedDeploymentSha)||!uuid(o.pagesDeploymentId)||
    !descendantCandidate(t,t?.deploymentVerification?.productionUrl,true))return false;
  const v=t.deploymentVerification,observed=descendantInstant(o.observedAt),checked=descendantInstant(v.checkedAt),deployed=descendantInstant(o.deployedAt),completed=descendantInstant(t.completedAt);
+ if(deployed===observed&&typeof o.deployedAt==='string'&&/[1-9]/.test((o.deployedAt.match(/\.(\d+)Z$/)?.[1]??'').slice(3)))return false;
  if(v.status!=='verified'||!sha(v.deployedCommitSha)||v.deployedCommitSha===t.resultCommitSha||o.observedDeploymentSha===t.resultCommitSha||
   !(completed<=checked&&checked<=observed&&completed<=deployed&&deployed<=observed&&observed<=now)||typeof v.detail!=='string'||!v.detail.includes('deployment='+v.deployedCommitSha))return false;
  if(o.mode==='release_verified')return o.sourceScope==='unchanged_paths'&&o.observedDeploymentSha===v.deployedCommitSha&&o.observedAt===v.checkedAt;
