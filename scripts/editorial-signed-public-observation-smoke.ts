@@ -75,6 +75,10 @@ try{
  assert.equal(signedObservationReusable(stored,ov.queue[0],{...ov.visits![0],at:iso(now+1)},now+30000),false);
  assert.equal(signedObservationReusable(stored,ov.queue[0],{...ov.visits![0],excerptSha:hash('mismatch')},now+30000),false);
  assert.equal(signedObservationReusable(stored,undefined,ov.visits![0],now),false);
+ const pendingChanged=structuredClone(ov);const changedVisit=pendingChanged.visits!.find(v=>v.key===canonicalKey(urls[0]))!;
+ changedVisit.pendingScoreReason='content_changed';changedVisit.unavailable=true; // same old timestamp deliberately retained
+ assert.equal(signedObservationReusable(stored,ov.queue[0],changedVisit,now+30000),false);
+ assert.equal(readEditorialRepairRouting(pendingChanged,canonicalKey,now).counts?.clefPassCurrent,0);
  assert.deepEqual(route.counts,{actionable:2,recheck:0,clefPassCurrent:1,held:0});
  assert.equal(route.coverage,'partial');assert.equal(route.signedPublicCurrent?.observed,2);
  const duplicate=await write({siteId:site.id,receipts:[a,b]});assert.deepEqual(duplicate.results.map(x=>x?.status),['already_synced','already_synced']);

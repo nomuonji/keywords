@@ -152,19 +152,33 @@ export function signedOverlayState(raw:unknown,keys:PublicClefKeyring|null,now=D
  * Later ordinary visits, even unavailable ones, supersede this observation.
  * An older remembered release time cannot be erased by an overlay. */
 type RawSignedQ={url:string;observedAt?:string;excerptSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string};
-type RawSignedV={at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string;lastNativeAttempt?:unknown;unavailable?:boolean;pendingScoreReason?:unknown;routingObservation?:{lastKnownReleaseAt?:number}};
+type RawSignedV={at?:string;excerptSha?:string;fullSha?:string;samplePolicyVersion?:unknown;bodyExtractorVersion?:string;lastNativeAttempt?:unknown;unavailable?:boolean;pendingScoreReason?:unknown;routingObservation?:{lastKnownReleaseAt?:number;inventorySeenAt?:string}};
 const releaseAt=(v:RawSignedV|undefined):number|null=>v?.routingObservation?.lastKnownReleaseAt??null;
 const releaseSafe=(v:RawSignedV|undefined,at:number)=>releaseAt(v)===null||Number.isSafeInteger(releaseAt(v))&&releaseAt(v)!>0&&releaseAt(v)!<=at;
 /** Immutable original q/v preimage. The ordinary renderer may update only
  * visit at/unavailable/render reason and inventorySeenAt on a failed fetch.
  * Every other grade, body, sample policy, attempt or release change invalidates
  * this preimage. This witness is created only by the canonical sync writer. */
-export function signedHistoricalIdentity(q:RawSignedQ|undefined,v:RawSignedV|undefined):string|null{
+type PriorPendingState={reason:null|'content_changed'|'rubric_unconfirmed';unavailable:boolean};
+export function signedHistoricalIdentity(q:RawSignedQ|undefined,v:RawSignedV|undefined,renderMissPrior?:PriorPendingState):string|null{
  if(!q||!v||!hex(q.excerptSha)||!hex(v.excerptSha)||!hex(v.fullSha)||q.excerptSha!==v.excerptSha||
   knownSamplePolicy(q.samplePolicyVersion)===null||knownSamplePolicy(q.samplePolicyVersion)!==knownSamplePolicy(v.samplePolicyVersion)||(q.bodyExtractorVersion??null)!==(v.bodyExtractorVersion??null)||
   !Number.isFinite(instant(q.observedAt))||!Number.isFinite(instant(v.at))||instant(q.observedAt)>instant(v.at))return null;
  const immutable=Object.fromEntries(Object.entries(v).filter(([k])=>!['at','unavailable','pendingScoreReason','routingObservation'].includes(k)));
- return signedPublicSha(signedPublicCanonicalJson({q,immutable,releaseAt:releaseAt(v)}));
+ const reason=v.pendingScoreReason==='render_unavailable'?null:v.pendingScoreReason??null;
+ if(reason!==null&&reason!=='content_changed'&&reason!=='rubric_unconfirmed')return null;
+ const pending=renderMissPrior??{reason,unavailable:v.pendingScoreReason!=='render_unavailable'&&v.unavailable===true};
+ return signedPublicSha(signedPublicCanonicalJson({q,immutable,releaseAt:releaseAt(v),pending}));
+}
+function priorIdentityMatches(q:RawSignedQ|undefined,v:RawSignedV|undefined,expected:string|null,observed:number):boolean{
+ if(!q||!v||!hex(expected))return false;
+ if(v.pendingScoreReason==='render_unavailable'&&v.unavailable===true){
+  // Only a pure render miss can forget the initial pending enum. Try the
+  // bounded known preimages; never ignore a current non-render pending marker.
+  return ([null,'content_changed','rubric_unconfirmed'] as const).some(reason=>[false,true].some(unavailable=>signedHistoricalIdentity(q,v,{reason,unavailable})===expected));
+ }
+ if((v.pendingScoreReason!==undefined||v.unavailable===true)&&v.routingObservation?.inventorySeenAt!==undefined&&!(instant(v.routingObservation.inventorySeenAt)<=observed))return false;
+ return signedHistoricalIdentity(q,v)===expected;
 }
 function pureSitemapMiss(v:RawSignedV|undefined,observed:number):boolean{
  if(!v||v.unavailable!==true||v.pendingScoreReason!=='render_unavailable'||!Number.isFinite(instant(v.at))||!releaseSafe(v,observed))return false;
@@ -177,7 +191,7 @@ export function signedOriginalScope(o:SignedPublicObservation,q:RawSignedQ|undef
  if(o.scopeKind==='current_sitemap'){
   return o.priorIdentitySha===null&&!q&&(!v||pureSitemapMiss(v,observed)&&instant(v.at)<=observed);
  }
- return !!q&&!!v&&q.url===o.receipt.payload.canonicalUrl&&hex(o.priorIdentitySha)&&signedHistoricalIdentity(q,v)===o.priorIdentitySha&&
+ return !!q&&!!v&&q.url===o.receipt.payload.canonicalUrl&&priorIdentityMatches(q,v,o.priorIdentitySha,observed)&&
   instant(v.at)<=observed&&releaseSafe(v,observed);
 }
 export function currentSignedObservation(o:SignedPublicObservation|undefined,q:RawSignedQ|undefined,v:RawSignedV|undefined,now:number):boolean{
@@ -193,7 +207,7 @@ export function signedObservationReusable(o:SignedPublicObservation,q:RawSignedQ
  let valid=signedOriginalScope(o,q,v);
  if(!valid&&v&&instant(v.at)>observed&&v.unavailable===true&&v.pendingScoreReason==='render_unavailable'&&releaseSafe(v,observed)){
   valid=o.scopeKind==='current_sitemap'?!q&&o.priorIdentitySha===null&&pureSitemapMiss(v,observed):
-    !!q&&q.url===o.receipt.payload.canonicalUrl&&instant(q.observedAt)<=observed&&signedHistoricalIdentity(q,v)===o.priorIdentitySha;
+    !!q&&q.url===o.receipt.payload.canonicalUrl&&instant(q.observedAt)<=observed&&priorIdentityMatches(q,v,o.priorIdentitySha,observed);
  }
  if(!valid||v?.lastNativeAttempt!==undefined)return false;
  if(o.receipt.payload.samplePolicyVersion===V1&&(q?.samplePolicyVersion===V3||v?.samplePolicyVersion===V3))return false;
