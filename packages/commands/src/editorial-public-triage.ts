@@ -1527,7 +1527,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const renderDiagnostics:Partial<Record<RenderFailure,number>>={};
     const fetchWindow=async(batch:string[],policy:ClefSamplePolicy,includeFull=false)=>{
       // bounded parallel public fetches, no auth headers, no redirects
-      const rendered=await Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
+      return Promise.all(batch.map(async (url):Promise<RenderFetchResult>=>{
         try{
           if(/(?:porn|jav|fuzoku|adult|actress|sexless|cheat|medical|diagnos|patient|personality|症例|人物|医療|病気)/i.test(decodeURIComponent(new URL(url).pathname)))return {ok:false,failure:'sensitive_path_excluded'};
           const res=await fetcher(url,{redirect:'manual',signal:AbortSignal.timeout(10000),headers:{accept:'text/html','user-agent':'editorial-triage/1'}});
@@ -1550,11 +1550,6 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           return {ok:false,failure:error instanceof Error&&error.name==='TimeoutError'?'fetch_timeout':'fetch_error'};
         }
       }));
-      // Internal bounded observer only: no caller-provided score, URL, or
-      // release authority enters the existing fetch/native path.
-      if(fullMode&&options.recheckHints&&options.onRecheckHintObservation)
-        rendered.forEach((r,i)=>options.onRecheckHintObservation!(batch[i],r.ok?r.fullSha:null));
-      return rendered;
     };
     if(v2Mode||fullMode){
       // Normal rotation is shared. Only the one reviewed target may enter
@@ -1715,7 +1710,12 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             return {kind:'success' as const,answers:boundAnswers,...(dayChanged?{stopAfter:haltCause}:{})};
           }catch{haltCause='portal_or_oidc_unavailable';return {kind:'attempted_failure' as const,reason:haltCause};}
         };
+        // Only completed local observations and actually attempted native
+        // groups can advance hint cooldown. A fetched but budget-unattempted
+        // row stays immediately eligible for the next normal allocation.
+        const observeHint=(u:string,sha:string|null)=>{if(fullMode&&options.recheckHints)options.onRecheckHintObservation?.(u,sha);};
         const prefix=await runStagedNativePrefix(stages,attempt,local=>{
+          observeHint(local.kind==='render_miss'?local.url:local.sample.url,local.kind==='render_miss'?null:local.sample.fullSha);
           if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
           if(local.kind==='no_send'){
             samplePolicyDeferrals[local.reason]=(samplePolicyDeferrals[local.reason]??0)+1;
@@ -1734,11 +1734,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           else {remember(s.url,{...old});qmap.set(k,{...q,observedAt:capturedAt});}
           base.reused!++;
         },(group,answers)=>{
-          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
+          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);observeHint(s.url,s.fullSha);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
             options.onFreshPublicScore?.({url:s.url,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:answers[i].valueRisk,claimRisk:answers[i].claimRisk});}
           base.scored+=group.length;if(releasePriority)base.releasePrioritySingletonScored!+=group.length;
         },(group,failure)=>{
-          for(const s of group){history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
+          for(const s of group){observeHint(s.url,s.fullSha);history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
         },i=>{const stage=stages[i];advance(batch[i],stage.kind==='local'&&stage.outcome.kind==='no_send');});
         if(prefix.reason){reason=prefix.reason;return false;}
       }
