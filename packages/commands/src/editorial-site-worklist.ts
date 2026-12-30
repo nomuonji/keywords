@@ -637,8 +637,8 @@ export function editorialCohortSplitGroup<T extends Scope>(rotation:T[],primary:
 }
 
 // Ranking only: choose fresh independent demand outside today's original group.
-function coverageProbe<T extends Scope>(rotation:T[],primary:T[],day:number,demand:ReadonlySet<string>):T[]{
-  if(!demand.size||!rotation.length)return [];
+function coverageProbe<T extends Scope>(rotation:T[],primary:T[],day:number,demand:ReadonlySet<string>,hintDemand:ReadonlySet<string>):T[]{
+  if(!demand.size&&!hintDemand.size||!rotation.length)return [];
   const used=new Set(primary.map(s=>s.id));
   const wait=new Map<string,number>();
   for(let dt=1;dt<=2*rotation.length;dt++){
@@ -647,8 +647,10 @@ function coverageProbe<T extends Scope>(rotation:T[],primary:T[],day:number,dema
   }
   const ordered=[...rotation].sort((a,b)=>a.id.localeCompare(b.id)),offset=day%ordered.length;
   const cyclic=[...ordered.slice(offset),...ordered.slice(0,offset)];
-  return cyclic.filter(s=>demand.has(s.id)&&!used.has(s.id)&&wait.has(s.id)&&asciiSiteId(s.id)&&nativeCohortOrigin(s)==='supported')
-    .sort((a,b)=>wait.get(b.id)!-wait.get(a.id)!).slice(0,2);
+  return cyclic.filter(s=>(demand.has(s.id)||hintDemand.has(s.id))&&!used.has(s.id)&&wait.has(s.id)&&asciiSiteId(s.id)&&nativeCohortOrigin(s)==='supported')
+    // Only the existing bonus probe is ranked. The original primary cohort
+    // and its reservation are never enlarged or displaced by hint demand.
+    .sort((a,b)=>Number(hintDemand.has(b.id))-Number(hintDemand.has(a.id))||wait.get(b.id)!-wait.get(a.id)!).slice(0,2);
 }
 
 // Existing daily orchestration only. The primary's original #475 selection,
@@ -656,13 +658,13 @@ function coverageProbe<T extends Scope>(rotation:T[],primary:T[],day:number,dema
 // replace it. The second is a disjoint, confirmed native-capable bonus from
 // the next same-parity turn in the original local-only-filtered rotation.
 export async function readDailyEditorialCohorts<T extends Scope>(
-  budget:ReturnType<typeof createEditorialCohortReadBudget>,rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean,demand:ReadonlySet<string>=new Set()
+  budget:ReturnType<typeof createEditorialCohortReadBudget>,rotation:T[],primary:T[],utcDay:number,taskLookupComplete:boolean,demand:ReadonlySet<string>=new Set(),hintDemand:ReadonlySet<string>=new Set()
 ){
   type Read=Awaited<ReturnType<typeof budget.read>>;
   const primaryOrder=primary.length>1?editorialCohortOrder(rotation.length,utcDay):undefined;
   let first:Read=null,second:Read=null,secondary:T[]=[],secondaryOrder:CohortOrder|undefined;
   const split=editorialCohortSplitGroup(rotation,primary,utcDay,taskLookupComplete);
-  const probe=taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand):[];
+  const probe=taskLookupComplete===true?coverageProbe(rotation,primary,utcDay,demand,hintDemand):[];
   const prioritySplit=!!split&&probe.length>0,firstSites=prioritySplit?probe:split?.[0]??primary;
   try{if(firstSites.length)first=await budget.read(firstSites,primaryOrder,prioritySplit?16:split?Math.floor(EDITORIAL_COHORT_LIMIT/2):undefined);}catch{/* preserve ordinary unavailable primary */}
   const reserved=budget.state();
@@ -696,12 +698,12 @@ export async function readDailyEditorialCohorts<T extends Scope>(
 // remaining sites are prioritized by actually established complete Task scope.
 // No expected cohort, incomplete global feed, or unresolved alias can qualify.
 export function prioritizeDailyEditorialSites<T extends {id:string}>(
-  rotated:readonly T[],completeSiteIds:ReadonlySet<string>,aliasIncomplete:ReadonlySet<string>,taskLookupComplete:boolean
+  rotated:readonly T[],completeSiteIds:ReadonlySet<string>,aliasIncomplete:ReadonlySet<string>,taskLookupComplete:boolean,hintDemand:ReadonlySet<string>=new Set()
 ):T[]{
   if(!taskLookupComplete||rotated.length<2)return [...rotated];
   const [first,...rest]=rotated;
   const complete=(site:T)=>completeSiteIds.has(site.id)&&!aliasIncomplete.has(site.id);
-  return [first,...rest.filter(complete),...rest.filter(site=>!complete(site))];
+  return [first,...rest.filter(site=>complete(site)&&hintDemand.has(site.id)),...rest.filter(site=>complete(site)&&!hintDemand.has(site.id)),...rest.filter(site=>!complete(site))];
 }
 
 // The existing mixed feed is incomplete. Only exact positive receipts from
