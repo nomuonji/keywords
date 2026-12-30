@@ -448,10 +448,11 @@ const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:n
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
 type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
-  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[]};
+  completeSiteIds:string[];readTime?:string;neutralTaskWitnesses?:string[];miaiRecoveryVerified?:true};
 export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(),readStartedAt=now,query?:ReturnType<typeof editorialCohortQuery>,expectedParent?:string,strictBudgetEnvelope=false):EditorialCohortEvidence {
   const bySite=new Map<string,Evidence>(),lookup=new Map(sites.map(s=>[s.id,s]));
   const neutralWitnesses=new Map<string,string[]>();
+  let exactMiaiReleaseVerified=false;
   try{
     const docs=extractVerifiedReleaseDocuments(response);
     const limit=query?.structuredQuery.limit??EDITORIAL_COHORT_LIMIT;
@@ -512,10 +513,13 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
         // Exact daily query/physical parent are already proved. Its 12-field
         // projection intentionally omits articleIds; never grant ownership
         // from it, only the same reserved verified release-time evidence.
-        const miaiAt=!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&taskId===MIAI_MERGED_RECOVERY_ID&&
+        const miaiAt=strictBudgetEnvelope&&!!query&&parent===expectedParent&&typeof expectedParent==='string'&&/^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(expectedParent)&&taskId===MIAI_MERGED_RECOVERY_ID&&
           !Object.hasOwn(d.fields,'id')&&!Object.hasOwn(d.fields,'articleIds')
           ?witnessedMiaiRecoveredReleaseAt({...t,id:taskId},true):null;
         const e=taskEvidence(t,site,evidenceTime,true,miaiAt??undefined);
+        const reserved=Array.isArray(t.history)&&t.history.some((ev:any)=>ev?.event===MIAI_MERGED_RECOVERY_EVENT);
+        if(reserved&&miaiAt===null)e.valid=false; // incomplete reserved evidence cannot claim coverage
+        if(miaiAt!==null&&e.valid&&e.releases.size===t.targetUrls.length)exactMiaiReleaseVerified=true;
         absorb(result,e);
         // The exact cohort projection never requests the stored id field. Its
         // unexpected presence cannot attest a real document identity.
@@ -537,7 +541,8 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     const completeSiteIds=[...bySite].filter(([,e])=>e.valid).map(([id])=>id);
     const completeNeutralWitnesses=completeSiteIds.flatMap(id=>neutralWitnesses.get(id)??[]);
     return {status:capped?'capped' as const:'sampled' as const,bySite,documentCount:docs.length,readTime,completeSiteIds,
-      ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{})};
+      ...(completeNeutralWitnesses.length?{neutralTaskWitnesses:completeNeutralWitnesses}:{}),
+      ...(strictBudgetEnvelope&&exactMiaiReleaseVerified&&completeSiteIds.includes('miai-no-atode')?{miaiRecoveryVerified:true as const}:{})};
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
@@ -569,7 +574,15 @@ export function createEditorialCohortReadBudget(
         // Preserve the primary's existing routing contract; the extra read is
         // admitted only by independently strict meter evidence from the same response.
         const strict=readEditorialCohort(confirmed.response,sites,completed,started,query,confirmed.expectedParent,true);
-        const evidence=calls===1&&reservationLimit===undefined?readEditorialCohort(confirmed.response,sites,completed,started,query,confirmed.expectedParent):strict;
+        const evidence=calls===1&&reservationLimit===undefined?readEditorialCohort(confirmed.response,sites,completed,started,query,direction?confirmed.expectedParent:undefined):strict;
+        // The legacy primary adapter keeps its ordinary behavior, but cannot
+        // independently authorize the reserved receipt on a malformed stream.
+        // Reuse only the already decoded strict-positive exact Miai site.
+        if(evidence!==strict&&strict.miaiRecoveryVerified&&evidence.bySite.has('miai-no-atode')){
+          const verified=strict.bySite.get('miai-no-atode');
+          if(verified?.valid){evidence.bySite.set('miai-no-atode',verified);
+            evidence.completeSiteIds=[...evidence.bySite].filter(([,e])=>e.valid).map(([id])=>id);}
+        }
         const count=strict.documentCount;
         if(strict.status==='sampled'&&Number.isSafeInteger(count)&&count!==null&&count>=0&&count<limit)
           remaining+=limit-Math.max(1,count);

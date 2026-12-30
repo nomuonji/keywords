@@ -325,6 +325,7 @@ const introducedFiles={
   'scripts/seo-publication-evidence.ts':'modified',
   'scripts/editorial-public-triage-batch.ts':'modified',
   'packages/db/src/firestore.ts':'modified',
+  'scripts/editorial-release-lookup-smoke.ts':'modified',
   'package.json':'modified'
 };
 export function miaiRecoveryIntroductionCommit(hint:Introduction,meta:unknown):boolean {
