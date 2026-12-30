@@ -146,6 +146,10 @@ try {
   assert.ok(!manager.runContract.start.includes('seo_recovery_status (mandatory mode gate)'));
   assert.ok(manager.runContract.start.some((s: string) => /mandatory initial mode gate/.test(s)));
   assert.ok(manager.runContract.start.some((s: string) => /compare policyRevision/.test(s)));
+  assert.ok(!manager.runContract.start.includes('site_registry_list(status=active)'));
+  assert.ok(!manager.runContract.start.includes('seo_planning_digest_list'));
+  assert.ok(manager.runContract.start.some((s: string) => /Known exact registered site: site_registry_get.*seo_planning_digest_get.*genuine portfolio selection only.*site_registry_list.*seo_planning_digest_list once each/.test(s)));
+  assert.match(manager.contentQualityAudit.proactiveSourceMaintenance ?? JSON.stringify(manager), /exact registered site.*seo_planning_digest_get\(siteId\).*without a portfolio digest list/);
   assert.ok(manager.instructions.some((s: string) => s.includes('CONTINUOUS IMPROVEMENT LOOP:') && s.includes('next resumption condition')));
   assert.match(manager.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(manager.indexation.requiredDecisionCheck, /each site/i);
