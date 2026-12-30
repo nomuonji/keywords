@@ -1702,7 +1702,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const historicalDescendantOnly=internalDescendantObservation?.mode==='historical_ownership_only';
   const historicalNoEditOnly=internalNoEditObservation!==undefined;
   if(historicalNoEditOnly){
-    if(internalAliasBinding!==undefined||internalDescendantObservation!==undefined||!exactJobWorldNoEditCandidate(current)||
+    if(internalAliasBinding!==undefined||internalDescendantObservation!==undefined||!exactJobWorldNoEditCandidate(rawCurrent)||!exactJobWorldNoEditCandidate(current)||
       Object.keys(args).length!==3||Object.keys(args).some(k=>!['id','expectedRevision','deploymentVerification'].includes(k))||
       descendantDigest(deploymentPatch)!==descendantDigest(current.deploymentVerification))
       throw Error('reviewed no-edit ownership requires exact unchanged historical verification');
