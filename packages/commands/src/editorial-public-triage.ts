@@ -1,3 +1,5 @@
+import { publicClefKeys, signedOverlayState, signedOverlayMatchesScope, signedReceiptMatchesCurrentSample, signedObservationReusable, observationToNativeRows, type SignedPublicObservation, type SignedPublicScope } from './editorial-signed-public-observation.js';
+import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signed-public-render.js';
 import { createHash } from 'node:crypto';
 import { prioritizeEditorialRecheckHints, type EditorialRecheckHints } from './editorial-recheck-hints.js';
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
@@ -17,10 +19,10 @@ export function adaptiveScanLimit(n:number,backlog:number){
 type BodySample={excerpt:string;fullSha:string;samplePolicyVersion?:ClefSamplePolicy};
 type SampleDeferredCursors={article:string|null;unknown:string|null};
 type SamplePolicyDeferral='known_excerpt_without_exact_receipt'|'ambiguous_prior_state'|'unknown_source_policy';
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;signedPublicReceiptId?:string;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
 type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
 type RenderFetchResult={ok:true;url:string;excerptSha:string;completeArticle?:BodySample&{excerptSha:string}}&BodySample|{ok:false;failure:RenderFailure};
-export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;scoreRequestAttemptsByCardinality?:[number,number,number,number];releasePrioritySingletonAttempts?:number;releasePrioritySingletonScored?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>;samplePolicyDeferredCursors?:SampleDeferredCursors;samplePolicyDeferrals?:Partial<Record<SamplePolicyDeferral,number>>;samplePolicyAdmission?:EditorialSampleAdmission};
+export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;scoreRequestAttemptsByCardinality?:[number,number,number,number];releasePrioritySingletonAttempts?:number;releasePrioritySingletonScored?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>;samplePolicyDeferredCursors?:SampleDeferredCursors;samplePolicyDeferrals?:Partial<Record<SamplePolicyDeferral,number>>;samplePolicyAdmission?:EditorialSampleAdmission;signedPublicScope?:SignedPublicScope;signedPublicObservations?:SignedPublicObservation[];signedPublicReused?:number};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
@@ -1370,7 +1372,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
   const v2RunAssessed=new Set(offlineAll?.previouslyAssessedExcerptShas);
   // Only bounded codes, never an upstream body or URL.
   const stopCause=()=>haltCause??(requests>=MAX_REQUESTS?'request_cap':bytes>=MAX_INPUT_BYTES?'input_bytes_cap':undefined);
-  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;reserveFullPolicyStorage?:(prospective:unknown)=>boolean;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void;recheckHints?:EditorialRecheckHints;onRecheckHintObservation?:(url:string,fullSha:string|null)=>void}={}):Promise<EditorialTriage>=>{
+  return async(origin:string,urls:string[],previous?:EditorialTriage,options:{blockedKeys?:Set<string>;limit?:number;complete?:boolean;recentVerifiedAt?:ReadonlyMap<string,number>;queueRouting?:QueueRoutingInputs;reviewedPilot?:ReviewedPilotContext;reviewedPilotDocumentVersion?:string;reserveFullPolicyStorage?:(prospective:unknown)=>boolean;onFreshPublicScore?:(row:{url:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number})=>void;recheckHints?:EditorialRecheckHints;onRecheckHintObservation?:(url:string,fullSha:string|null)=>void;signedPublicSite?:{siteId:string;repository:string}}={}):Promise<EditorialTriage>=>{
     const now=clock(),at=now.getTime(),capturedAt=now.toISOString();
     const pilot=draftV2?.mode==='offline-target-pilot'?draftV2.context:options.reviewedPilot;
     if(options.reviewedPilot&&(!isReviewedPilotContext(options.reviewedPilot)||draftV2||options.reviewedPilot.entry.origin!==origin||!config.budgetDay))throw Error('inactive_sample_policy');
@@ -1388,9 +1390,19 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     let legacyStorage=false;
     if(!fullMode&&fullWriter&&fullHistory.size&&fullStorage)try{legacyStorage=options.reserveFullPolicyStorage!({success:previous,failure:previous})===true;}catch{}
     const protectedFullKeys=legacyStorage?fullHistory:new Set<string>();
+    const rawSigned=previous?.signedPublicObservations;
+    const signedState=signedOverlayState(rawSigned,rawSigned===undefined?null:publicClefKeys(),at);
+    const expectedSignedScope=options.signedPublicSite?{...options.signedPublicSite,origin}:undefined;
+    const signedScopeGood=signedState.kind==='empty'||!!expectedSignedScope&&signedOverlayMatchesScope(signedState,previous?.signedPublicScope,expectedSignedScope);
+    const signedUsable=signedState.kind==='verified'&&signedScopeGood&&fullMode;
+    const signedByUrl=new Map((signedUsable?signedState.observations:[]).map(o=>[o.receipt.payload.canonicalUrl,o]));
+    const signedRemaining=new Map(signedByUrl);
+    const signedReserved=new Set((signedUsable?[]:signedState.affectedUrls).map(canonicalKey));
+    const signedAssessed=new Set((signedState.kind==='verified'&&signedScopeGood?signedState.observations:[]).flatMap(o=>[o.receipt.payload.excerptSha,...o.previousExcerptShas]));
     const pilotIdentity=()=>!pilot||pilot.snapshotIdentity(previous,options.reviewedPilotDocumentVersion,origin);
     const preserveSnapshot=():EditorialTriage=>({...(previous??{capturedAt,cursor:null,inventoryCount:0,queue:[],visits:[]}),status:'skipped',attempted:0,scored:0,reused:0,reason:'sample_policy_snapshot_unverified'});
-    if(!pilotIdentity()||!v2Mode&&config.ordinaryFullPolicy===true&&!ordinaryFullHoldKeysValid(previous,options.blockedKeys,options.queueRouting?.manuallyHeldKeys))return preserveSnapshot();
+    if(!pilotIdentity()||!v2Mode&&config.ordinaryFullPolicy===true&&!ordinaryFullHoldKeysValid(previous,options.blockedKeys,options.queueRouting?.manuallyHeldKeys)||
+      signedState.kind==='malformed'||signedState.kind!=='empty'&&!signedScopeGood)return preserveSnapshot();
     const target=(u:string)=>!!targetKey&&canonicalKey(u)===targetKey;
     // Rollback / incompatible writer guard: a V1-only runtime cannot restore,
     // reuse, score or replace any site snapshot containing a V2 or unknown
@@ -1421,7 +1433,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const visible=inventory.filter(u=>articleRoute(u)!=='utility');
     const expectedExtractorByKey=new Map(visible.map(u=>[canonicalKey(u),requiredPublicExtractorVersion(u)]));
     const needsExtractorReview=(v:Visit)=>{const version=expectedExtractorByKey.get(v.key);return !!version&&v.bodyExtractorVersion!==version;};
-    const eligible=visible.filter(u=>!blocked.has(canonicalKey(u))&&!protectedFullKeys.has(canonicalKey(u)));
+    const eligible=visible.filter(u=>!blocked.has(canonicalKey(u))&&!protectedFullKeys.has(canonicalKey(u))&&!signedReserved.has(canonicalKey(u)));
     const pilotVisible=pilot?new Set(visible.map(canonicalKey)):null;
     const pilotPermit=()=>!!pilot&&pilot.permitFreshNative&&pilot.snapshotMatches({previous,documentVersion:options.reviewedPilotDocumentVersion,origin,now:clock().getTime(),budgetDay:config.budgetDay,
       inventoryComplete:options.complete===true,heldLookupComplete:options.queueRouting?.heldLookupComplete,releaseLookupComplete:options.queueRouting?.releaseLookupComplete,
@@ -1431,7 +1443,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     const deferredCursors:SampleDeferredCursors={article:null,unknown:null};
     if(v2Mode&&oldDeferred)for(const lane of ['article','unknown'] as const){const current=priorCursors[lane],key=oldDeferred[lane];if(current&&typeof key==='string'&&/^[a-f0-9]{32}$/.test(key)&&key===canonicalKey(current))deferredCursors[lane]=key;}
     const finish=(result:EditorialTriage)=>{
-      const routed=options.queueRouting?prepareEditorialQueueEvidence(result,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):result;
+      const remaining=signedUsable?[...signedRemaining.values()]:rawSigned;
+      const withSigned=remaining?.length?{...result,signedPublicScope:previous?.signedPublicScope,signedPublicObservations:remaining}:result;
+      const routed=options.queueRouting?prepareEditorialQueueEvidence(withSigned,new Set(visible.map(canonicalKey)),blocked,options.recentVerifiedAt,options.queueRouting,options.complete!==false,canonicalKey,previous):withSigned;
       if(!protectedFullKeys.size)return routed;
       // Keep the old V3 receipt/uncertain row exactly as observed, even though new routing evidence may be incomplete.
       // An old inventory timestamp will therefore be a recheck, never a new same-version proof.
@@ -1496,12 +1510,20 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     // including every reserved unknown-route slot. Rotate the residual
     // ordinary budget itself (same eligible inventory, cooldown and cursors)
     // so continuous verified releases cannot starve that lane.
+    // Reuse already-paid signed observations before old advisory hints,
+    // within the very same bounded half-batch and ordinary cursor/limit.
+    const signedPriority=eligible.filter(u=>signedByUrl.has(u)&&!priorityKeys.has(canonicalKey(u)))
+      .sort((a,b)=>signedByUrl.get(a)!.observedAt.localeCompare(signedByUrl.get(b)!.observedAt)||a.localeCompare(b))
+      .slice(0,Math.max(0,Math.floor(limit/2)-priorityKeys.size));
+    const signedPriorityKeys=new Set(signedPriority.map(canonicalKey));
+    const priorKeys=new Set([...priorityKeys,...signedPriorityKeys]);
     const hintPriority=fullMode&&options.recheckHints?.origin===origin?
-      prioritizeEditorialRecheckHints(options.recheckHints,eligible,priorityKeys,Math.floor(limit/2)-priorityKeys.size,at,canonicalKey):[];
+      prioritizeEditorialRecheckHints(options.recheckHints,eligible,priorKeys,Math.floor(limit/2)-priorKeys.size,at,canonicalKey):[];
     const hintPriorityKeys=new Set(hintPriority.map(canonicalKey));
-    const allPriorityKeys=new Set([...priorityKeys,...hintPriorityKeys]);
+    const allPriorityKeys=new Set([...priorKeys,...hintPriorityKeys]);
     const selected=allPriorityKeys.size?[
       ...prioritized.filter(u=>priorityKeys.has(canonicalKey(u))),
+      ...signedPriority,
       ...hintPriority,
       ...selectEligible(eligible.filter(u=>!allPriorityKeys.has(canonicalKey(u))),base.cursor,
         rotationVisits,at,limit-allPriorityKeys.size,base.routeCursors,v2Mode?deferredCursors:undefined).selected,
@@ -1540,6 +1562,9 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             const code=error instanceof Error?error.message:'';
             return {ok:false,failure:code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error'};
           }
+          const synchronized=signedByUrl.get(url);
+          if(synchronized&&(res.status!==200||res.url!==url||signedPublicNoindex(res.headers.get('x-robots-tag')??'')||
+            !signedPublicHtmlIdentity(html,url,synchronized.receipt.payload.bodyExtractorVersion)))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           if(pilot&&target(url)&&policy===CLEF_SAMPLE_POLICY_V2&&!exactScopeCanonical(html,url))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           const body=publicBody(html,articleRoute(url)==='article',new URL(url).origin,new URL(url).pathname,policy);
           if(!body)return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
@@ -1561,12 +1586,13 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
       // Normal rotation is shared. Only the one reviewed target may enter
       // the staged V2 singleton; all other selected rows stay standard V1.
       const assessed=v2RunAssessed;
+      for(const hash of signedAssessed)assessed.add(hash);
       if(pilot)for(const sha of pilot.proof.priorAssessedExcerptShas)assessed.add(sha);
       for(const v of visits)for(const h of [v.excerptSha,v.legacyV1?.excerptSha,v.lastNativeAttempt?.excerptSha])if(h)assessed.add(h);
       for(const q of queue)if(q.excerptSha)assessed.add(q.excerptSha);
       const rawOldVisits=previous?.visits??[],rawOldQueue=previous?.queue??[];
       type NativeSample=Extract<RenderFetchResult,{ok:true}>&{legacyV1?:LegacyV1Receipt};
-      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
+      type LocalStage={kind:'render_miss';url:string;failure:RenderFailure}|{kind:'reuse';sample:NativeSample;policy:ClefSamplePolicy}|{kind:'signed_reuse';sample:NativeSample;observation:SignedPublicObservation}|{kind:'signed_hold';sample:NativeSample}|{kind:'no_send';sample:NativeSample;reason:SamplePolicyDeferral;recheckMismatch?:true};
       const samplePolicyDeferrals:Partial<Record<SamplePolicyDeferral,number>>={};
       type Answer={valueRisk:number;claimRisk:number;native:NativeSampleReceipt};
       const advance=(u:string,noSend=false)=>{const key=canonicalKey(u);if(allPriorityKeys.has(key))return;cursor=u;const lane=articleRoute(u);if(lane!=='utility'){routeCursors[lane]=u;deferredCursors[lane]=noSend?key:null;}};
@@ -1593,7 +1619,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         const batch=segment.slice(offset,offset+(releasePriority?1:MAX_PAGES));offset+=batch.length;
         const fetched=await fetchWindow(batch,fullMode?CLEF_SAMPLE_POLICY_V1:CLEF_SAMPLE_POLICY_V2,fullMode);base.attempted+=batch.length;
         const stages:NativePrefixStage<NativeSample,LocalStage>[]=[];
-        const windowSeen=new Set(assessed);
+        const windowSeen=new Set(assessed),changedSignedUrls=new Set<string>();
         for(let i=0;i<batch.length;i++){
           const u=batch[i],s=fetched[i],key=canonicalKey(u),old=history.get(key),q=qmap.get(key);
           if(s.ok===false){renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;stages.push({kind:'local',outcome:{kind:'render_miss',url:u,failure:s.failure}});continue;}
@@ -1601,6 +1627,34 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
              jsonTextBytes(s.excerpt)!==pilot.proof.prospectiveV2EscapedBytes||
              !pilotPermit()||editorialBudgetDay(clock())!==pilot.proof.utcDay)){
             stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state'}});continue;
+          }
+          const synchronized=signedByUrl.get(u);
+          if(synchronized){
+            const p=synchronized.receipt.payload,candidate=p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3?s.completeArticle:s;
+            if(!candidate){stages.push({kind:'local',outcome:{kind:'render_miss',url:u,failure:'extractor_unavailable_or_insufficient_visible_text'}});continue;}
+            if(signedReceiptMatchesCurrentSample(synchronized.receipt,{siteId:p.siteId,repository:p.repository,canonicalUrl:u,bodyExtractorVersion:requiredPublicExtractorVersion(u)??null},candidate)){
+              const originalQs=rawOldQueue.filter(r=>canonicalKey(r.url)===key),originalVs=rawOldVisits.filter(v=>v.key===key),
+                rawUnique=originalQs.length===1&&originalVs.length===1;
+              const canonicalPolicy=rawUnique?verifiedNativeReceiptPolicy(originalQs[0],originalVs[0],at):null;
+              if(canonicalPolicy===p.samplePolicyVersion&&originalVs[0]?.fullSha===p.fullSha&&originalVs[0].excerptSha===p.excerptSha&&old?.fullSha===p.fullSha&&q?.excerptSha===p.excerptSha){
+                // A pre-existing formal same-version receipt wins. Never
+                // replace or count a second grade for identical native input.
+                changedSignedUrls.add(u);
+                stages.push({kind:'local',outcome:{kind:'reuse',sample:{...s,...candidate},policy:p.samplePolicyVersion}});continue;
+              }
+              const sameBodyMigration=old?.fullSha===p.fullSha&&old.excerptSha!==p.excerptSha;
+              if(originalQs.length>1||originalVs.length>1||!signedObservationReusable(synchronized,originalQs[0],originalVs[0],at)||sameBodyMigration&&!(canonicalPolicy===CLEF_SAMPLE_POLICY_V1&&p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&old!.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK)){
+                stages.push({kind:'local',outcome:{kind:'signed_hold',sample:{...s,...candidate}}});continue;
+              }
+              stages.push({kind:'local',outcome:{kind:'signed_reuse',sample:{...s,...candidate},observation:synchronized}});continue;
+            }
+            // Current canonical body differs. Never transfer the score, and
+            // never resend an already signed excerpt. Retire only on completion
+            // of this local observation or an actually attempted native group.
+            changedSignedUrls.add(u);
+            if(candidate.fullSha===p.fullSha||candidate.excerptSha===p.excerptSha){
+              stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state',recheckMismatch:true}});continue;
+            }
           }
           const vCount=rawOldVisits.filter(v=>v.key===key).length,qCount=rawOldQueue.filter(r=>canonicalKey(r.url)===key).length;
           // Exact old q/visit authority is not synthesized from a restored q.
@@ -1721,8 +1775,19 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         // row stays immediately eligible for the next normal allocation.
         const observeHint=(u:string,sha:string|null)=>{if(fullMode&&options.recheckHints)options.onRecheckHintObservation?.(u,hintCanonicalUrls.has(u)?sha:null);};
         const prefix=await runStagedNativePrefix(stages,attempt,local=>{
+          if(local.kind==='signed_hold'){samplePolicyDeferrals.ambiguous_prior_state=(samplePolicyDeferrals.ambiguous_prior_state??0)+1;return;}
           observeHint(local.kind==='render_miss'?local.url:local.sample.url,local.kind==='render_miss'?null:local.sample.fullSha);
           if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
+          if(changedSignedUrls.has(local.sample.url))signedRemaining.delete(local.sample.url);
+          if(local.kind==='signed_reuse'){
+            const key=canonicalKey(local.sample.url),prior=history.get(key),priorQ=qmap.get(key),p=local.observation.receipt.payload;
+            const rows=observationToNativeRows({...local.observation,observedAt:capturedAt},key);
+            const legacy=p.samplePolicyVersion===CLEF_SAMPLE_POLICY_V3&&prior&&priorQ&&prior.fullSha===p.fullSha&&prior.excerptSha!==p.excerptSha&&
+              prior.valueRisk!>CLEF_REPAIR_MAX_VALUE_RISK&&verifiedNativeReceiptPolicy(priorQ,prior,at)===CLEF_SAMPLE_POLICY_V1&&!prior.lastNativeAttempt?
+              {at:prior.at,scoredAt:prior.scoredAt!,fullSha:prior.fullSha,excerptSha:prior.excerptSha!,valueRisk:prior.valueRisk!,claimRisk:prior.claimRisk!,scoreRubricVersion:CLEF_REPAIR_RUBRIC,...(prior.bodyExtractorVersion?{bodyExtractorVersion:prior.bodyExtractorVersion}:{})}:undefined;
+            history.set(key,{...rows.v,signedPublicReceiptId:p.receiptId,...(prior?.routingObservation?{routingObservation:prior.routingObservation}:{}),...(legacy?{legacyV1:legacy}:{})});
+            qmap.set(key,rows.q);signedRemaining.delete(local.sample.url);base.reused!++;base.signedPublicReused=(base.signedPublicReused??0)+1;return;
+          }
           if(local.kind==='no_send'){
             samplePolicyDeferrals[local.reason]=(samplePolicyDeferrals[local.reason]??0)+1;
             const s=local.sample,key=canonicalKey(s.url),old=history.get(key);
@@ -1740,11 +1805,11 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           else {remember(s.url,{...old});qmap.set(k,{...q,observedAt:capturedAt});}
           base.reused!++;
         },(group,answers)=>{
-          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);observeHint(s.url,s.fullSha);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
+          for(let i=0;i<group.length;i++){const s=group[i],r=newRows(s,answers[i],capturedAt);observeHint(s.url,s.fullSha);if(changedSignedUrls.has(s.url))signedRemaining.delete(s.url);history.set(r.key,r.v);qmap.set(r.key,r.q);assessed.add(s.excerptSha);if(pilot)base.samplePolicyAdmission=witness(s,r.v);
             options.onFreshPublicScore?.({url:s.url,fullSha:s.fullSha,excerptSha:s.excerptSha,valueRisk:answers[i].valueRisk,claimRisk:answers[i].claimRisk});}
           base.scored+=group.length;if(releasePriority)base.releasePrioritySingletonScored!+=group.length;
         },(group,failure)=>{
-          for(const s of group){observeHint(s.url,s.fullSha);history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
+          for(const s of group){observeHint(s.url,s.fullSha);if(changedSignedUrls.has(s.url))signedRemaining.delete(s.url);history.set(canonicalKey(s.url),failedVisit(s,!!failure.cachedUnknown));assessed.add(s.excerptSha);}
         },i=>{const stage=stages[i];advance(batch[i],stage.kind==='local'&&stage.outcome.kind==='no_send');});
         if(prefix.reason){reason=prefix.reason;return false;}
       }

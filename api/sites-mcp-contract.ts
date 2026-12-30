@@ -1,4 +1,4 @@
-export const SITES_MCP_SERVER_VERSION = '0.27.0';
+export const SITES_MCP_SERVER_VERSION = '0.28.0';
 
 export const SITES_MCP_TOOL_NAMES = [
   'remote_sites_status',
@@ -38,6 +38,7 @@ export const SITES_MCP_TOOL_NAMES = [
   'seo_planning_digest_get',
   'seo_planning_digest_list',
   'seo_editorial_recheck_hints_save',
+  'seo_editorial_signed_public_observations_save',
   'seo_editorial_portfolio_receipt_get',
   'seo_task_get',
   'seo_task_create',
