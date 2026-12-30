@@ -865,7 +865,7 @@ export async function seoRecoveryStatus(input: unknown = {}, options: { agentBoo
       incidentCategory: portfolio.incidentCategory,
       investmentAllocation: { buckets: macroPolicy.allocation.buckets, unit: macroPolicy.allocation.unit, mode: macroPolicy.allocation.mode },
       investmentCadence: { portfolioReviewDays: macroPolicy.evaluation.portfolioReviewDays, pilotWindowDays: macroPolicy.evaluation.pilotWindowDays, reallocationWindowDays: macroPolicy.evaluation.reallocationWindowDays, searchResultsNotGuaranteed: true },
-      queueRule: 'Read current seo_portfolio_policy_get for objective, allocation, risk and evaluation windows; allocate capacity by policy buckets. Do not manufacture tasks to fill targets.',
+      queueRule: 'Use the complete current same-run seo_agent_context.macroPolicy.policy for objective, allocation, risk and evaluation windows, checking the policy revision against recovery and allocation status. Read seo_portfolio_policy_get when required by missing, inconsistent, changed or stale evidence. Allocate capacity by policy buckets. Do not manufacture tasks to fill targets.',
       clearanceRule: 'Current policy permits growth in this incident category without site clearance; incident resolution and major Site Direction decisions still require independent evidence.'
     } : portfolio.mode === 'recovery' ? {
       growthFrozenByDefault: true,
