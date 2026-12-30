@@ -242,7 +242,7 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
 }
 
 import { editorialCohortSites, editorialCohortOrder, editorialCohortQuery, readEditorialCohort, editorialMixedTaskEvidence, EDITORIAL_COHORT_LIMIT } from '../packages/commands/src/editorial-site-worklist.js';
-import { createEditorialTriage, editorialRequiresLocalReview, editorialNativeCohortSites, refineEditorialNativeCohort, rotateSites } from '../packages/commands/src/editorial-public-triage.js';
+import { createEditorialTriage, editorialRequiresLocalReview, editorialNativeCohortSites, refineEditorialNativeCohort, publicArticleUrl, nativeCohortOrigin, rotateSites } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/commands/src/editorial-repair-queue.js';
 
 {
@@ -688,4 +688,55 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  const uncertain=refineEditorialNativeCohort(cases,[cases[5]]);
  assert.deepEqual(uncertain,{sites:[cases[5]],excludedUnsupported:0,replacedEmpty:false});
  console.log('native origin cohort refinement: original 22 positions, 2 otherwise wasted singleton turns, 200 cap, unknown retention and roster parity PASS');
+}
+
+// Two exact owner-managed public origins, not a wildcard. The previous
+// synthetic unsupported-origin fixture above still exercises the same refusal.
+{
+ const ja='https://ja.kokeniwa.net',en='https://en.kokeniwa.net';
+ const actual=[
+  [ja+'/blog/onsen-with-tattoos/',ja],[en+'/blog/example/',en],
+  [ja+'/editorial-check',ja],[en+'/editorial-check',en],
+ ];
+ for(const [url,origin] of actual)assert.equal(publicArticleUrl(url,origin),url);
+ for(const host of ['kokeniwa.net','www.kokeniwa.net','evil.kokeniwa.net','ja.kokeniwa.net.evil.example','en.kokeniwa.net.','sub.ja.kokeniwa.net']){
+   const origin='https://'+host;
+   assert.equal(publicArticleUrl(origin+'/blog/example/',origin),null);
+   assert.equal(nativeCohortOrigin({productionUrl:origin+'/'}),host.endsWith('.')?'unknown':'unsupported');
+ }
+ for(const [url,origin] of [
+  ['http://ja.kokeniwa.net/blog/x/','http://ja.kokeniwa.net'],
+  [ja+':8443/blog/x/',ja+':8443'],['https://name:secret@ja.kokeniwa.net/blog/x/',ja],
+  [ja+'/blog/x/?q=1',ja],[ja+'/blog/x/#x',ja],[ja+'/',ja],
+  [ja+'/blog/x/',en],[en+'/blog/x/',ja],
+  [ja+'/login/x/',ja],[ja+'/%70rivate/x/',ja],[en+'/admin/x/',en],
+  [ja+'/blog/%5C/',ja],[ja+'/blog/%00/',ja],[ja+'/blog/%E0/',ja],
+  [ja+'/blog/'+'a'.repeat(301),ja],
+  ['https://127.0.0.1/blog/x/','https://127.0.0.1'],
+ ])assert.equal(publicArticleUrl(url,origin),null);
+ for(const origin of [ja,en]){
+   assert.equal(nativeCohortOrigin({productionUrl:origin+'/'}),'supported');
+   assert.equal(editorialRequiresLocalReview(origin),false);
+ }
+ const regularIds=['bloom-life','edutoy','free-consult','hobbipedia','kachigumi','kaerimichi','manner','miai-no-atode','moteru-lab','neet','otonano-reset','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku'];
+ const roster=[...regularIds.map(id=>({id,productionUrl:'https://'+id+'.antonbase.com/'})),
+   {id:'kokeniwa-japanese',productionUrl:ja+'/'},{id:'kokeniwa-english',productionUrl:en+'/'},
+   {id:'learning-os',productionUrl:'https://learning-os.youfree731.workers.dev/'},
+   ...['en','ja','zh-cn','zh-hk','zh-tw'].map(id=>({id:'chonmage-'+id,productionUrl:'https://'+id+'.chon-mage.com/'}))];
+ const before=JSON.stringify(roster),rotation=editorialNativeCohortSites(roster);
+ assert.equal(rotation.length,22);
+ const groups=new Set<string>(),solo=new Set<string>();
+ for(let d=20814;d<20858;d++){
+   const ordinary=editorialCohortSites(rotation,d);
+   const selected=refineEditorialNativeCohort(rotation,ordinary);
+   assert.deepEqual(selected,{sites:ordinary,excludedUnsupported:0,replacedEmpty:false});
+   assert.equal(editorialCohortQuery(selected.sites.map(s=>s.id),selected.sites.length>1?editorialCohortOrder(rotation.length,d):undefined).structuredQuery.limit,200);
+   if(d%2===1)for(const s of selected.sites)solo.add(s.id);
+   else if(d<20822)for(const s of selected.sites)groups.add(s.id);
+ }
+ assert.equal(groups.size,22);assert.equal(solo.size,22);
+ assert.ok(solo.has('kokeniwa-japanese')&&solo.has('kokeniwa-english'));
+ assert.equal(JSON.stringify(roster),before);
+ assert.deepEqual(rotateSites(roster,20814).map(s=>s.id).sort(),roster.map(s=>s.id).sort());
+ console.log('exact Kokeniwa public origins: narrow URL admission, refusal preservation, 22-site fairness and 200 read cap PASS');
 }
