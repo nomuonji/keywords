@@ -250,6 +250,67 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  console.log('daily complete-scope priority: measured 143/48 historical replay unchanged, synthetic late V3 16→59 request opportunity, original 28 first chances and incomplete/alias protection PASS');
 }
 
+// 2026-12-31 17:20 JST real reservation: 100 capped + 97 sampled,
+// 3 docs left; observed complete sites yohaku, miai, kachigumi and English.
+// Synthetic per-site raw documents and a NEW existing hint demand are
+// deliberately distinguished from recorded production counts (no hint at
+// that real run). The original two query orders and caps are unchanged.
+{
+ const logged=['english-antonbase-public','english-learner','free-consult','hobbipedia','inkya-deck','judicial-scrivener-public','kachigumi','kaerimichi','kokeniwa-english','kokeniwa-japanese','learning-os','manner','miai-no-atode','moteru-lab','neet','niche-village','otonano-reset','seichi-atlas','the-annotated-world','wiki-book-discovery','wiki-bungu','wiki-job-world','wiki-kampo-wiki','wiki-omiyage','wiki-shikaku-wiki','wiki-whisky-media-en','wiki-whisky-media-jp','yohaku','bloom-life','chonmage-en','chonmage-ja','chonmage-zh-cn','chonmage-zh-hk','chonmage-zh-tw','curio','edutoy'];
+ const roster=logged.map(id=>({...scope(id),productionUrl:id==='learning-os'?'https://learning-os.youfree731.workers.dev/':id.startsWith('chonmage-')?'https://'+id+'.chon-mage.com/':scope(id).productionUrl}));
+ const rotation=editorialNativeCohortSites(roster),day=20818;
+ const primary=refineEditorialNativeCohort(rotation,editorialCohortSites(rotation,day)).sites;
+ const split=editorialCohortSplitGroup(rotation,primary,day,true)!;
+ assert.deepEqual(split.map(xs=>xs.map(s=>s.id)),[['yohaku','wiki-kampo-wiki','seichi-atlas'],['miai-no-atode','kachigumi','english-learner']]);
+ const [yohaku,kampo]=split[0]!,[miai,kachigumi,english]=split[1]!;
+ const inkya=rotation.find(s=>s.id==='inkya-deck')!;
+ const initial=[...Array.from({length:25},(_,i)=>row(yohaku,i)),...Array.from({length:75},(_,i)=>row(kampo,i))];
+ const second=[...Array.from({length:80},(_,i)=>row(miai,i)),...Array.from({length:12},(_,i)=>row(kachigumi,i)),...Array.from({length:5},(_,i)=>row(english,i))];
+ const marker=(q:ReturnType<typeof editorialCohortQuery>)=>q.structuredQuery.where.fieldFilter.value.arrayValue.values.map(v=>v.stringValue);
+ for(const mode of ['empty','one','two','capped','429','malformed','foreign-parent','no-demand','second-error'] as const){
+  const queries:ReturnType<typeof editorialCohortQuery>[]=[];
+  const meter=createEditorialCohortReadBudget(async q=>{
+   queries.push(q);
+   if(queries.length===1){assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[0]!.map(s=>s.id));return proof(initial);}
+   if(queries.length===2){assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));if(mode==='second-error')throw Error('429');return proof(second);}
+   assert.equal(queries.length,3);assert.equal(q.structuredQuery.limit,3);assert.deepEqual(marker(q),[inkya.id]);assert.equal(q.structuredQuery.orderBy,undefined);
+   if(mode==='429')throw Error('429');
+   if(mode==='malformed')return proof([]);
+   if(mode==='foreign-parent')return {...proof([row(inkya,0)]),expectedParent:'projects/wrong/databases/(default)/documents/seoTasks'};
+   const n=mode==='empty'?0:mode==='one'?1:mode==='two'?2:3;
+   return proof(n===0?[{readTime:at,done:true}]:Array.from({length:n},(_,i)=>row(inkya,i)));
+  },()=>now,signal());
+  const plan=await readDailyEditorialCohorts(meter,rotation,primary,day,true,new Set(),mode==='no-demand'?new Set():new Set([inkya.id]));
+  assert.equal(plan.splitGroup,true);assert.equal(plan.primary.read?.evidence.documentCount,100);
+  assert.deepEqual(plan.primary.read?.evidence.completeSiteIds,['yohaku']);
+  if(mode==='second-error'){assert.equal(queries.length,2);assert.equal(plan.tertiary.read,null);assert.equal(plan.budget.remaining,0);}
+  else{
+   assert.equal(plan.secondary.read?.evidence.documentCount,97);
+   assert.deepEqual(new Set(plan.secondary.read?.evidence.completeSiteIds),new Set(['miai-no-atode','kachigumi','english-learner']));
+   if(mode==='no-demand'){assert.equal(queries.length,2);assert.equal(plan.tertiary.read,null);assert.equal(plan.budget.remaining,3);}
+   else{
+    assert.equal(queries.length,3);
+    const complete=['empty','one','two'].includes(mode);
+    assert.deepEqual(plan.tertiary.read?.evidence.completeSiteIds,complete?[inkya.id]:[]);
+    assert.equal(plan.budget.remaining,mode==='empty'||mode==='one'?2:mode==='two'?1:0);
+   }
+  }
+  if(plan.budget.calls===3||plan.budget.remaining===0)assert.equal(await meter.read([scope('no-fourth')],undefined,undefined,true),null);
+  else assert.equal(await meter.read([scope('no-extra-ordinary-query')]),null);
+ }
+ // A late third candidate may be selected only once, and may not be
+ // replaced with an arbitrary or overlapping scope.
+ const meter=createEditorialCohortReadBudget(async q=>proof([{readTime:at,done:true}]),()=>now,signal());
+ assert.equal(await meter.read([inkya],undefined,undefined,true),null);
+ await meter.read([yohaku!]);await meter.read([miai!]);
+ assert.equal(await meter.read([inkya,kachigumi!],undefined,undefined,true),null);
+ assert.equal(await meter.read([yohaku!],undefined,undefined,true),null);
+ assert.equal(await meter.read([inkya]),null);
+ assert.equal((await meter.read([inkya],undefined,undefined,true))?.evidence.status,'sampled');
+ assert.equal(await meter.read([english!],undefined,undefined,true),null);
+ console.log('residual cohort: measured 100+97, 3-doc budget, one disjoint singleton, exact scope or fail closed, no fourth query PASS');
+}
+
 // Actual 2026-12-29 cohort identity and capped 200/0 result; the
 // per-site doc distributions below are synthetic (no raw boundary logged).
 // Historical Manner singleton 52007551892 had 11 docs; English's later
@@ -333,14 +394,15 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
        const leading=rotation.find(s=>s.id==='wiki-omiyage')!;
        return proof(Array.from({length:16},(_,i)=>row(leading,i)));
      }
+     if(calls.length===3){assert.equal(q.structuredQuery.limit,199-Math.max(1,n));assert.equal(marker(q).length,1);assert.ok(demand.has(marker(q)[0]!));return proof([{readTime:at,done:true}]);}
      assert.equal(q.structuredQuery.limit,200-Math.max(1,n));assert.deepEqual(marker(q),chosen.map(s=>s.id));
      return proof([{readTime:at,done:true}]);
    },()=>now,signal());
    const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,demand,archived);
-   assert.equal(plan.prioritySplit,true);assert.equal(calls.length,n<0?1:2);
+   assert.equal(plan.prioritySplit,true);assert.equal(calls.length,n<0?1:3);
    if(n>=0)assert.equal(Math.max(1,n)+calls[1]!.structuredQuery.limit,200);
-   assert.ok(plan.budget.calls<=2);assert.equal(await meter.read([scope('unexpected-third')]),null);
-   if(n>=0)assert.deepEqual(plan.secondary.sites,chosen);
+   assert.ok(plan.budget.calls<=3);assert.equal(await meter.read([scope('unexpected-third')]),null);
+   if(n>=0){assert.deepEqual(plan.secondary.sites,chosen);assert.equal(plan.tertiary.sites.length,1);}
  }
  // Hint-only demand cannot invent the existing bonus-first split.
  for(const failure of [false,true]){
@@ -350,13 +412,15 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
      if(calls.length===1){
        assert.equal(q.structuredQuery.limit,100);assert.deepEqual(marker(q),split[0]!.map(s=>s.id));
        if(failure)return proof([]);
-     }else {assert.equal(q.structuredQuery.limit,199);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));}
+     }else if(calls.length===2){assert.equal(q.structuredQuery.limit,199);assert.deepEqual(marker(q),split[1]!.map(s=>s.id));}
+     else {assert.equal(q.structuredQuery.limit,198);assert.equal(marker(q).length,1);assert.ok(archived.has(marker(q)[0]!));}
      return proof([{readTime:at,done:true}]);
    },()=>now,signal());
    const plan=await readDailyEditorialCohorts(meter,rotation,chosen,day,true,new Set(),archived);
    assert.equal(plan.prioritySplit,false);assert.equal(plan.splitGroup,true);
-   assert.deepEqual(plan.primary.sites,split[0]);assert.equal(calls.length,failure?1:2);
+   assert.deepEqual(plan.primary.sites,split[0]);assert.equal(calls.length,failure?1:3);
    assert.equal(plan.priorityProbeCount,0);assert.equal(await meter.read([scope('unexpected-third')]),null);
+   assert.equal(plan.tertiary.sites.length,failure?0:1);
  }
  // Hint-only demand may rank the normal disjoint second slot, but a
  // malformed bonus never displaces a previously proved ordinary primary.

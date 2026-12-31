@@ -564,8 +564,9 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
   }catch{return {status:'unavailable' as const,bySite:new Map<string,Evidence>(),documentCount:null,completeSiteIds:[] as string[]};}
 }
 
-// One primary read plus at most one additional disjoint cohort inside the
-// existing reservation. Only strict complete responses refund unused capacity. Error/timeout,
+// One primary and one ordinary disjoint cohort; one residual singleton is
+// allowed only through the explicit third-call lane inside the same reservation.
+// Only strict complete responses refund unused capacity. Error/timeout,
 // cap or uncertain envelope consumes its entire reserved limit; no refund.
 // The provider's actual invoice and other project traffic are not this ledger.
 export function createEditorialCohortReadBudget(
@@ -576,9 +577,9 @@ export function createEditorialCohortReadBudget(
   const requested=new Set<string>();
   return {
     state:()=>({remaining,calls,pending}),
-    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number):Promise<{query:ReturnType<typeof editorialCohortQuery>;limit:number;evidence:EditorialCohortEvidence;strictNeutralTaskWitnesses?:string[]}|null>{
+    async read(sites:Scope[],direction?:CohortOrder,reservationLimit?:number,residualSingleton=false):Promise<{query:ReturnType<typeof editorialCohortQuery>;limit:number;evidence:EditorialCohortEvidence;strictNeutralTaskWitnesses?:string[]}|null>{
       const ids=sites.map(s=>s.id);
-      if(pending||calls>=2||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
+      if(pending||(residualSingleton?(calls!==2||ids.length!==1||remaining<2):calls>=2)||!remaining||!ids.length||ids.some(id=>requested.has(id))||signal.aborted)return null;
       const limit=reservationLimit??remaining;
       if(!Number.isSafeInteger(limit)||limit<1||limit>remaining)return null;
       const query=editorialCohortQuery(ids,direction,limit);
@@ -694,9 +695,20 @@ export async function readDailyEditorialCohorts<T extends Scope>(
         const result=await budget.read(next,order);
         if(result){secondary=next;secondaryOrder=order;second=result;}
       }
-    }catch{/* no third query; keep first and all previously known holds */}
+    }catch{/* no retry; keep first and all previously known holds */}
   }
-  return {primary:{sites:firstSites,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},budget:budget.state(),splitGroup:!!split&&!prioritySplit,prioritySplit,priorityProbeCount:prioritySplit?probe.length:secondary===probe?probe.length:0};
+  // The existing two scope reads retain their full reservation and ranking.
+  // After both succeeded, use only strictly refunded remainder on one more
+  // disjoint demanded site; no repeated scope, expanded doc cap or retry.
+  let third:Read=null,tertiary:T[]=[];
+  const residual=budget.state();
+  if(taskLookupComplete===true&&first&&first.evidence.status!=='unavailable'&&second?.evidence.status==='sampled'&&residual.calls===2&&!residual.pending&&residual.remaining>=2){
+    try{
+      const next=coverageProbe(rotation,[...primary,...firstSites,...secondary],utcDay,demand,hintDemand).slice(0,1);
+      if(next.length){const result=await budget.read(next,undefined,undefined,true);if(result){tertiary=next;third=result;}}
+    }catch{/* no fourth query; preserve prior scopes */}
+  }
+  return {primary:{sites:firstSites,order:primaryOrder,read:first},secondary:{sites:secondary,order:secondaryOrder,read:second},tertiary:{sites:tertiary,read:third},budget:budget.state(),splitGroup:!!split&&!prioritySplit,prioritySplit,priorityProbeCount:prioritySplit?probe.length:secondary===probe?probe.length:0};
 }
 
 // Keep the original rotated first site as a fairness anchor: every registered
