@@ -219,7 +219,9 @@ release connector request/rawResponse objects (`initialClaim`, `release`),
 the retained original `oldScope` structured result, actual ready Task read
 (`before`), newly resolved exact registered URL optimization context
 (`registeredScope`) and successful new normal `claim`. For the last three
-connector objects retain their actual `receivedAt` UTC at acquisition.
+connector objects retain their actual `receivedAt` UTC at acquisition; the
+ready read and registered scope must be within five minutes before the new
+claim. Retain the actual distinct claim/release audit identifiers.
 Do not invent a historical client receipt timestamp: old administrative CAS
 uses the actual server event timestamps. Include the independently complete
 old-run attempt journal (`priorAttemptsComplete:true, priorAttempts:[]`).

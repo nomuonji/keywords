@@ -331,6 +331,8 @@ function administrativeFreshAssignment(input:any,a:Assignment,dispatch:boolean):
     newStart=reclaimTime(newLease?.claimedAt),newEnd=reclaimTime(newLease?.expiresAt),newAt=reclaimTime(e.claim?.receivedAt);
   if(!old||!ready||!before||!claimed||!scope||!reclaimUnstarted(old)||!reclaimUnstarted(claimed)||
      ready.status!=='ready'||ready.executionClaim!==null||!reclaimUnstarted({...ready,status:'in_progress'})||
+     before.recoveryRequired===true||!reclaimId(old.auditRunId)||!reclaimId(ready.runId)||!reclaimId(claimed.auditRunId)||
+     new Set([old.auditRunId,ready.runId,claimed.auditRunId]).size!==3||
      ![old,ready,before,claimed,t].every(x=>x.id===v.taskId&&x.siteId===v.siteId&&x.repo===t.repo&&x.taskType==='revise'&&isDeepStrictEqual(x.targetUrls,[v.canonicalUrl]))||
      ![old,ready,before,claimed].every(x=>Array.isArray(x.articleIds)&&x.articleIds.length===0)||
      old.revision!==2||ready.revision!==3||before.revision!==3||claimed.revision!==4||
@@ -353,7 +355,8 @@ function administrativeFreshAssignment(input:any,a:Assignment,dispatch:boolean):
      !reclaimExact(newLease,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||newLease.actor!==newReq.actor||newLease.runId!==newReq.runId||
      newLease.heartbeatAt!==newLease.claimedAt||claimed.updatedAt!==newLease.claimedAt||claimed.recoveryRequired!==false||
      !reclaimLeaseMinutes(newStart,newEnd)||newReq.leaseMinutes!==(newEnd-newStart)/60000||
-     !(reclaimTime(old.createdAt)<=oldStart&&oldStart<releasedAt&&releasedAt<oldEnd&&releasedAt<=beforeAt&&releasedAt<=scopeAt&&beforeAt<=newStart&&scopeAt<=newStart&&newStart<=newAt&&newAt<newEnd))return false;
+     !(reclaimTime(old.createdAt)<=oldStart&&oldStart<releasedAt&&releasedAt<oldEnd&&releasedAt<=beforeAt&&releasedAt<=scopeAt&&beforeAt<=newStart&&scopeAt<=newStart&&newStart<=newAt&&newAt<newEnd)||
+     newStart-beforeAt>5*60_000||newStart-scopeAt>5*60_000)return false;
   if(!Array.isArray(old.history)||old.history.length!==2||!old.history.every((h:any)=>reclaimExact(h,['event','actor','detail','at'])&&reclaimId(h.actor)&&typeof h.detail==='string')||old.history[0].event!=='ready'||old.history[0].at!==old.createdAt||
      old.history[1].event!=='worker_claimed'||old.history[1].actor!==oldLease.actor||old.history[1].at!==oldLease.claimedAt||
      reclaimClaimExpiry(old.history[1].detail,oldLease.runId,oldStart)!==oldEnd||

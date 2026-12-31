@@ -324,7 +324,7 @@ console.log('ordinary full article policy smoke passed (no provider or persisten
 // URL and one new ordinary claim. No old native proof is invented.
 {
  const tm=(offset:number)=>new Date(now+offset).toISOString(),actor='same-worker',oldRun='scope-hold-old-run',nextRun='scope-hold-new-run';
- const createdAt=tm(-90000),oldStart=tm(-80000),oldEnd=tm(-80000+900000),heldAt=tm(-60000),newStart=tm(-4000),newEnd=tm(-4000+900000);
+ const createdAt=tm(-900000),oldStart=tm(-800000),oldEnd=tm(-800000+900000),heldAt=tm(-600000),newStart=tm(-4000),newEnd=tm(-4000+900000);
  const initial:any={...task,articleIds:[],taskType:'revise',createdAt,updatedAt:oldStart,revision:2,
   executionSummary:'',gitOperationCheckpointRequired:true,deliveryHandoff:{...task.deliveryHandoff,updatedAt:null,lastError:'',validationSummary:''},
   history:[{event:'ready',actor:'planner',at:createdAt,detail:'Fixture initial task only'},{event:'worker_claimed',actor,at:oldStart,detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires '+oldEnd+'.'}],
@@ -370,6 +370,13 @@ console.log('ordinary full article policy smoke passed (no provider or persisten
   (x:any)=>{const e=x.normalAdministrativeHoldEvidence.registeredScope;e.rawResponse.structuredContent.activeOptimization={};sync(e);},
   (x:any)=>{const e=x.normalAdministrativeHoldEvidence.registeredScope;e.rawResponse.structuredContent.targetUrl=url+'foreign';sync(e);},
   (x:any)=>x.normalAdministrativeHoldEvidence.registeredScope.receivedAt=tm(-2000),
+  (x:any)=>x.normalAdministrativeHoldEvidence.registeredScope.receivedAt=tm(-400000),
+  (x:any)=>x.normalAdministrativeHoldEvidence.before.receivedAt=tm(-400000),
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.before;e.rawResponse.structuredContent.recoveryRequired=true;sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.initialClaim;delete e.rawResponse.structuredContent.auditRunId;sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.claim;delete e.rawResponse.structuredContent.auditRunId;sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.claim;e.rawResponse.structuredContent.auditRunId='fixture-old-audit';sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.release;delete e.rawResponse.structuredContent.runId;sync(e);},
   (x:any)=>x.normalAdministrativeHoldEvidence.release.request.appendHistory.event='arbitrary_ready',
   (x:any)=>x.normalAdministrativeHoldEvidence.release.request.claimRunId='foreign-run',
   (x:any)=>{const e=x.normalAdministrativeHoldEvidence.initialClaim;e.rawResponse.structuredContent.gitOperationCheckpoint={phase:'started'};sync(e);},
