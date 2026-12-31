@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES, type PlanningPageCompaction } from './seo-planning-digest-capacity.js';
 import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,LEGACY_OWNER_LIMIT,LEGACY_OWNER_BYTES,legacyOwnerRecord,legacyOwnerId,legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,legacyNativeAttemptSafe,type LegacyOwnerRecord,type LegacyOwnerObservation } from './editorial-legacy-public-observation.js';
 // Vercel serverless tracing compiles relative workspace source as .js; a
 // package-export .ts target is absent from the production function bundle.
@@ -15,7 +16,6 @@ import { isLegacyOwnerOtonaNap, verifySignedPublicClefReceipt, signedReceiptMatc
   type SignedPublicClefReceipt, type SignedPublicObservation, type PublicClefKeyring } from './editorial-signed-public-observation.js';
 
 const MAX_HTML=500000;
-const MAX_DIGEST_BYTES=500000;
 export const seoEditorialSignedPublicObservationsSaveShape={
  siteId:z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
  receipts:z.array(z.unknown()).min(1).max(SIGNED_PUBLIC_RECEIPT_BATCH_LIMIT)
@@ -63,7 +63,7 @@ const result=(r:SignedPublicClefReceipt,status:Result['status'],reason?:string):
  * publication receipts. Preserve one exact site digest and one site CAS.
  * Private test dependency seam; the authenticated public tool supplies only
  * its strict input, never keys/reader/writer/fetcher. */
-type WriterDeps={keys:()=>PublicClefKeyring|null;site:(id:string)=>Promise<Site>;get:(id:string)=>Promise<any>;save:(id:string,triage:any,updateTime:string)=>Promise<any>;expectedName:(id:string)=>string;fetcher:typeof fetch;clock:()=>number;inventory:(origin:string)=>Promise<Inventory>};
+type WriterDeps={keys:()=>PublicClefKeyring|null;site:(id:string)=>Promise<Site>;get:(id:string)=>Promise<any>;save:(id:string,triage:any,updateTime:string,analyticsPatch?:PlanningPageCompaction)=>Promise<any>;expectedName:(id:string)=>string;fetcher:typeof fetch;clock:()=>number;inventory:(origin:string)=>Promise<Inventory>};
 
 /** Same canonical owner writer / site digest CAS. Explicitly separate
  * unsigned owner archive observations; never mint a native or signed grade. */
@@ -149,7 +149,7 @@ async function importLegacyOwnerObservations(args:{siteId:string;receipts:unknow
  if(changed){
   const observations=[...byUrl.values()].sort((a,b)=>a.record.canonicalUrl.localeCompare(b.record.canonicalUrl));
   const next={...triage,legacyPublicObservations:observations};
-  if(Buffer.byteLength(JSON.stringify({fields:{...doc.fields,editorialTriage:field(next)}}))>MAX_DIGEST_BYTES)throw Error('Legacy observations exceed canonical digest capacity; no write');
+  if(encodedPlanningDigestBytes({...doc.fields,editorialTriage:field(next)})>MAX_ENCODED_PLANNING_DIGEST_BYTES)throw Error('Legacy observations exceed canonical digest capacity; no write');
   const saved=await deps.save(site.id,next,doc.updateTime),actual=saved?.fields?.editorialTriage?value(saved.fields.editorialTriage):null;
   if(saved?.name!==doc.name||!stamp(saved.updateTime)||saved.updateTime===doc.updateTime||signedPublicCanonicalJson(actual?.legacyPublicObservations)!==signedPublicCanonicalJson(observations))
    throw Error('Legacy observation CAS response uncertain; read canonical digest before retry');
@@ -266,11 +266,14 @@ export function createSignedPublicObservationsWriter(deps:WriterDeps){
   const observations=[...byUrl.values()].sort((a,b)=>a.receipt.payload.canonicalUrl.localeCompare(b.receipt.payload.canonicalUrl));
   if(changed){
    const next={...triage,signedPublicScope:signedScope,signedPublicObservations:observations};
-   if(Buffer.byteLength(JSON.stringify({fields:{...doc.fields,editorialTriage:field(next)}}))>MAX_DIGEST_BYTES)
-    throw Error('Signed public observation would exceed canonical digest capacity; no write');
-   const saved=await deps.save(site.id,next,doc.updateTime),actual=saved?.fields?.editorialTriage?value(saved.fields.editorialTriage):null;
+   const capacity=fitEncodedPlanningDigestPages({...doc.fields,editorialTriage:field(next)});
+   if(!capacity)throw Error('Signed public observation would exceed canonical digest capacity; no write');
+   const saved=await deps.save(site.id,next,doc.updateTime,capacity.analyticsPatch),actual=saved?.fields?.editorialTriage?value(saved.fields.editorialTriage):null;
    if(saved?.name!==doc.name||!stamp(saved.updateTime)||saved.updateTime===doc.updateTime||
-    (signedPublicCanonicalJson(actual?.signedPublicObservations)!==signedPublicCanonicalJson(observations)||signedPublicCanonicalJson(actual?.signedPublicScope)!==signedPublicCanonicalJson(signedScope)))
+    (signedPublicCanonicalJson(actual?.signedPublicObservations)!==signedPublicCanonicalJson(observations)||signedPublicCanonicalJson(actual?.signedPublicScope)!==signedPublicCanonicalJson(signedScope))||
+    (capacity.analyticsPatch&&(signedPublicCanonicalJson(saved.fields?.pages)!==signedPublicCanonicalJson(capacity.analyticsPatch.pages)||
+      signedPublicCanonicalJson(saved.fields?.selectedCount)!==signedPublicCanonicalJson(capacity.analyticsPatch.selectedCount)||
+      signedPublicCanonicalJson(actual)!==signedPublicCanonicalJson(next))))
     throw Error('Signed public observation CAS response uncertain; read canonical digest before retry');
   }
   return {siteId:site.id,synced:changed,results:incoming.map(r=>results.get(r.payload.receiptId)),inventoryCaptureUnchanged:true};
@@ -281,6 +284,10 @@ const receiptDigestPath=(id:string)=>'/seoPlanningDigests/'+id;
 export const seoEditorialSignedPublicObservationsSave=createSignedPublicObservationsWriter({
  keys:publicClefKeys,site:async id=>siteRegistryGet({id}),get:id=>firestore(receiptDigestPath(id)),
  expectedName:id=>firestoreDocumentNameFor(routeFirestoreRequest(receiptDigestPath(id)),receiptDigestPath(id).slice(1)),
- save:(id,next,updateTime)=>firestore(receiptDigestPath(id)+'?updateMask.fieldPaths=editorialTriage&currentDocument.updateTime='+encodeURIComponent(updateTime),
-  {method:'PATCH',body:JSON.stringify({fields:{editorialTriage:field(next)}})}),fetcher:fetch,clock:Date.now,inventory:currentInventory
+ save:(id,next,updateTime,analyticsPatch)=>{
+  const fields={editorialTriage:field(next),...analyticsPatch};
+  const mask=Object.keys(fields).map(k=>'updateMask.fieldPaths='+encodeURIComponent(k)).join('&');
+  return firestore(receiptDigestPath(id)+'?'+mask+'&currentDocument.updateTime='+encodeURIComponent(updateTime),
+    {method:'PATCH',body:JSON.stringify({fields})});
+ },fetcher:fetch,clock:Date.now,inventory:currentInventory
 });

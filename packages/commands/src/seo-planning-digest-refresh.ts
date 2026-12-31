@@ -1,5 +1,6 @@
 import { getDatabase } from '@keywords/db';
 import { field, firestore, value } from '../../db/src/firestore.js';
+import { encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
 import type { BingWebmasterDigest } from './bing-webmaster.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from './editorial-source-scan.js';
 import { dateOffset } from './recovery-context.js';
@@ -330,21 +331,23 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   };
   digest.selectedCount = digest.pages.length;
 
-  // Firestore documents have a hard size ceiling. Keep a conservative JSON
-  // byte budget because Firestore's encoded field overhead is larger than
-  // JSON itself. Prune lowest-priority tail pages before persistence rather
-  // than splitting analytics into more durable records.
-  while (Buffer.byteLength(JSON.stringify(digest), 'utf8') > 500_000 && digest.pages.length > 10) {
-    digest.pages.pop();
-    digest.selectedCount = digest.pages.length;
-  }
-  const serializedBytes = Buffer.byteLength(JSON.stringify(digest), 'utf8');
-  if (serializedBytes > 500_000) throw new Error(`SEO planning digest exceeds storage budget after pruning: ${serializedBytes} bytes`);
-  (digest.policy as any).serializedBytes = serializedBytes;
-
   // Never copy a previous editorial snapshot back over another writer's results.
+  // Reserve the six-digit size metadata before measuring the final encoded
+  // whole document. The existing lowest-priority page tail alone can shrink.
+  (digest.policy as any).serializedBytes = MAX_ENCODED_PLANNING_DIGEST_BYTES;
   const {editorialTriage: _triage, editorialSourceScan: _source, ...analyticsPatch}=digest;
   const patch = { ...analyticsPatch, ...(scanEditorial && editorialSourceScan ? { editorialSourceScan } : {}) };
+  const capacity=fitEncodedPlanningDigestPages({...previousDoc?.fields,...encodeFields(patch)});
+  if(!capacity)throw new Error('SEO planning digest exceeds encoded storage budget after pruning');
+  if(capacity.analyticsPatch){
+    const selected=Number(value(capacity.analyticsPatch.selectedCount));
+    digest.pages.splice(selected);
+    digest.selectedCount=patch.selectedCount=selected;
+  }
+  delete (digest.policy as any).serializedBytes;
+  (digest.policy as any).serializedBytes = Buffer.byteLength(JSON.stringify(digest), 'utf8');
+  if(encodedPlanningDigestBytes({...previousDoc?.fields,...encodeFields(patch)})>MAX_ENCODED_PLANNING_DIGEST_BYTES)
+    throw new Error('SEO planning digest exceeds encoded storage budget after pruning');
   const mask = Object.keys(patch).map(key => 'updateMask.fieldPaths=' + encodeURIComponent(key)).join('&');
   const precondition = previousDoc ? 'currentDocument.updateTime=' + encodeURIComponent(previousDoc.updateTime) : 'currentDocument.exists=false';
   await firestore(`${digestPath}?${mask}&${precondition}`, {
