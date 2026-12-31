@@ -376,7 +376,7 @@ try {
     'truly new pages get a short crawl grace period');
   const bundle = docs.get(`${root}sites/site-j/indexationBundle/current`);
   const bundleRows = JSON.parse(gunzipSync(Buffer.from(value(bundle.fields.data) as string, 'base64')).toString('utf8'));
-  bundleRows.find((row: any) => row.id === oldRow.id).nextInspectionAt = '2026-12-31T00:00:00.000Z';
+  bundleRows.find((row: any) => row.id === oldRow.id).nextInspectionAt = new Date(Date.parse(freshAt) + 48 * 60 * 60 * 1000).toISOString();
   bundle.fields.data = field(gzipSync(Buffer.from(JSON.stringify(bundleRows))).toString('base64'));
   const ordinary = await siteIndexationInspect({ siteId: 'site-j', limit: 2 });
   assert.equal(ordinary.inspected, 0, 'legacy hold produces no normal due URLs');

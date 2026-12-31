@@ -84,16 +84,16 @@ export function exactJobWorldProfileCanonical(html:string,expected:string,requir
   return canonicalDocument(html,expected,c=>exactExpected(c)&&requiredPublicExtractorVersion(c)==='job-world-profile-v1',requireDocument,true);
 }
 
-// The already-owned Kokeniwa Japanese blog renderer emits one exact
-// stylesheet-only font fallback in explicit head. It is required by that
-// site's nonblocking/no-JavaScript font contract; never generalize noscript
+// The already-owned Kokeniwa Japanese and English blog renderers emit one exact
+// stylesheet-only font fallback in explicit head. It is required by those
+// sites' nonblocking/no-JavaScript font contract; never generalize noscript
 // acceptance to other URLs, arbitrary raw text, or other HTML contexts.
 const kokeniwaFontRawHref = 'https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
 const kokeniwaFontHref = kokeniwaFontRawHref.replace('&amp;', '&');
 const kokeniwaFontAsync = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '" media="print" onload="this.media=\'all\'">';
 const kokeniwaFontInner = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '">';
 function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser): {token: Opening; node: any} | null {
-  if (!/^https:\/\/ja\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected)) return null;
+  if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected)) return null;
   const starts = parser.starts.filter(t => t.name === 'noscript');
   const ends = parser.ends.filter(t => t.name === 'noscript');
   const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
