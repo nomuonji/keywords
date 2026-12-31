@@ -133,6 +133,7 @@ let cohortStatus:CohortStatus='unavailable',cohortCount:number|null=null,cohortL
 let cohortOrder:'ASCENDING'|'DESCENDING'|undefined,cohortPrimary=cohort,cohortSplitGroup=false,priorityProbeCount=0;
 let secondaryCohort:SiteRecord[]=[],secondaryCohortStatus:CohortStatus='unavailable',secondaryCohortCount:number|null=null,secondaryCohortLimit:number|null=null;
 let secondaryCohortOrder:'ASCENDING'|'DESCENDING'|undefined;
+let tertiaryCohort:SiteRecord[]=[],tertiaryCohortStatus:CohortStatus='unavailable',tertiaryCohortCount:number|null=null,tertiaryCohortLimit:number|null=null;
 const cohortSiteStatus=new Map<string,CohortStatus>(cohort.map(s=>[s.id,'unavailable']));
 const cohortReadBudget=createEditorialCohortReadBudget(firestoreEditorialCohortReadOnce);
 let hintDemand=new Set<string>();
@@ -151,7 +152,9 @@ try{
   cohortStatus=daily.primary.read?.evidence.status??'unavailable';cohortCount=daily.primary.read?.evidence.documentCount??null;
   secondaryCohort=daily.secondary.sites;secondaryCohortOrder=daily.secondary.order;secondaryCohortLimit=daily.secondary.read?.limit??null;
   secondaryCohortStatus=daily.secondary.read?.evidence.status??'unavailable';secondaryCohortCount=daily.secondary.read?.evidence.documentCount??null;
-  for(const group of [daily.primary,daily.secondary]){
+  tertiaryCohort=daily.tertiary.sites;tertiaryCohortLimit=daily.tertiary.read?.limit??null;
+  tertiaryCohortStatus=daily.tertiary.read?.evidence.status??'unavailable';tertiaryCohortCount=daily.tertiary.read?.evidence.documentCount??null;
+  for(const group of [daily.primary,daily.secondary,daily.tertiary]){
     const evidence=group.read?.evidence;
     if(!evidence)continue;
     for(const witness of group.read?.strictNeutralTaskWitnesses??[])strictNeutralWitnesses.add(witness);
@@ -171,6 +174,7 @@ console.log(JSON.stringify({event:'editorial_triage_plan',activeSites:sites.leng
   cohortEligibleSites:nativeCohortSites.length,cohortExcludedLocalSites:sites.length-nativeCohortSites.length,
   cohortExcludedUnsupportedSlots:cohortSelection.excludedUnsupported,cohortReplacedEmpty:cohortSelection.replacedEmpty,
   cohortLimit,secondaryCohortStatus,secondaryCohortCount,secondaryCohortLimit,secondaryCohortOrder:secondaryCohortOrder??null,secondaryCohortSites:secondaryCohort.map(s=>s.id),
+  tertiaryCohortStatus,tertiaryCohortCount,tertiaryCohortLimit,tertiaryCohortSites:tertiaryCohort.map(s=>s.id),
   cohortReadAttempts:cohortReadBudget.state().calls,cohortRemainingDocumentBudget:cohortReadBudget.state().remaining,
   completeSites:[...completeSites].filter(id=>!aliasIncomplete.has(id)&&taskLookup==='complete'),
   editorialProcessingOrder:editorialProcessingSites.map(s=>s.id),rotationFirstSite:rotatedEditorialSites[0]?.id??null,
