@@ -23,20 +23,21 @@ on:
         default: ''
   # A reviewed change to acquisition code must get a fresh observation instead
   # of leaving newly deployed fields empty until the next scheduled run.
+  # Schedule-only edits take effect at the next scheduled run, without extra measurement.
   push:
     branches: [main]
     paths:
-      - '.github/workflows/site-measurement.yml'
       - 'packages/commands/src/bing-webmaster.ts'
       - 'packages/commands/src/bing-dns-proof.ts'
       - 'packages/commands/src/editorial-source-scan.ts'
       - 'packages/commands/src/seo-planning-digest-refresh.ts'
       - 'scripts/site-measurement-batch.ts'
   schedule:
-    # Once per day, off the top of the hour: 11:23 UTC = 20:23 JST.
-    # Leave 757 minutes before the unchanged UTC editorial allocation boundary.
+    # Once per day, off the top of the hour: 08:23 UTC = 17:23 JST.
+    # After approximate Pacific-midnight reset (23 min standard / 83 min daylight).
+    # Leave 937 minutes before the unchanged UTC editorial allocation boundary.
     # GitHub may still postpone or omit a scheduled event.
-    - cron: '23 11 * * *'
+    - cron: '23 8 * * *'
 permissions:
   contents: read
   id-token: write # short-lived GitHub OIDC; only the trusted main workflow can invoke fixed Portal triage

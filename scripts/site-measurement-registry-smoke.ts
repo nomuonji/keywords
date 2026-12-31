@@ -52,16 +52,16 @@ const workflow=readFileSync(new URL('../.github/workflows/site-measurement.yml',
 // Public triage code is exercised by CI and runs through the existing schedule or owner recovery.
 const measurementPushPaths=workflow.match(/^  push:\n([\s\S]*?)(?=^  schedule:)/m)?.[1].match(/^      - '[^'\n]+'$/gm)?.map(line=>line.trim().slice(3,-1));
 assert.deepEqual(measurementPushPaths,[
-  '.github/workflows/site-measurement.yml',
   'packages/commands/src/bing-webmaster.ts',
   'packages/commands/src/bing-dns-proof.ts',
   'packages/commands/src/editorial-source-scan.ts',
   'packages/commands/src/seo-planning-digest-refresh.ts',
   'scripts/site-measurement-batch.ts',
-]);
+]); // Schedule-only changes must not trigger another all-site measurement.
+assert.ok(!measurementPushPaths?.includes('.github/workflows/site-measurement.yml'));
 const cronLines=workflow.match(/^\s*- cron: '[^'\n]+'$/gm)??[];
 assert.equal(cronLines.length,1);
-assert.equal(cronLines[0].trim(),"- cron: '23 11 * * *'");
+assert.equal(cronLines[0].trim(),"- cron: '23 8 * * *'");
 const scheduled=workflow.match(/^  schedule:\n([\s\S]*?)(?=^\S)/m);
 assert.ok(scheduled?.[1].includes(cronLines[0].trim()));
 const editorial=workflow.match(/^      - name: Prepare public editorial review queue across active sites\n([\s\S]*?)(?=^      - name:)/m);
@@ -113,16 +113,19 @@ assert.match(workflow,/^concurrency:\n  group: site-measurement\n  cancel-in-pro
 const cronMatch=cronLines[0].match(/- cron: '(\d+) (\d+) \* \* \*'/);
 assert.ok(cronMatch);
 const cronMinute=Number(cronMatch[2])*60+Number(cronMatch[1]);
-assert.equal(24*60-cronMinute,757); // 240 minutes more than the 15:23 slot
+assert.equal(24*60-cronMinute,937); // 180 minutes more than the 11:23 slot
 // The actual Dec 28 event arrived after 531m10s. Model that observed delay
 // against each nominal slot; this does not predict future GitHub delivery.
 const observedDelay=Date.parse('2026-12-29T00:14:10Z')-Date.parse('2026-12-28T15:23:00Z');
 assert.equal(observedDelay,531*60_000+10_000);
-assert.equal((24*60-cronMinute)*60_000-observedDelay,(225*60+50)*1000);
-for(const resetHourUTC of [7,8]){ // Pacific daylight/standard midnight
-  assert.ok(cronMinute-resetHourUTC*60>=3*60,'leave time after the approximate Firestore free reset');
-}
+assert.equal((24*60-cronMinute)*60_000-observedDelay,(405*60+50)*1000);
+// The reset is approximate; these are nominal slot margins, not a quota guarantee.
+assert.equal(cronMinute-8*60,23); // Pacific standard midnight
+assert.equal(cronMinute-7*60,83); // Pacific daylight midnight
+// The two Dec 29–30 UTC runs were created about 454 and 430 minutes late.
+// Model those recorded delays against the new slot, not as forecasts.
+assert.deepEqual([454,430].map(delay=>cronMinute+delay),[15*60+57,15*60+33]);
 const controller=readFileSync(new URL('../.github/workflows/seo-delivery-controller.yml',import.meta.url),'utf8');
 assert.match(controller,/^    - cron: '17 \*\/2 \* \* \*'$/m);
-assert.equal((cronMinute-17)%120,66); // after prior sweep; 54 min before next
-console.log('site measurement schedule smoke passed: one daily off-hour trigger, 757-minute UTC lead, existing quota, dispatch and concurrency guards');
+assert.equal((cronMinute-17)%120,6); // after prior nominal sweep; 114 min before next
+console.log('site measurement schedule smoke passed: one daily off-hour trigger, 937-minute UTC lead, existing quota, dispatch and concurrency guards');
