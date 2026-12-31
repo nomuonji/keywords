@@ -310,6 +310,55 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  ])assert.equal((await check([doc(invalidAlias)])).taskOwnershipSnapshot,undefined);
  assert.equal((await check([doc(legacy)],false)).taskOwnershipSnapshot,undefined);
  assert.equal((await check([doc(legacy,'projects/foreign/databases/(default)/documents/seoTasks/'+id)])).taskOwnershipSnapshot,undefined);
+ // Old abbreviated branch + completed historical delivery, with an existing
+ // identity-only binding: protect exactly the canonical target.
+ const historicalId='1234abcd-1111-2222-3333-444444444444';
+ const historicalBranch='seo/1234abcd-old-roles',historicalPr=19;
+ const historicalHistory=[
+   ['ready','ready'],['worker_claimed','prior claim'],
+   ['delivery_push_pending','Write-ahead before push. branch='+historicalBranch+' headSha='+head+' baseSha='+base+'.'],
+   ['delivery_handoff_ready','Remote '+historicalBranch+' HEAD '+head+' matches push_pending. No PR created.'],
+   ['delivery_pr_opened','PR #'+historicalPr+' opened for '+historicalBranch+' -> main; waiting for CI.'],
+   ['delivery_merged','PR #'+historicalPr+' merged; default-branch resultCommitSha='+base+'. Task completed automatically by central delivery controller.'],
+   ['deployment_verification_failed','Exact Cloudflare deployment for result commit '+base.slice(0,8)+' was skipped by [CF-Pages-Skip].'],
+   ['later_production_descendant_verified','Verified GitHub ancestry and Cloudflare production descendant; target HTTP/body/canonical still pending.']
+ ].map(([event,detail])=>({event,detail,at:seenAt,actor:'fixture'}));
+ const historical={...legacy,history:historicalHistory,
+   deliveryHandoff:{...delivery,state:'merged',branch:historicalBranch,headSha:head,baseSha:base,
+     prNumber:historicalPr,prUrl:'https://github.com/'+repo+'/pull/'+historicalPr,updatedAt:capture,handedOffAt:seenAt}};
+ const historicalDoc=(row:any=historical)=>doc(row,parent+historicalId);
+ const historicalResult=await check([historicalDoc()]);
+ assert.equal(historicalResult.taskOwnershipDiagnostic,undefined);
+ assert.deepEqual(historicalResult.taskOwnershipSnapshot.rows,[{...protectedRow,taskId:historicalId,handoffState:'merged'}]);
+ assert.equal(historicalResult.scopedRepairQueue.counts.held,1);
+ assert.deepEqual(historicalResult.activeReviewQueue,[]);
+ assert.equal(historicalResult.sameTaskReclaimHints,undefined);
+ const historicalBoth=await check([historicalDoc(),doc(ordinary,parent+'independent')]);
+ assert.equal(historicalBoth.taskOwnershipSnapshot.taskCount,2);
+ assert.equal(historicalBoth.taskOwnershipSnapshot.rows[1].targetScope,'same_origin');
+ assert.deepEqual(historicalBoth.scopedRepairQueue,both.scopedRepairQueue);
+ const historicalHandoff=(patch:any)=>({...historical,deliveryHandoff:{...historical.deliveryHandoff,...patch}});
+ const historicalBinding=(patch:any)=>({...historical,deploymentVerification:{...historical.deploymentVerification,
+   legacyPagesAliasBinding:{...historical.deploymentVerification.legacyPagesAliasBinding,...patch}}});
+ for(const invalid of [
+   historicalHandoff({branch:'seo/8765abcd-old-roles'}), historicalHandoff({branch:'seo/1234abcd-unproved'}),
+   historicalHandoff({prNumber:20,prUrl:'https://github.com/'+repo+'/pull/20'}),historicalHandoff({headSha:'4'.repeat(40)}),
+   {...historical,history:historicalHistory.filter(x=>x.event!=='delivery_handoff_ready')},
+   {...historical,history:[...historicalHistory,historicalHistory[3]]},
+   {...historical,history:[...historicalHistory.slice(0,6),historicalHistory[7],historicalHistory[6]]},
+   {...historical,history:[...historicalHistory,{event:'unknown_prior_operation',at:capture,actor:'fixture',detail:'unknown'}]},
+   {...historical,history:[...historicalHistory,{event:'worker_operation_refused',at:capture,actor:'fixture',detail:'denied'}]},
+   {...historical,status:'in_progress'}, {...historical,executionClaim:started.executionClaim},
+   {...historical,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'review_required'}},
+   {...historical,gitOperationCheckpoint:{...started.gitOperationCheckpoint,phase:'refused'}},
+   {...historical,deploymentVerification:{...historical.deploymentVerification,legacyPagesAliasBinding:null}},
+   historicalBinding({mode:'release_verified',observedDeploymentSha:head}),
+   historicalBinding({resultCommitSha:'4'.repeat(40)}),historicalBinding({aliasOrigin:'https://foreign.example.invalid'}),
+   {...historical,targetUrls:[legacyUrl,otherUrl]},
+   {...historical,...pair,history:historical.history,deliveryHandoff:historical.deliveryHandoff},
+   {...historical,history:historicalHistory.map(x=>x.event==='deployment_verification_failed'?{...x,detail:'Unclear failure'}:x)}
+ ])assert.equal((await check([historicalDoc(invalid)])).taskOwnershipSnapshot,undefined);
+ console.log('Legacy completed abbreviated branch: identity-only held target, ordered Git evidence, unknown/active/refused/released/mixed fail closed.');
  console.log('Persisted strict Pages binding: canonical protected identity only; both release modes, multi-target/path proof, unchanged scoped routing, negative cases.');
 
  for(const r of [
