@@ -92,11 +92,68 @@ const kokeniwaFontRawHref = 'https://fonts.googleapis.com/css2?family=M+PLUS+Rou
 const kokeniwaFontHref = kokeniwaFontRawHref.replace('&amp;', '&');
 const kokeniwaFontAsync = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '" media="print" onload="this.media=\'all\'">';
 const kokeniwaFontInner = '<link rel="stylesheet" href="' + kokeniwaFontRawHref + '">';
-function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser): {token: Opening; node: any} | null {
+// One observed owned EN grammar article emits duplicate no-JS answer
+// panels. A bounded, exact quiz structure may include ONLY the raw-text
+// duplicate of its adjacent, ordinary plain-text answer. This does not
+// generalize arbitrary body noscript to other paths or renderers.
+type QuizFallback = {token: Opening; end: Span; node: any};
+function exactKokeniwaEnQuizFallbacks(html: string, expected: string, body: any, parser: ScopeParser): QuizFallback[] {
+  if (expected !== 'https://en.kokeniwa.net/blog/english-sentence-structure/') return [];
+  const is = (n: any, tag: string, attrs: Record<string,string>) =>
+    n?.tagName === tag && n.namespaceURI === htmlNamespace && n.attrs?.length === Object.keys(attrs).length &&
+    n.attrs.every((a: any) => !a.namespace && Object.hasOwn(attrs,a.name) && attrs[a.name] === a.value);
+  const one = (parent: any, tag: string, attrs: Record<string,string>) => {
+    const found = parent?.childNodes?.filter((n: any) => is(n,tag,attrs)) ?? [];
+    return found.length === 1 ? found[0] : null;
+  };
+  const main = one(body,'main',{tabindex:'-1',id:'main',class:'container container-wide'});
+  const article = one(main,'article',{class:'topic-reading ke-article'});
+  const grid = one(article,'div',{class:'ke-article-grid'});
+  const reading = one(grid,'div',{class:'article-body'});
+  const practice = one(reading,'section',{'aria-labelledby':'structure-practice'});
+  const items = practice?.childNodes;
+  if (!items || items.length < 3 || items.length > 10 || !is(items[0],'h2',{id:'structure-practice'}) || !is(items[1],'p',{})) return [];
+  const starts = parser.starts.filter(t => t.name === 'noscript'), ends = parser.ends.filter(t => t.name === 'noscript');
+  if (starts.length !== items.length-1 || ends.length !== items.length-1) return [];
+  const result: QuizFallback[] = [];
+  const plainP = (n: any): string | null => {
+    const leaf = n?.childNodes?.[0], loc = n?.sourceCodeLocation;
+    if (!is(n,'p',{}) || n.childNodes.length !== 1 || leaf?.nodeName !== '#text' ||
+      !loc?.startTag || !loc?.endTag || !leaf.sourceCodeLocation ||
+      html.slice(loc.startTag.startOffset,loc.startTag.endOffset) !== '<p>' ||
+      html.slice(loc.endTag.startOffset,loc.endTag.endOffset) !== '</p>' ||
+      !leaf.value || leaf.value.length > 512 || leaf.value !== html.slice(loc.startTag.endOffset,loc.endTag.startOffset) ||
+      /[<>&\u0000-\u001f\u007f]/.test(leaf.value)) return null;
+    return leaf.value;
+  };
+  for (let i=0;i<items.length-2;i++) {
+    const quiz = items[i+2], children = quiz?.childNodes, answerIndex=quiz?.attrs?.find((a: any)=>a.name==='data-answer')?.value;
+    if (!['0','1','2'].includes(answerIndex) || !is(quiz,'div',{class:'quiz','data-quiz':'','data-answer':answerIndex}) ||
+      !children || children.length !== 7 || children.slice(0,5).some((n: any,j: number)=>n.tagName!==['h3','p','p','ul','p'][j])) return [];
+    const panel=children[5], node=children[6];
+    if (!is(panel,'div',{class:'answer-panel'}) || panel.childNodes?.length!==2 || !is(node,'noscript',{}) ||
+      panel.parentNode!==quiz || node.parentNode!==quiz) return [];
+    const answer=plainP(panel.childNodes[0]), reason=plainP(panel.childNodes[1]), loc=node.sourceCodeLocation,
+      leaf=node.childNodes?.[0], panelEnd=panel.sourceCodeLocation?.endTag?.endOffset;
+    if (!answer?.startsWith('正解　') || !reason || answer.length<=3 || !loc?.startTag || !loc?.endTag ||
+      panelEnd!==loc.startTag.startOffset || node.childNodes?.length!==1 || leaf?.nodeName!=='#text' ||
+      leaf.sourceCodeLocation?.startOffset!==loc.startTag.endOffset || leaf.sourceCodeLocation?.endOffset!==loc.endTag.startOffset) return [];
+    const raw='<details><summary>解答と理由</summary><p>'+answer.slice(3)+'　'+reason+'</p></details>';
+    if (leaf.value!==raw ||
+      html.slice(loc.startTag.startOffset,loc.endTag.endOffset)!=='<noscript>'+raw+'</noscript>') return [];
+    const token=starts.find(t=>t.start===loc.startTag.startOffset && t.end===loc.startTag.endOffset);
+    const end=ends.find(t=>t.start===loc.endTag.startOffset && t.end===loc.endTag.endOffset);
+    if (!token || token.attrs.length!==0 || !end) return [];
+    result.push({token,end,node});
+  }
+  return result;
+}
+
+function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser, quizFallbacks: QuizFallback[] = []): {token: Opening; node: any} | null {
   if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected) &&
       !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected)) return null;
-  const starts = parser.starts.filter(t => t.name === 'noscript');
-  const ends = parser.ends.filter(t => t.name === 'noscript');
+  const starts = parser.starts.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.token===t));
+  const ends = parser.ends.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.end===t));
   const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
   if (starts.length !== 1 || ends.length !== 1 || nodes.length !== 1) return null;
   const token = starts[0]!, end = ends[0]!, node = nodes[0];
@@ -166,12 +223,15 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
-    const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser) : null;
+    const quizFallbacks = allowExpected === exactExpected ? exactKokeniwaEnQuizFallbacks(html, expected, body, parser) : [];
+    const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser, quizFallbacks) : null;
+    // The reviewed quiz exception is valid only with the existing exact head pair.
+    if (quizFallbacks.length && !kokeniwaFont) return false;
     const rawCandidates: Opening[] = [];
     let jobTemplates=0;
     for (const t of parser.starts) {
       const attr = (name: string) => t.attrs.find(a => a.name === name)?.value;
-      if (prohibited.has(t.name) && t !== kokeniwaFont?.token && !(allowJobNeighborTemplate&&t.name==='template'&&++jobTemplates===1&&t.attrs.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING') || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
+      if (prohibited.has(t.name) && t !== kokeniwaFont?.token && !quizFallbacks.some(q=>q.token===t) && !(allowJobNeighborTemplate&&t.name==='template'&&++jobTemplates===1&&t.attrs.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING') || (t.name === 'meta' && attr('http-equiv')?.trim().toLowerCase() === 'refresh')) return false;
       if (t.name === 'link' && relation(attr('rel')).includes('canonical')) {
         if (relation(attr('rel')).length !== 1 || attr('href') !== expected || html.slice(t.start, t.end).includes('&')) return false;
         rawCandidates.push(t);
@@ -202,7 +262,7 @@ function canonicalDocument(html: string, expected: string,
         n.parentNode.attrs?.some((a:any)=>a.name==='id'&&a.value==='neighbors')&&n.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='mt-10 atlas-network-section')&&
         n.parentNode.parentNode.attrs?.some((a:any)=>a.name==='class'&&a.value==='occupation-sheet')&&n.attrs?.length===1&&attr('data-dgst')==='BAILOUT_TO_CLIENT_SIDE_RENDERING'&&
         n.content?.childNodes?.length===0&&n.childNodes?.length===0;
-      if (prohibited.has(n.tagName) && n !== kokeniwaFont?.node && !allowedNeighborTemplate ||
+      if (prohibited.has(n.tagName) && n !== kokeniwaFont?.node && !quizFallbacks.some(q=>q.node===n) && !allowedNeighborTemplate ||
         (n.tagName === 'meta' && typeof attr('http-equiv') === 'string' && attr('http-equiv').trim().toLowerCase() === 'refresh')) return false;
       if (n.tagName === 'link' && relation(attr('rel')).includes('canonical')) {
         matches++;
