@@ -2017,66 +2017,71 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
 }
 
 
-// Kokeniwa JP's actual font fallback is a single explicit head raw-text
+// Kokeniwa JP/EN's actual font fallback is a single explicit head raw-text
 // noscript, paired with its identical nonblocking stylesheet. Keep the
 // existing font/no-JS behavior; only this exact public renderer witness can
 // pass the canonical guard, not general noscript or an alias.
 {
-  const o='https://ja.kokeniwa.net', u=o+'/blog/onsen-with-tattoos/';
-  const href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
-  const link='<link rel="stylesheet" href="'+href+'">';
-  const asyncLink='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">';
-  const fallback='<noscript>'+link+'</noscript>';
-  const body='<main><article>'+sample+'</article></main>';
-  const make=(head:string=asyncLink+'\n'+fallback, url:string=u, content=body)=>
-    '<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="canonical" href="'+url+'">'+head+'</head><body>'+content+'</body></html>';
-  const html=make(), normal=make(asyncLink);
-  assert.equal(exactScopeCanonical(html,u),true);
-  assert.equal(exactScopeCanonical(normal,u),true);
-  assert.equal(signedPublicHtmlIdentity(html,u,null),true);
-  assert.equal(exactScopeCanonical(html,u,()=>false),false);
-  const v1=finalDraftSample(u,o,html), v3=finalDraftSample(u,o,html,'full-article-if-fits-v3');
-  assert.ok(v1&&v3);assert.equal(v3.fullSha,v1.fullSha);assert.equal(v3.excerptSha,v3.fullSha);
-  assert.deepEqual(v3,finalDraftSample(u,o,normal,'full-article-if-fits-v3'));
-  for(const wrong of [
-    'https://en.kokeniwa.net/blog/onsen-with-tattoos/',
-    'https://ja.kokeniwa.net.evil.invalid/blog/onsen-with-tattoos/',
-    'https://kokeniwa-japanese.pages.dev/blog/onsen-with-tattoos/',
-    o+'/reading/onsen-with-tattoos/',o+'/blog/nested/onsen-with-tattoos/',o+'/blog/Onsen-with-tattoos/',o+'/blog/onsen-with-tattoos',
-    o+'/blog/onsen-with-tattoos/?x=1',o+'/blog/onsen-with-tattoos/#top'
-  ])assert.equal(exactScopeCanonical(make(asyncLink+'\n'+fallback,wrong),wrong),false,wrong);
-  const invalid=[
-    make(fallback),make(asyncLink+'\n'+fallback+fallback),make(asyncLink+'\n'+fallback.replace('noscript>','noscript data-x="1">')),
-    make(asyncLink+'\n'+fallback.replace('<noscript>','<NOSCRIPT>')),make(asyncLink+'\n'+fallback.replace(link,' '+link)),
-    make(asyncLink+'\n'+fallback.replace(href,'https://other.invalid/font.css')),make(asyncLink+'\n'+fallback.replace('https:','http:')),
-    make(asyncLink+'\n'+fallback.replace(href,'/static/font.css')),make(asyncLink+'\n'+fallback.replace('&amp;display=swap','&amp;display=block')),
-    make(asyncLink.replace('media="print"','media="all"')+'\n'+fallback),
-    make(asyncLink.replace(' onload="this.media=\'all\'"','')+'\n'+fallback),
-    make(asyncLink.replace(href,'https://other.invalid/font.css')+'\n'+fallback),
-    make(asyncLink+'\n'+asyncLink+'\n'+fallback),make(asyncLink+'<!-- gap -->'+fallback),
-    make(asyncLink+'<meta name="x" content="y">'+fallback),
-    make(asyncLink+'\n'+fallback.replace(link,link+'<link rel="canonical" href="'+u+'">')),
-    make(asyncLink+'\n'+fallback.replace(link,link+'<base href="https://other.invalid/">')),
-    make(asyncLink+'\n'+fallback.replace(link,link+'<meta http-equiv="refresh" content="0;url=https://other.invalid/">')),
-    make(asyncLink+'\n'+fallback.replace(link,link+'<script>0</script>')),make(asyncLink+'\n'+fallback.replace(link,link+'<template></template>')),
-    make(asyncLink+'\n'+fallback.replace(link,link+'<p>not a stylesheet</p>')),make(asyncLink+'\n'+fallback.replace(link,link+link)),
-    make(asyncLink,u,body+fallback),make(asyncLink+'\n'+fallback,u,body+'<noscript>body</noscript>'),
-    make(asyncLink+'\n'+fallback+'<base href="'+o+'/">'),make(asyncLink+'\n'+fallback+'<template></template>'),
-    make(asyncLink+'\n'+fallback+'<meta http-equiv="refresh" content="0;url='+o+'/">'),
-    make(asyncLink+'\n'+fallback+'<link rel="canonical" href="'+u+'">'),
-    make(asyncLink+'\n'+fallback).replace('href="'+u+'"','href="'+o+'/blog/other/"'),
-    make(asyncLink+'\n'+fallback).replace('</head>','</head><head></head>'),
-    make(asyncLink+'\n'+fallback).replace('</noscript>','')
-  ];
-  for(const bad of invalid){
-    assert.equal(exactScopeCanonical(bad,u),false,bad.slice(0,400));
-    assert.equal(signedPublicHtmlIdentity(bad,u,null),false);
-    assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);
+  for (const o of ['https://ja.kokeniwa.net','https://en.kokeniwa.net']) {
+    const u=o+(o.includes('en.kokeniwa')?'/blog/eiken-pre1-vocabulary-study/':'/blog/onsen-with-tattoos/');
+    const href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+    const link='<link rel="stylesheet" href="'+href+'">';
+    const asyncLink='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">';
+    const fallback='<noscript>'+link+'</noscript>';
+    const body='<main><article>'+sample+'</article></main>';
+    const make=(head:string=asyncLink+'\n'+fallback, url:string=u, content=body)=>
+      '<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="canonical" href="'+url+'">'+head+'</head><body>'+content+'</body></html>';
+    const html=make(), normal=make(asyncLink);
+    assert.equal(exactScopeCanonical(html,u),true);
+    assert.equal(exactScopeCanonical(normal,u),true);
+    assert.equal(signedPublicHtmlIdentity(html,u,null),true);
+    assert.equal(exactScopeCanonical(html,u,()=>false),false);
+    const v1=finalDraftSample(u,o,html), v3=finalDraftSample(u,o,html,'full-article-if-fits-v3');
+    assert.ok(v1&&v3);assert.equal(v3.fullSha,v1.fullSha);assert.equal(v3.excerptSha,v3.fullSha);
+    assert.deepEqual(v3,finalDraftSample(u,o,normal,'full-article-if-fits-v3'));
+    for(const wrong of [
+      'https://ja.kokeniwa.net.evil.invalid/blog/onsen-with-tattoos/',
+      'https://en.kokeniwa.net.evil.invalid/blog/eiken-pre1-vocabulary-study/',
+      'https://english-learner.pages.dev/blog/eiken-pre1-vocabulary-study/',
+      'https://kokeniwa-japanese.pages.dev/blog/onsen-with-tattoos/',
+      o+'/reading/onsen-with-tattoos/',o+'/blog/nested/onsen-with-tattoos/',o+'/blog/Onsen-with-tattoos/',o+'/blog/onsen-with-tattoos',
+      o+'/blog/onsen-with-tattoos/?x=1',o+'/blog/onsen-with-tattoos/#top'
+    ])assert.equal(exactScopeCanonical(make(asyncLink+'\n'+fallback,wrong),wrong),false,wrong);
+    const invalid=[
+      make(fallback),make(asyncLink+'\n'+fallback+fallback),make(asyncLink+'\n'+fallback.replace('noscript>','noscript data-x="1">')),
+      make(asyncLink+'\n'+fallback.replace('<noscript>','<NOSCRIPT>')),make(asyncLink+'\n'+fallback.replace(link,' '+link)),
+      make(asyncLink+'\n'+fallback.replace(href,'https://other.invalid/font.css')),make(asyncLink+'\n'+fallback.replace('https:','http:')),
+      make(asyncLink+'\n'+fallback.replace(href,'/static/font.css')),make(asyncLink+'\n'+fallback.replace('&amp;display=swap','&amp;display=block')),
+      make(asyncLink.replace('media="print"','media="all"')+'\n'+fallback),
+      make(asyncLink.replace(' onload="this.media=\'all\'"','')+'\n'+fallback),
+      make(asyncLink.replace(href,'https://other.invalid/font.css')+'\n'+fallback),
+      make(asyncLink+'\n'+asyncLink+'\n'+fallback),make(asyncLink+'<!-- gap -->'+fallback),
+      make(asyncLink+'<meta name="x" content="y">'+fallback),
+      make(asyncLink+'\n'+fallback.replace(link,link+'<link rel="canonical" href="'+u+'">')),
+      make(asyncLink+'\n'+fallback.replace(link,link+'<base href="https://other.invalid/">')),
+      make(asyncLink+'\n'+fallback.replace(link,link+'<meta http-equiv="refresh" content="0;url=https://other.invalid/">')),
+      make(asyncLink+'\n'+fallback.replace(link,link+'<script>0</script>')),make(asyncLink+'\n'+fallback.replace(link,link+'<template></template>')),
+      make(asyncLink+'\n'+fallback.replace(link,link+'<p>not a stylesheet</p>')),make(asyncLink+'\n'+fallback.replace(link,link+link)),
+      make(asyncLink,u,body+fallback),make(asyncLink+'\n'+fallback,u,body+'<noscript>body</noscript>'),
+      make(asyncLink+'\n'+fallback+'<base href="'+o+'/">'),make(asyncLink+'\n'+fallback+'<template></template>'),
+      make(asyncLink+'\n'+fallback+'<meta http-equiv="refresh" content="0;url='+o+'/">'),
+      make(asyncLink+'\n'+fallback+'<link rel="canonical" href="'+u+'">'),
+      make(asyncLink+'\n'+fallback).replace('href="'+u+'"','href="'+o+'/blog/other/"'),
+      make(asyncLink+'\n'+fallback).replace('</head>','</head><head></head>'),
+      make(asyncLink+'\n'+fallback).replace('</noscript>','')
+    ];
+    for(const bad of invalid){
+      assert.equal(exactScopeCanonical(bad,u),false,bad.slice(0,400));
+      assert.equal(signedPublicHtmlIdentity(bad,u,null),false);
+      assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);
+    }
+    const privateBody=make(asyncLink+'\n'+fallback,u,body.replace('</article>','<p>email: private@example.invalid</p></article>'));
+    assert.equal(finalDraftSample(u,o,privateBody,'full-article-if-fits-v3'),null);
+    const noindex=make(asyncLink+'\n'+fallback+'<meta name="robots" content="noindex">');
+    assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
+    assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
   }
-  const noindex=make(asyncLink+'\n'+fallback+'<meta name="robots" content="noindex">');
-  assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
-  assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
-  console.log('Kokeniwa exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
+  console.log('Kokeniwa JP/EN exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
 }
 
 // Reduced from the actual #63 public Kokeniwa Japanese source (article
