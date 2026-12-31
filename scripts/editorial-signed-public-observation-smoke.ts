@@ -78,7 +78,7 @@ try{
  // whose encoded fields exceed 500 KB. Keep *every* original editorial,
  // ownership and raw field, shortening only the existing selected-page tail.
  const analyticsPolicy={purpose:'article_driven_issue_planning',overwriteLatestOnly:true,durableAnalyticsRecord:'one_site_digest_only',durableUrlAnalytics:false,maxPages:60};
- const pageRows=Array.from({length:60},(_,i)=>({url:origin+'/blog/analytics-'+i+'/',gsc:{current28:{clicks:i,impressions:500,ctr:.03,averagePosition:14}},topQueries28:[{query:'比較の検索語 '+i,clicks:1,impressions:1,ctr:1,averagePosition:4}]}));
+ const pageRows=Array.from({length:60},(_,i)=>({pageId:'analytics-'+i,url:origin+'/blog/analytics-'+i+'/',title:'選定記事 '+i,source:'sitemap',current7:null,previous7:null,current28:{clicks:i,impressions:500,ctr:.03,averagePosition:14},previous28:null,trailing90:null,organicGa4:{current7:null,current28:{organicSessions:3,organicActiveUsers:2,organicEngagement:null,organicViews:4},trailing90:null},topQueries28:[{query:'比較の検索語 '+i,clicks:1,impressions:1,ctr:1,averagePosition:4}],topQueries90:[],notObservedInComplete90dGsc:false}));
  const makeCapacityDoc=(n:number,encodedTarget:number)=>{
   const d=makeDoc(old,capture);
   const fields={...d.fields,pages:field(pageRows.slice(0,n)),selectedCount:field(n),policy:field(analyticsPolicy),
@@ -100,6 +100,10 @@ try{
  assert.ok(decodedBytes(inputFields)<MAX_ENCODED_PLANNING_DIGEST_BYTES);
  assert.equal(encodedPlanningDigestBytes(inputFields),MAX_ENCODED_PLANNING_DIGEST_BYTES+500);
  const directFit=fitEncodedPlanningDigestPages(inputFields);assert.ok(directFit?.analyticsPatch);
+ const restEmpty=structuredClone(inputFields);
+ restEmpty.pages.arrayValue.values.at(-1).mapValue.fields.topQueries90={arrayValue:{}};
+ restEmpty.pages.arrayValue.values.at(-1).mapValue.fields.current7={nullValue:'NULL_VALUE'};
+ assert.ok(fitEncodedPlanningDigestPages(restEmpty)?.analyticsPatch,'ordinary REST empty arrays/nulls stay eligible');
  assert.equal(encodedPlanningDigestBytes(inputFields),MAX_ENCODED_PLANNING_DIGEST_BYTES+500,'pure helper must not mutate existing raw fields');
  const compactResult=await capacityWriter({siteId:site.id,receipts:[a]});
  assert.equal(compactResult.synced,1);assert.deepEqual(capacityCounts,{get:1,save:1,http:1});
@@ -121,6 +125,16 @@ try{
  capacityDoc.fields.selectedCount=field(59);
  const malformedCapacity=structuredClone(capacityDoc);
  await assert.rejects(capacityWriter({siteId:site.id,receipts:[a]}),/capacity; no write/);assert.deepEqual(capacityDoc,malformedCapacity);assert.equal(capacityCounts.save,1);
+ // Never trim a row that contains an unknown field or an unrecognized
+ // nested payload. Both the retained and tail rows must be ordinary analytics.
+ for(const [index,foreign] of [[59,{...pageRows[59],unrecognizedEvidence:{keep:'owner refusal'}}],[0,{...pageRows[0],topQueries28:[{...pageRows[0].topQueries28[0],foreignReceipt:'do not delete'}]}]] as const){
+  capacityDoc=makeCapacityDoc(60,MAX_ENCODED_PLANNING_DIGEST_BYTES+500);
+  const rows=value(capacityDoc.fields.pages);rows[index]=foreign;capacityDoc.fields.pages=field(rows);
+  const unknown=structuredClone(capacityDoc);
+  assert.equal(fitEncodedPlanningDigestPages(capacityDoc.fields),null);
+  await assert.rejects(capacityWriter({siteId:site.id,receipts:[a]}),/capacity; no write/);
+  assert.deepEqual(capacityDoc,unknown);assert.equal(capacityCounts.save,1);
+ }
  // A compaction readback mismatch is an uncertain CAS; no internal replay.
  capacityDoc=makeCapacityDoc(60,MAX_ENCODED_PLANNING_DIGEST_BYTES+500);capacityBadReadback=true;
  await assert.rejects(capacityWriter({siteId:site.id,receipts:[a]}),/CAS response uncertain/);assert.equal(capacityCounts.save,2);
