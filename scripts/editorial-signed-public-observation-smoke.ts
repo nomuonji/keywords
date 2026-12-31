@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { runDraftWorklist } from './editorial-draft-worklist-cli.js';
+import { replayArchivedOrdinaryUnmet, currentEditingSample, draftNativeRequest, editingWorkReceipt } from '../packages/commands/src/editorial-draft-worklist.js';
 import { readFileSync } from 'node:fs';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
@@ -304,5 +306,99 @@ try{
  assert.equal(readEditorialRepairRouting(jpUnavailable,canonicalKey,jpDay).legacyOwnerCurrent?.readingProfilePassCurrent,0);
  console.log('legacy Kokeniwa exact reading and separate public V3 synchronization: no native repeat or wrapper-change pass PASS');
  console.log('legacy owner current complete V3 migration: separate historical summary, no formal pass or repeat native, one CAS, changed/held/newer proof PASS');
+
+ // Offline ordinary worker integration: fixture key only. No network or
+ // synthetic production receipts. A signed draft score is NOT proof of release.
+ {
+ const time=Date.now(),claimedAt=iso(time-60_000),expiresAt=iso(time+900_000),observedAt=iso(time-120_000),u=origin+'/articles/signed-draft/';
+ const old=finalDraftSample(u,origin,html(u,'old version'))!,oldRow={url:u,observedAt,fullSha:old.fullSha,excerptSha:old.excerptSha,valueRisk:.27,claimRisk:.11};
+ const source={observedAt,excerptSha:oldRow.excerptSha,sourceFullSha:old.fullSha,sourceRevision:'a'.repeat(40)};
+ const version={siteId:site.id,taskId:'signed-fixture-task',canonicalUrl:u,origin,revision:'b'.repeat(40),workerRun:'signed-fixture-run'};
+ const task={id:version.taskId,siteId:version.siteId,repo:site.repository,targetUrls:[u],status:'in_progress',revision:2,completedAt:null,resultCommitSha:null,gitOperationCheckpoint:null,
+  deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null},deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},acceptanceChecks:[],
+  history:[{event:'ready',actor:'worker',at:observedAt},{event:'worker_claimed',actor:'worker',at:claimedAt,detail:'Claimed execution with ephemeral run signed-fixture-run; lease expires '+expiresAt+'.'}],executionClaim:{actor:'worker',runId:version.workerRun,claimedAt,expiresAt}};
+ const candidate=(variant:string,n:number)=>'<!doctype html><html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+('Concrete '+variant+' reader example with useful context and conditions. ').repeat(n)+'</p></article></body></html>';
+ const input={version,source,normalReviewSource:oldRow,normalPriorAttempts:[],finalHtml:candidate('new',70),nonSensitive:true,currentTask:task,expectedTaskRevision:2,workerActor:'worker',requestPublicReceipt:true};
+ const issueFixture=(sample:any,risk=.14,changes:Partial<PublicClefReceiptPayload>={},rawRequest=sample.request,rawResponse?:any)=>{
+   const policy=sample.candidateSamplePolicyVersion,inputTokens=200,estimatedNeurons=inputTokens*3455/1_000_000,claimRisk=.1;
+   const ctx=sample.request.receiptContext,standard={nonSensitive:true,excerpts:sample.request.excerpts,...(policy===V3?{samplePolicyVersion:V3}:{})};
+   const base=rawResponse??{mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens,estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(policy===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk:risk,claimRisk}]};
+   const id={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
+    samplePolicyVersion:policy,siteId:ctx.siteId,repository:ctx.repository,canonicalUrl:ctx.canonicalUrl,fullSha:sample.fullSha,excerptSha:sample.excerptSha,bodyExtractorVersion:ctx.bodyExtractorVersion};
+   const payload={...id,receiptId:hash(canonical(id)),scoredAt:iso(time-1000),cached:false,inputTokens,estimatedNeurons,valueRisk:risk,claimRisk,
+    standardRequestSha:hash(JSON.stringify(standard)),standardResponseSha:hash(JSON.stringify(base)),providerRequestSha:hash(JSON.stringify(signedProviderPayload(standard.excerpts))),
+    providerResponseJsonSha:hash('offline provider result fixture'),portalArgumentsSha:hash(JSON.stringify(rawRequest)),...changes};
+   return {...base,publicReceipt:signed(payload as PublicClefReceiptPayload)};
+ };
+ for(const [markup,policy] of [[candidate('small',8),V1],[candidate('large',70),V3]] as const){
+   const inpt={...input,finalHtml:markup};const sample:any=runDraftWorklist('sample',inpt);
+   assert.equal(sample.candidateSamplePolicyVersion,policy);assert.equal(sample.request.receiptContext.fullSha,sample.fullSha);assert.equal(sample.request.receiptContext.canonicalUrl,u);
+   const defaultSample:any=runDraftWorklist('sample',{...inpt,requestPublicReceipt:false});assert.equal(defaultSample.request.receiptContext,undefined);
+   const response=issueFixture(sample),recordIn={...inpt,candidateSamplePolicyVersion:policy,request:sample.request,response};
+   const record:any=runDraftWorklist('record',recordIn);assert.equal(record.state,'editorial_pass_pending_release');assert.equal(record.review.valueRisk,.14);
+   const d:any=runDraftWorklist('dispatch',{siteId:site.id,active:[oldRow],current:[{...recordIn,state:'awaiting_release',review:record.review}]});assert.equal(d.counts.passedAwaitingRelease,1);
+   const {publicReceipt:_,...standardResponse}=response;
+   const internal=currentEditingSample(inpt)!;assert.ok(internal);const returned=draftNativeRequest(internal) as any;delete returned.receiptContext;
+   assert.ok(draftNativeRequest(internal).hasOwnProperty('receiptContext'));
+   assert.equal(editingWorkReceipt({version,source,sample:internal,request:returned,response:standardResponse}),null);
+   assert.equal((runDraftWorklist('record',{...inpt,requestPublicReceipt:false,request:defaultSample.request,response:standardResponse}) as any).state,'editorial_pass_pending_release');
+   const refused=(x:any)=>assert.equal((runDraftWorklist('record',x) as any).state,'needs_rewrite_or_review');
+   refused({...recordIn,request:defaultSample.request});refused({...recordIn,requestPublicReceipt:false});refused({...recordIn,response:standardResponse});refused({...recordIn,response:{...response,publicReceipt:null}});
+   refused({...recordIn,response:{...response,publicReceipt:{...response.publicReceipt,signature:'A'.repeat(86)}}});
+   refused({...recordIn,response:{...response,publicReceipt:{...response.publicReceipt,keyId:'f'.repeat(64)}}});
+   for(const change of [{portalArgumentsSha:'f'.repeat(64)},{standardRequestSha:'f'.repeat(64)},{standardResponseSha:'f'.repeat(64)},{providerRequestSha:'f'.repeat(64)},
+     {scoredAt:iso(time-61_000)},{scoredAt:iso(time+100_000)},{scoredAt:iso(time-31*86400000)},{cached:true},{estimatedNeurons:0},{valueRisk:.01},
+     {bodyExtractorVersion:'other-extractor'},{canonicalUrl:origin+'/wrong/'},{repository:'other/repo'},{siteId:'foreign-site'},
+     {fullSha:'c'.repeat(64)},{excerptSha:'d'.repeat(64)},{samplePolicyVersion:policy===V3?V1:V3}])refused({...recordIn,response:issueFixture(sample,.14,change as any)});
+   refused({...recordIn,response:{...response,results:[{valueRisk:.01,claimRisk:.1}]}});refused({...recordIn,response:{...response,extra:true}});
+   refused({...recordIn,response:issueFixture(sample,.14,{},sample.request,{...standardResponse,extra:true})});
+   const reordered={receiptContext:sample.request.receiptContext,...defaultSample.request};
+   refused({...recordIn,request:reordered});
+   assert.equal((runDraftWorklist('record',{...recordIn,request:reordered,response:issueFixture(sample,.14,{},reordered)}) as any).state,'editorial_pass_pending_release');
+   refused({...recordIn,request:{...sample.request,extra:true},response:issueFixture(sample,.14,{}, {...sample.request,extra:true})});
+   refused({...recordIn,request:{...sample.request,receiptContext:{...sample.request.receiptContext,fullSha:'e'.repeat(64)}}});
+   refused({...recordIn,currentTask:{...task,executionClaim:{...task.executionClaim,runId:'other-run'}}});
+   refused({...recordIn,currentTask:{...task,executionClaim:{...task.executionClaim,expiresAt:iso(time-1)}}});
+   refused({...recordIn,currentTask:{...task,history:[...task.history,{event:'safety_refused',actor:'worker',at:claimedAt}]}});
+   refused({...recordIn,finalHtml:candidate('mutated',70)});
+   const badDispatch:any=runDraftWorklist('dispatch',{siteId:site.id,active:[oldRow],current:[{...recordIn,state:'awaiting_release',review:{...record.review,assignment:{...record.review.assignment,expiresAt:iso(time-2000)}}}]});assert.equal(badDispatch.counts.passedAwaitingRelease,0);
+   const miss=issueFixture(sample,.22),missIn={...recordIn,response:miss};refused(missIn);
+   const replay=replayArchivedOrdinaryUnmet(missIn,time,0);assert.deepEqual(replay?.proof.expectedNativeRequest,sample.request);
+   const journal={fullSha:sample.fullSha,excerptSha:sample.excerptSha,request:sample.request,response:miss};
+   assert.equal((runDraftWorklist('sample',{...inpt,normalPriorAttempts:[journal]}) as any).state,'needs_rewrite_or_review');
+   assert.ok((runDraftWorklist('sample',{...inpt,normalPriorAttempts:[journal],finalHtml:candidate('genuinely distinct',80)}) as any).request);
+   assert.equal((runDraftWorklist('sample',{...inpt,normalPriorAttempts:[{...journal,response:{...miss,publicReceipt:null}}],finalHtml:candidate('genuinely distinct',80)}) as any).state,'needs_rewrite_or_review');
+ }
+
+ // Signed misses survive only the existing independently validated old-run
+ // journal; a signature outside the old lease cannot seed a new claim.
+ {
+ const tm=(offset:number)=>iso(time+offset),oldRun='signed-old-run',nextRun='signed-new-run',oldActor='old-worker',nextActor='new-worker';
+ const oldClaimedAt=tm(-1400000),oldExpiry=tm(-500000),createdAt=tm(-1500000),started=tm(-2000),newExpiry=tm(-2000+900000);
+ const oldTask:any={...task,articleIds:[],taskType:'revise',createdAt,updatedAt:oldClaimedAt,revision:2,gitOperationCheckpointRequired:true,
+   deliveryHandoff:{...task.deliveryHandoff,updatedAt:null,lastError:'',validationSummary:''},
+   history:[{event:'ready',actor:'planner',at:createdAt,detail:'Fixture initial ready'},{event:'worker_claimed',actor:oldActor,at:oldClaimedAt,detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires '+oldExpiry+'.'}],
+   executionClaim:{actor:oldActor,runId:oldRun,claimedAt:oldClaimedAt,heartbeatAt:oldClaimedAt,expiresAt:oldExpiry}};
+ const claimRequest={id:task.id,expectedRevision:2,actor:nextActor,runId:nextRun,leaseMinutes:15};
+ const nextTask={...oldTask,revision:3,updatedAt:started,recoveryRequired:false,auditRunId:'signed-fixture-audit-id',
+   executionClaim:{actor:nextActor,runId:nextRun,claimedAt:started,heartbeatAt:started,expiresAt:newExpiry},
+   history:[...oldTask.history,{event:'worker_reclaimed',actor:nextActor,at:started,detail:'Reclaimed stale/unleased in_progress work with run '+nextRun+'; previous claim '+oldRun+'. '}]};
+ const envelope=(request:any,response:any,receivedAt:string)=>({request,rawResponse:{isError:false,content:[{type:'text',text:JSON.stringify(response)}],structuredContent:structuredClone(response)},receivedAt});
+ const prior:any=runDraftWorklist('sample',input),priorAttempt={fullSha:prior.fullSha,excerptSha:prior.excerptSha,request:prior.request,response:issueFixture(prior,.22,{scoredAt:tm(-1000000)})};
+ const e={before:envelope({id:task.id},oldTask,tm(-3000)),claim:envelope(claimRequest,nextTask,tm(-1000)),priorAttemptsComplete:true,priorAttempts:[priorAttempt]};
+ const next={...input,version:{...version,workerRun:nextRun,revision:'d'.repeat(40)},currentTask:nextTask,expectedTaskRevision:3,workerActor:nextActor,finalHtml:candidate('new run distinct',80),normalPriorAttempts:[priorAttempt],normalReclaimEvidence:e};
+ const sample:any=runDraftWorklist('sample',next);assert.ok(sample.request);
+ const recIn={...next,candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion,request:sample.request,response:issueFixture(sample)};
+ assert.equal((runDraftWorklist('record',recIn) as any).state,'editorial_pass_pending_release');
+ const stale={...priorAttempt,response:issueFixture(prior,.22,{scoredAt:tm(-400000)})};
+ assert.equal((runDraftWorklist('sample',{...next,normalPriorAttempts:[stale],normalReclaimEvidence:{...e,priorAttempts:[stale]}}) as any).state,'needs_rewrite_or_review');
+ }
+ const validKeyring=process.env[PUBLIC_CLEF_KEYS_ENV];
+ try{process.env[PUBLIC_CLEF_KEYS_ENV]='invalid-json';assert.equal((runDraftWorklist('sample',input) as any).state,'needs_rewrite_or_review');assert.ok((runDraftWorklist('sample',{...input,requestPublicReceipt:false}) as any).request);}
+ finally{if(validKeyring===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=validKeyring;}
+ assert.equal((runDraftWorklist('sample',{...input,finalHtml:input.finalHtml.replace(u,origin+'/wrong/')}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('sample',{...input,finalHtml:input.finalHtml.replace('</head>','<meta name="googlebot" content="noindex"></head>')}) as any).state,'needs_rewrite_or_review');
+ console.log('ordinary finalized-render signed native v1/v3: exact projection, key/signature/body/lease/duplicate/refusal guards, unchanged unsigned flow PASS');
+ }
  console.log('signed public Clef sync: signature/current body, one site CAS, scoped routing, no repeat native spend PASS');
 }finally{if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;}

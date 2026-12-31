@@ -1,3 +1,5 @@
+import { signedOrdinaryRequest, signedOrdinaryNativeProjection, publicClefKeys } from './editorial-signed-public-observation.js';
+import { signedPublicHtmlIdentity } from './editorial-signed-public-render.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
 import { checkResumedEditingBinding,matchingResumedNative,type TrustedResumeEvidence } from './editorial-resume-evidence.js';
 import { createHash } from 'node:crypto';
@@ -57,13 +59,26 @@ const nativeV2=(response:any)=>isNativeRepairRubric(response)&&response.cached==
  Object.keys(response).length===10&&['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k))&&
  Array.isArray(response.results)&&response.results.length===1&&response.results[0]&&Object.keys(response.results[0]).length===2&&Object.hasOwn(response.results[0],'valueRisk')&&Object.hasOwn(response.results[0],'claimRisk');
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
-const normalNative=(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any)=>
+const standardNative=(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any)=>
   isDeepStrictEqual(request,editorialNativeRequest([excerpt],policy))&&isNativeRepairRubric(response)&&response.cached===false&&
   Number.isSafeInteger(response.inputTokens)&&response.inputTokens>0&&response.inputTokens<=24576&&
   response.estimatedNeurons===response.inputTokens*3455/1_000_000&&Array.isArray(response.results)&&response.results.length===1&&
   response.results[0]&&Object.keys(response.results[0]).length===2&&risk(response.results[0].valueRisk)&&risk(response.results[0].claimRisk)&&
   (policy===CLEF_SAMPLE_POLICY_V3?response.samplePolicyVersion===policy&&Object.keys(response).length===11:!Object.hasOwn(response,'samplePolicyVersion')&&Object.keys(response).length===10)&&
   ['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k));
+type SignedNativeScope={scope:{siteId:string;repository:string;canonicalUrl:string;bodyExtractorVersion:string|null};fullSha:string;excerptSha:string;windows:readonly {from:number;to:number}[];now:number};
+const hasSignedField=(value:unknown,key:string)=>!!value&&typeof value==='object'&&Object.hasOwn(value,key);
+const hasSignedNative=(request:unknown,response:unknown)=>hasSignedField(request,'receiptContext')||hasSignedField(response,'publicReceipt');
+function normalNative(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any,proof?:SignedNativeScope):boolean{
+ if(!hasSignedNative(request,response))return standardNative(policy,request,excerpt,response);
+ if(!proof)return false;
+ const projected=signedOrdinaryNativeProjection(request,response,proof.scope,{fullSha:proof.fullSha,excerptSha:proof.excerptSha,excerpt},policy,proof.windows,proof.now);
+ return !!projected&&standardNative(policy,projected.request,excerpt,projected.response);
+}
+function signedScope(v:Version,repository:string,sample:{fullSha:string;excerptSha:string},windows:SignedNativeScope['windows'],now:number):SignedNativeScope{
+ return {scope:{siteId:v.siteId,repository,canonicalUrl:v.canonicalUrl,bodyExtractorVersion:requiredPublicExtractorVersion(v.canonicalUrl)??null},fullSha:sample.fullSha,excerptSha:sample.excerptSha,windows,now};
+}
+const assignmentWindow=(a:Pick<Assignment,'claimedAt'|'expiresAt'>)=>({from:Date.parse(a.claimedAt),to:Date.parse(a.expiresAt)});
 function trustedEvidence(v:Version, context:TrustedDraftPolicyContext|undefined):TrustedDraftEvidence|null{
  if(!context||context.candidatePolicy!==CLEF_SAMPLE_POLICY_V2||context.siteId!==v.siteId||!Number.isFinite(Date.parse(context.cutoverAt))||Date.parse(context.cutoverAt)>Date.now()||!(context.byUrl instanceof Map))return null;
  const e=context.byUrl.get(v.canonicalUrl),row=e?.sourceRow;
@@ -190,7 +205,18 @@ function editingSample(input:any,expiredOnly=false,policy:ClefSamplePolicy=CLEF_
 
 // Ordinary approved full review: the local helper consumes the already obtained exact actionable row and current task.
 // Like the legacy worker path, this is not an authentication or publication authority. A caller cannot select a window.
-const verifiedOrdinaryEdit=new WeakMap<Sample,{version:Version;source:Source;row:SourceRow;repository:string;artifactSha:string}>();
+const verifiedOrdinaryEdit=new WeakMap<Sample,{version:Version;source:Source;row:SourceRow;repository:string;artifactSha:string;nativeRequest:ReturnType<typeof editorialNativeRequest>|NonNullable<ReturnType<typeof signedOrdinaryRequest>>}>();
+// Only the ordinary verified rendered candidate may opt in to a signed request.
+// The old V1/V2/V3 unsigned output is unchanged.
+export function draftNativeRequest(sample:Sample){
+ const verified=verifiedOrdinaryEdit.get(sample)?.nativeRequest;
+ return verified?structuredClone(verified):editorialNativeRequest([sample.excerpt],knownSamplePolicy(sample.candidateSamplePolicyVersion)!);
+}
+function checkedOrdinaryNative(sample:Sample,request:unknown,response:unknown,now:number,assignment=sample.assignment){
+ const b=verifiedOrdinaryEdit.get(sample),policy=candidatePolicy(sample);
+ if(!b||!assignment||!policy||!isDeepStrictEqual(request,b.nativeRequest))return false;
+ return normalNative(policy,request,sample.excerpt,response,signedScope(b.version,b.repository,sample,[assignmentWindow(assignment)],now));
+}
 const verifiedOrdinaryDispatch=new WeakMap<Sample,{version:Version;row:SourceRow;review:WorkerDraftReview}>();
 // A resumed sample is still only a preview until the actual new invocation is independently bound.
 const verifiedResumedNative=new WeakMap<Sample,{request:unknown;response:unknown}|null>();
@@ -426,11 +452,27 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
  const prior=input.normalPriorAttempts;
  if(!Array.isArray(prior)||prior.length>64)return null;
  const priorFull=new Set<string>(),priorExcerpt=new Set<string>();
- for(const x of prior){
+ const currentWindow=assignmentWindow(a),previousClaim=reclaimed?reclaimReceipt(input.normalReclaimEvidence.before,Date.now())?.executionClaim:null;
+ // An independently witnessed settled-ready resume replays its old attempts
+ // under their own archived claim. Only that verifier can supply proven.
+ const provedOldWindows:{from:number;to:number}[]=[];
+ if(proven?.priorClaimCount===1){
+   const old=claimEvents[0],match=typeof old?.detail==='string'?/^Claimed execution with ephemeral run ([^;]+); lease expires /.exec(old.detail):null;
+   if(match){
+    const from=reclaimTime(old.at),run=match[1],first=reclaimClaimExpiry(old.detail,run,from);
+    if(Number.isFinite(first)){
+      const ends=t.history.filter((h:any)=>h.event==='worker_claim_refreshed'&&h.actor===old.actor&&reclaimTime(h.at)<currentWindow.from)
+        .map((h:any)=>reclaimClaimExpiry(h.detail,run,reclaimTime(h.at))).filter(Number.isFinite);
+      provedOldWindows.push({from,to:Math.max(first,...ends)});
+    }
+   }
+ }
+ for(const [index,x] of prior.entries()){
+   const windows=reclaimed&&index<input.normalReclaimEvidence.priorAttempts.length?(previousClaim?[assignmentWindow(previousClaim)]:[]):[currentWindow,...provedOldWindows];
    const policy=knownSamplePolicy(x?.request?.samplePolicyVersion),excerpt=x?.request?.excerpts?.[0];
    if(!x||!hex(x.fullSha)||!hex(x.excerptSha)||typeof excerpt!=='string'||sha(excerpt)!==x.excerptSha||
       policy===null||policy===CLEF_SAMPLE_POLICY_V2||policy===CLEF_SAMPLE_POLICY_V3&&x.fullSha!==x.excerptSha||
-      !normalNative(policy,x.request,excerpt,x.response)||x.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||
+      !normalNative(policy,x.request,excerpt,x.response,signedScope(v,t.repo,x,windows,proven?.now??Date.now()))||x.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK||
       priorFull.has(x.fullSha)||priorExcerpt.has(x.excerptSha))return null;
    priorFull.add(x.fullSha);priorExcerpt.add(x.excerptSha);
  }
@@ -444,9 +486,16 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
     input.basis==='source_text'&&input.sourceProof?.candidateSamplePolicyVersion!==undefined&&input.sourceProof.candidateSamplePolicyVersion!==policy||
     chosen.fullSha===row.fullSha||chosen.excerptSha===row.excerptSha||priorFull.has(chosen.fullSha)||priorExcerpt.has(chosen.excerptSha)||sha(chosen.excerpt)!==chosen.excerptSha||useFull&&chosen.fullSha!==chosen.excerptSha)return null;
  const basis=chosen.basis??'rendered_html',raw=basis==='source_text'?input.finalText:input.finalHtml;
+ if(Object.hasOwn(input,'requestPublicReceipt')&&typeof input.requestPublicReceipt!=='boolean')return null;
+ let nativeRequest:ReturnType<typeof editorialNativeRequest>|NonNullable<ReturnType<typeof signedOrdinaryRequest>>=editorialNativeRequest([chosen.excerpt],policy);
+ if(input.requestPublicReceipt===true){
+   const scope=signedScope(v,t.repo,chosen,[currentWindow],proven?.now??Date.now()).scope;
+   if(basis!=='rendered_html'||!publicClefKeys()||!signedPublicHtmlIdentity(raw,v.canonicalUrl,scope.bodyExtractorVersion))return null;
+   const signed=signedOrdinaryRequest(scope,chosen,policy);if(!signed)return null;nativeRequest=signed;
+ }
  const sample:Sample={...chosen,candidateSamplePolicyVersion:policy,assignment:Object.freeze({...a})};
  Object.freeze(sample);
- verifiedOrdinaryEdit.set(sample,{version:{...v},source:{...source},row:{...row},repository:t.repo,artifactSha:sha(raw)});
+ verifiedOrdinaryEdit.set(sample,{version:{...v},source:{...source},row:{...row},repository:t.repo,artifactSha:sha(raw),nativeRequest});
  return sample;
 }
 
@@ -455,11 +504,11 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
 // never yields an editorial pass: it replays the already saved native miss.
 export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:0|1,verify?:AcceptanceVerifier) {
  const sample=ordinaryEditingSample(input,verify,false,{now:at,priorClaimCount});
- if(!sample||!Number.isFinite(at)||!normalNative(candidatePolicy(sample)!,input.request,sample.excerpt,input.response)||
+ if(!sample||!Number.isFinite(at)||!checkedOrdinaryNative(sample,input.request,input.response,at)||
     input.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)return null;
  // Do not expose the verified Sample object (or its WeakMap registration) from historical replay.
  return {proof:{archivedBasis:sample.basis??'rendered_html',archivedFullSha:sample.fullSha,archivedExcerptSha:sample.excerptSha,
-  expectedNativeRequest:editorialNativeRequest([sample.excerpt],candidatePolicy(sample)!),archivedCandidatePolicy:sample.candidateSamplePolicyVersion},
+  expectedNativeRequest:draftNativeRequest(sample),archivedCandidatePolicy:sample.candidateSamplePolicyVersion},
   record:{state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'}};
 }
 
@@ -479,11 +528,13 @@ export function currentEditingSample(input:any,context?:TrustedDraftPolicyContex
  // A policy declaration in stdin may confirm, never select, the code-owned assignment.
  if(!context){
    if(Object.hasOwn(input??{},'normalReviewSource'))return ordinaryEditingSample(input,verify);
+   if(input?.requestPublicReceipt===true)return null;
    if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
       knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
       (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return null;
    return editingSample(input);
  }
+ if(input?.requestPublicReceipt===true)return null;
  const v=input?.version,e=v?trustedEvidence(v,context):null,verified=e?boundInput(input,e):null,a=verified?strictAssignment(verified):null;
  if(!e||!verified||!a||verified.currentTask.gitOperationCheckpoint!==null||!boundAcceptance(verified,verify)||Date.parse(a.claimedAt)<Date.parse(context.cutoverAt)||input.candidateSamplePolicyVersion!==CLEF_SAMPLE_POLICY_V2||Object.hasOwn(input,'samplePolicyVersion')||
     !input.source||!exactSource(input.source,e.sourceRow)||!exactSourceRevision(input.source,e.binding)||
@@ -506,6 +557,7 @@ const verifiedLeaseRecoverySamples=new WeakMap<Sample,Version>();
 export function currentDispatchSamples(input:any,context?:TrustedDraftPolicyContext,verify?:AcceptanceVerifier) {
  if(context)return {currentSample:verifiedDispatchSample(input,context,verify),expiredLeaseSample:null};
  if(Object.hasOwn(input??{},'normalReviewSource'))return {currentSample:ordinaryVerifiedDispatch(input,verify),expiredLeaseSample:null};
+ if(input?.requestPublicReceipt===true)return {currentSample:null,expiredLeaseSample:null};
  if(knownSamplePolicy(input?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||knownSamplePolicy(input?.sourceProof?.candidateSamplePolicyVersion)!==CLEF_SAMPLE_POLICY_V1||
     (input&&Object.hasOwn(input,'samplePolicyVersion'))||(input?.source&&sourcePolicy(input.source)!==CLEF_SAMPLE_POLICY_V1))return {currentSample:null,expiredLeaseSample:null};
  const currentSample=currentEditingSample(input);
@@ -550,8 +602,8 @@ export function editingWorkReceipt(args:{version:Version; source:Source; sample:
     if(!witness||!isDeepStrictEqual(witness.request,request)||!isDeepStrictEqual(witness.response,response))return null;
   }
   if(policy===null||marker===null||!ordinary&&(policy===CLEF_SAMPLE_POLICY_V3||policy===CLEF_SAMPLE_POLICY_V1&&marker!==CLEF_SAMPLE_POLICY_V1))return null;
-  if(ordinary&&(!v||!same(v,ordinary.version)||!isDeepStrictEqual(source,ordinary.source)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())||!normalNative(policy,request,sample.excerpt,response)))return null;
-  if(!ordinary&&Object.hasOwn(response??{},'samplePolicyVersion'))return null;
+  if(ordinary&&(!v||!same(v,ordinary.version)||!isDeepStrictEqual(source,ordinary.source)||!sample.assignment||!(Date.parse(sample.assignment.expiresAt)>Date.now())||!checkedOrdinaryNative(sample,request,response,Date.now())))return null;
+  if(!ordinary&&(Object.hasOwn(response??{},'samplePolicyVersion')||hasSignedNative(request,response)))return null;
  if(policy===CLEF_SAMPLE_POLICY_V2){
    const e=sample?verifiedV2Edit.get(sample):undefined;
    if(!e||!v||!same(e.version,v)||!exactSource(source,e.sourceRow)||!exactSourceRevision(source,e.binding)||
@@ -593,6 +645,7 @@ function ordinaryVerifiedDispatch(input:any,verify?:AcceptanceVerifier):Sample|n
     !Number.isSafeInteger(p.assignment.taskRevision)||p.assignment.taskRevision<1||p.assignment.taskRevision>sample.assignment.taskRevision||
     !(Date.parse(p.assignment.claimedAt)<=Date.parse(p.assignment.expiresAt)&&Date.parse(p.assignment.expiresAt)<=Date.parse(sample.assignment.expiresAt))||
     input.candidateSamplePolicyVersion!==p.candidateSamplePolicyVersion)return null;
+ if(hasSignedNative(input.request,input.response)&&!checkedOrdinaryNative(sample,input.request,input.response,Date.now(),p.assignment))return null;
  const recomputed=editingWorkReceipt({version:input.version,source:input.source,sample,request:input.request,response:input.response});
  if(!recomputed||!sameSavedReview({...recomputed,assignment:p.assignment},p))return null;
  const binding=verifiedOrdinaryEdit.get(sample)!;
