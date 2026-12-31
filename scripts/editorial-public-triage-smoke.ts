@@ -2135,9 +2135,9 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   const o='https://en.kokeniwa.net', u=o+'/blog/english-sentence-structure/';
   const href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
   const font='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">\n<noscript><link rel="stylesheet" href="'+href+'"></noscript>';
-  const quiz=(answer:string,reason:string,tail='')=>'<div class="quiz" data-quiz data-answer="1"><h3>問題</h3><p class="sentence-en" lang="en">The notes were missing.</p><p class="question-ja">主節の動詞を選ぶ。</p><ul class="choices"><li><button type="button" class="choice" data-index="1"><span class="marker">B</span><span class="label">'+answer+'</span></button></li></ul><p class="verdict" role="status"></p><div class="answer-panel"><p>正解　'+answer+'</p><p>'+reason+'</p></div><noscript><details><summary>解答と理由</summary><p>'+answer+'　'+reason+'</p></details></noscript>'+tail+'</div>';
-  const qs=[quiz('were','主節は The files were incomplete です。that the assistant copied は files を限定します。'),quiz('claim の内容','that 節は主張の内容を表します。'),quiz('did publish','Only after の倒置と助動詞を確認します。'),quiz('were','主節は The notes were missing です。')];
-  const make=(body=qs.join(''),url=u,head=font)=>'<!DOCTYPE html><html><head><meta charset="utf-8"><link rel="canonical" href="'+url+'">'+head+'</head><body><main tabindex="-1" id="main" class="container container-wide"><article class="topic-reading ke-article"><div class="ke-article-grid"><div class="article-body"><p>'+sample+'</p><section aria-labelledby="structure-practice"><h2 id="structure-practice">英文の構造を見分ける練習</h2><p>本文の例を使う。</p>'+body+'</section></div></div></article></main></body></html>';
+  const quiz=(answer:string,reason:string,number=1)=>'<div class="quiz" data-quiz data-answer="1"><h3>問題 '+number+'</h3><p class="sentence-en" lang="en">The notes were missing.</p><p class="question-ja">主節の動詞を選ぶ。</p><ul class="choices"><li><button type="button" class="choice" data-index="0"><span class="marker">A</span><span class="label">other A</span></button></li><li><button type="button" class="choice" data-index="1"><span class="marker">B</span><span class="label">'+answer+'</span></button></li><li><button type="button" class="choice" data-index="2"><span class="marker">C</span><span class="label">other C</span></button></li></ul><p class="verdict" role="status"></p><div class="answer-panel"><p>正解　'+answer+'</p><p>'+reason+'</p></div><noscript><details><summary>解答と理由</summary><p>'+answer+'　'+reason+'</p></details></noscript></div>';
+  const qs=[quiz('were','主節は The files were incomplete です。that the assistant copied は files を限定します。'),quiz('claim の内容','that 節は主張の内容を表します。',2),quiz('did publish','Only after の倒置と助動詞を確認します。',3),quiz('were','主節は The notes were missing です。',4)];
+  const make=(body=qs.join(''),url=u,head=font)=>'<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="canonical" href="'+url+'">'+head+'</head><body class="site-inner" data-section="moss"><main tabindex="-1" id="main" class="container container-wide"><article class="topic-reading ke-article"><div class="ke-article-grid"><div class="article-body"><p>'+sample+'</p><section aria-labelledby="structure-practice"><h2 id="structure-practice">英文の構造を見分ける練習</h2><p>本文の例を使う。</p>'+body+'</section></div></div></article></main></body></html>';
   const html=make(), v1=finalDraftSample(u,o,html),v3=finalDraftSample(u,o,html,'full-article-if-fits-v3');
   assert.equal(exactScopeCanonical(html,u),true);
   assert.equal(signedPublicHtmlIdentity(html,u,null),true);
@@ -2163,6 +2163,22 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     make(qs.join('')+'<noscript><p>extra</p></noscript>'),
     make(qs.join('').repeat(3)),
     make(qs.join(''),u,font.replace('<noscript>','<noscript hidden>')),
+    ...['hidden','aria-hidden="true"','inert','style="display:none"','style="visibility:hidden"'].flatMap(attr=>[
+      html.replace('<html lang="ja">','<html lang="ja" '+attr+'>'),
+      html.replace('<body class="site-inner" data-section="moss">','<body class="site-inner" data-section="moss" '+attr+'>'),
+      html.replace('<main tabindex="-1"','<main '+attr+' tabindex="-1"'),
+      html.replace('<h3>問題 1</h3>','<h3 '+attr+'>問題 1</h3>'),
+      html.replace('<p class="sentence-en"','<p '+attr+' class="sentence-en"'),
+      html.replace('<p class="question-ja"','<p '+attr+' class="question-ja"'),
+      html.replace('<ul class="choices">','<ul class="choices" '+attr+'>'),
+      html.replace('<li><button','<li '+attr+'><button'),
+      html.replace('<button type="button"','<button '+attr+' type="button"'),
+      html.replace('<span class="label">','<span class="label" '+attr+'>'),
+      html.replace('<p class="verdict"','<p '+attr+' class="verdict"')
+    ]),
+    html.replace('data-answer="1"','data-answer="0"'),
+    html.replace('<p class="verdict" role="status"></p>','<p class="verdict" role="status">unexpected</p>'),
+    html.replace('<h3>問題 1</h3>','<h3><b>問題 1</b></h3>'),
     html.replace('class="article-body"','class="article-body" hidden'),
     html.replace('aria-labelledby="structure-practice"','aria-labelledby="different-practice"'),
     make(qs.join(''),u,font+'<link rel="canonical" href="'+u+'">'),

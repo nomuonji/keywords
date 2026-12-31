@@ -106,6 +106,10 @@ function exactKokeniwaEnQuizFallbacks(html: string, expected: string, body: any,
     const found = parent?.childNodes?.filter((n: any) => is(n,tag,attrs)) ?? [];
     return found.length === 1 ? found[0] : null;
   };
+  // The ordinary answers must actually belong to the recognized visible
+  // renderer, including its root and body (no hidden/inert/style overrides).
+  if (!is(body.parentNode,'html',{lang:'ja'}) ||
+      !is(body,'body',{class:'site-inner','data-section':'moss'})) return [];
   const main = one(body,'main',{tabindex:'-1',id:'main',class:'container container-wide'});
   const article = one(main,'article',{class:'topic-reading ke-article'});
   const grid = one(article,'div',{class:'ke-article-grid'});
@@ -116,26 +120,45 @@ function exactKokeniwaEnQuizFallbacks(html: string, expected: string, body: any,
   const starts = parser.starts.filter(t => t.name === 'noscript'), ends = parser.ends.filter(t => t.name === 'noscript');
   if (starts.length !== items.length-1 || ends.length !== items.length-1) return [];
   const result: QuizFallback[] = [];
-  const plainP = (n: any): string | null => {
+  const plainText = (n: any, tag: string, attrs: Record<string,string>): string | null => {
     const leaf = n?.childNodes?.[0], loc = n?.sourceCodeLocation;
-    if (!is(n,'p',{}) || n.childNodes.length !== 1 || leaf?.nodeName !== '#text' ||
+    if (!is(n,tag,attrs) || n.childNodes.length !== 1 || leaf?.nodeName !== '#text' ||
       !loc?.startTag || !loc?.endTag || !leaf.sourceCodeLocation ||
-      html.slice(loc.startTag.startOffset,loc.startTag.endOffset) !== '<p>' ||
-      html.slice(loc.endTag.startOffset,loc.endTag.endOffset) !== '</p>' ||
       !leaf.value || leaf.value.length > 512 || leaf.value !== html.slice(loc.startTag.endOffset,loc.endTag.startOffset) ||
       /[<>&\u0000-\u001f\u007f]/.test(leaf.value)) return null;
     return leaf.value;
   };
+  const plainP = (n: any): string | null => {
+    const value=plainText(n,'p',{}), loc=n?.sourceCodeLocation;
+    return value && html.slice(loc.startTag.startOffset,loc.startTag.endOffset)==='<p>' &&
+      html.slice(loc.endTag.startOffset,loc.endTag.endOffset)==='</p>' ? value : null;
+  };
+  if (!plainText(items[0],'h2',{id:'structure-practice'}) || !plainP(items[1])) return [];
   for (let i=0;i<items.length-2;i++) {
     const quiz = items[i+2], children = quiz?.childNodes, answerIndex=quiz?.attrs?.find((a: any)=>a.name==='data-answer')?.value;
     if (!['0','1','2'].includes(answerIndex) || !is(quiz,'div',{class:'quiz','data-quiz':'','data-answer':answerIndex}) ||
-      !children || children.length !== 7 || children.slice(0,5).some((n: any,j: number)=>n.tagName!==['h3','p','p','ul','p'][j])) return [];
+      !children || children.length !== 7 ||
+      plainText(children[0],'h3',{}) !== '問題 '+(i+1) ||
+      !plainText(children[1],'p',{class:'sentence-en',lang:'en'}) ||
+      !plainText(children[2],'p',{class:'question-ja'}) ||
+      !is(children[3],'ul',{class:'choices'}) || children[3].childNodes?.length!==3 ||
+      !is(children[4],'p',{class:'verdict',role:'status'}) || children[4].childNodes?.length!==0) return [];
+    const labels: string[]=[];
+    for (let j=0;j<3;j++) {
+      const li=children[3].childNodes[j], button=li?.childNodes?.[0];
+      if (!is(li,'li',{}) || li.childNodes.length!==1 ||
+        !is(button,'button',{type:'button',class:'choice','data-index':String(j)}) || button.childNodes?.length!==2 ||
+        plainText(button.childNodes[0],'span',{class:'marker'})!=='ABC'[j]) return [];
+      const label=plainText(button.childNodes[1],'span',{class:'label'});
+      if (!label) return [];
+      labels.push(label);
+    }
     const panel=children[5], node=children[6];
     if (!is(panel,'div',{class:'answer-panel'}) || panel.childNodes?.length!==2 || !is(node,'noscript',{}) ||
       panel.parentNode!==quiz || node.parentNode!==quiz) return [];
     const answer=plainP(panel.childNodes[0]), reason=plainP(panel.childNodes[1]), loc=node.sourceCodeLocation,
       leaf=node.childNodes?.[0], panelEnd=panel.sourceCodeLocation?.endTag?.endOffset;
-    if (!answer?.startsWith('正解　') || !reason || answer.length<=3 || !loc?.startTag || !loc?.endTag ||
+    if (answer!=='正解　'+labels[Number(answerIndex)] || !reason || !loc?.startTag || !loc?.endTag ||
       panelEnd!==loc.startTag.startOffset || node.childNodes?.length!==1 || leaf?.nodeName!=='#text' ||
       leaf.sourceCodeLocation?.startOffset!==loc.startTag.endOffset || leaf.sourceCodeLocation?.endOffset!==loc.endTag.startOffset) return [];
     const raw='<details><summary>解答と理由</summary><p>'+answer.slice(3)+'　'+reason+'</p></details>';
