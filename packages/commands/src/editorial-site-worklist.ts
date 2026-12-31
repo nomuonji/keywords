@@ -374,13 +374,13 @@ function knownCompletedBodyOnlyHold(t:any,site:Scope,now:number):boolean {
   if(!t.history.length||!t.history.every((x:any,i:number)=>correctionExactKeys(x,['event','at','actor','detail'])&&
     at(x.at)&&(i===0||Date.parse(x.at)>=Date.parse(t.history[i-1].at))&&
     typeof x.actor==='string'&&!!x.actor.trim()&&typeof x.detail==='string'&&!!x.detail.trim()))return false;
-  const events=t.history.map((x:any)=>x.event).join('|');
+  const events=(expected:string[])=>t.history.length===expected.length&&expected.every((e,i)=>t.history[i].event===e);
   if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber']))return false;
-  if(cp===null&&events==='ready|worker_claimed|public_version_editorial_pass_no_content_change|public_body_reclassified_without_git_change')
+  if(cp===null&&events(['ready','worker_claimed','public_version_editorial_pass_no_content_change','public_body_reclassified_without_git_change']))
     return h.state==='none'&&h.validationSummary===''&&h.lastError===''&&
       ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].every(k=>h[k]===null)&&
-      t.history[3].at===t.completedAt;
-  return events==='ready|worker_claimed|git_operation_started|worker_git_handoff_intent|direct_repository_batch_merged|verified_public_article_body'&&
+      t.history[3].at===t.completedAt&&Date.parse(t.history[2].at)<=Date.parse(v.checkedAt)&&Date.parse(v.checkedAt)<=Date.parse(t.completedAt);
+  return events(['ready','worker_claimed','git_operation_started','worker_git_handoff_intent','direct_repository_batch_merged','verified_public_article_body'])&&
     correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])&&
     cp.phase==='handed_off'&&cp.transport==='prepared'&&typeof cp.runId==='string'&&!!cp.runId.trim()&&
     typeof cp.branch==='string'&&cp.branch.startsWith('seo/')&&sha(cp.baseSha)&&sha(cp.headSha)&&
@@ -388,7 +388,7 @@ function knownCompletedBodyOnlyHold(t:any,site:Scope,now:number):boolean {
     typeof cp.detail==='string'&&at(cp.updatedAt)&&h.state==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
     Number.isSafeInteger(h.prNumber)&&h.prNumber>0&&h.prUrl==='https://github.com/'+site.repository+'/pull/'+h.prNumber&&
     h.lastError===''&&typeof h.validationSummary==='string'&&at(h.handedOffAt)&&at(h.updatedAt)&&
-    t.history[4].at===t.completedAt&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt);
+    t.history[4].at===t.completedAt&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt)&&Date.parse(v.checkedAt)<=Date.parse(t.history[5].at);
 }
 
 // Shared exact target and receipt validator. In a complete daily cohort require

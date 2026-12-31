@@ -1171,6 +1171,8 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
    {...edited,status:'in_progress'},{...edited,executionClaim:{runId:'other'}},{...edited,repo:'nomuonji/other'},
    {...edited,history:[...edited.history,...history(['worker_refused'])]},
    {...edited,history:[...edited.history,...history(['unknown_write'])]},
+   {...edited,history:history(['ready|worker_claimed','git_operation_started','worker_git_handoff_intent','direct_repository_batch_merged','verified_public_article_body'])},
+   {...edited,deploymentVerification:{...verification,checkedAt:'2026-12-22T10:00:01.000Z'}},
    {...edited,targetUrls:[urls[0],urls[2]]},{...edited,resultCommitSha:'unknown'},
    {...edited,targetUrls:['https://foreign.example.invalid/toys/old-delivered/']},
    {...edited,deploymentVerification:{...verification,deployedCommitSha:'malformed'}},
@@ -1183,7 +1185,7 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
    {...edited,targetUrls:[origin+'toys/%6fld-delivered/'],deploymentVerification:{...verification,productionUrl:origin+'toys/%6fld-delivered/'}}
  ];
  for(const invalid of bads)assert.equal((await check(invalid)).taskOwnershipSnapshot,undefined);
- for(const invalid of [{...noEdit,deliveryHandoff:{...delivery,lastError:'unknown'}},{...noEdit,history:history(['ready','worker_claimed','unknown','public_body_reclassified_without_git_change'])},{...noEdit,gitOperationCheckpoint:edited.gitOperationCheckpoint}])
+ for(const invalid of [{...noEdit,deliveryHandoff:{...delivery,lastError:'unknown'}},{...noEdit,history:history(['ready','worker_claimed','unknown','public_body_reclassified_without_git_change'])},{...noEdit,gitOperationCheckpoint:edited.gitOperationCheckpoint},{...noEdit,history:history(['ready|worker_claimed','public_version_editorial_pass_no_content_change','public_body_reclassified_without_git_change'])},{...noEdit,deploymentVerification:{...noEdit.deploymentVerification,checkedAt:'2026-12-22T10:00:01.000Z'}},{...noEdit,deploymentVerification:{...noEdit.deploymentVerification,checkedAt:'2026-12-22T09:59:59.000Z'}}])
    assert.equal((await check(edited,invalid)).taskOwnershipSnapshot,undefined);
  assert.equal((await check(edited,noEdit,false)).taskOwnershipSnapshot,undefined);
  console.log('Body-only historical verification: two known protected targets; independent candidate retained; malformed/foreign/refused/active evidence fails closed.');
