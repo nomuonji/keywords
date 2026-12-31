@@ -1,0 +1,59 @@
+name: Non-production coordinator OIDC proof
+
+on:
+  workflow_dispatch:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  sender-tests:
+    if: ${{ github.actor_id == '63096515' && github.ref == 'refs/heads/main' && github.workflow_ref == 'nomuonji/keywords/.github/workflows/coordinator-oidc-proof.yml@refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.action == 'created' && vars.SITES_OIDC_PROOF_ISSUE_NUMBER != '' && format('{0}', github.event.issue.number) == vars.SITES_OIDC_PROOF_ISSUE_NUMBER && github.event.issue.pull_request == null && github.event.issue.user.id == 63096515 && github.event.comment.user.id == 63096515 && github.event.comment.body == '/sites-oidc-proof')) }}
+    name: Offline sender tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the dispatched main revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run offline sender fixtures
+        run: node --test .github/scripts/coordinator-oidc-proof.test.mjs
+
+  proof:
+    name: Optional non-production OIDC proof
+    needs: sender-tests
+    if: ${{ vars.COORDINATOR_OIDC_PROOF_ENABLED == 'true' && github.actor_id == '63096515' && github.ref == 'refs/heads/main' && github.workflow_ref == 'nomuonji/keywords/.github/workflows/coordinator-oidc-proof.yml@refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event_name == 'issue_comment' && github.event.action == 'created' && vars.SITES_OIDC_PROOF_ISSUE_NUMBER != '' && format('{0}', github.event.issue.number) == vars.SITES_OIDC_PROOF_ISSUE_NUMBER && github.event.issue.pull_request == null && github.event.issue.user.id == 63096515 && github.event.comment.user.id == 63096515 && github.event.comment.body == '/sites-oidc-proof')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the dispatched main revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Send fixed non-production proof
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_REPOSITORY_ID: ${{ github.repository_id }}
+          GITHUB_REPOSITORY_OWNER_ID: ${{ github.repository_owner_id }}
+          COORDINATOR_OIDC_PROOF_ENABLED: ${{ vars.COORDINATOR_OIDC_PROOF_ENABLED }}
+          SITES_OIDC_PROOF_ISSUE_NUMBER: ${{ vars.SITES_OIDC_PROOF_ISSUE_NUMBER }}
+          GITHUB_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GITHUB_EVENT_PATH: ${{ github.event_path }}
+          GITHUB_ACTOR_ID: ${{ github.actor_id }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          GITHUB_WORKFLOW_REF: ${{ github.workflow_ref }}
+          GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: node .github/scripts/coordinator-oidc-proof.mjs
