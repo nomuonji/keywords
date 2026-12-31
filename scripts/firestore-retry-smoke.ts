@@ -160,6 +160,14 @@ try {
        heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
    return {fields:Object.fromEntries(Object.entries({siteId,productionUrl:origin,repository:repo,editorialTriage:triage}).map(([k,v])=>[k,field(v)]))};
  };
+ const capacityDoc=()=>{
+   const base=digestDoc(),pages=Array.from({length:12},(_,i)=>({url:origin+'/blog/selected-'+i+'/',current28:{clicks:i,impressions:100,ctr:.01,averagePosition:5}}));
+   const name='projects/'+(mode==='routeCapacityForeign'?'foreign-project':process.env.SITES_FIREBASE_PROJECT_ID)+'/databases/(default)/documents/seoPlanningDigests/'+siteId;
+   return {...(mode==='routeCapacityMissing'?{}:{name}),fields:{...base.fields,
+    pages:field(pages),selectedCount:field(pages.length),policy:field({purpose:'article_driven_issue_planning',overwriteLatestOnly:true,durableAnalyticsRecord:'one_site_digest_only',durableUrlAnalytics:false,maxPages:60}),
+    editorialReviewFeedback:field({privateContent:'capacity private fixture must remain omitted'}),
+    editorialDigestCapacity:field({privateSpoof:'capacity stored spoof must not be exposed'})}};
+ };
  const taskRows=(count=1)=>{
    const readTime=new Date().toISOString();
    return Array.from({length:count},(_,i)=>({document:{name:'projects/fixture/databases/(default)/documents/seoTasks/row-'+i,
@@ -291,6 +299,7 @@ try {
      // remains a daily circuit; timeout cannot invent a daily quota from a failed parse.
      if(mode==='dailyRace')return {ok:false,status:429,clone:()=>({json:async()=>{timeout();return quotaBody;}})} as unknown as Response;
      if(mode==='routeMissing')return Response.json({}, {status:404});
+     if(mode.startsWith('routeCapacity'))return Response.json(capacityDoc());
      if(mode.startsWith('routeAlias'))return Response.json(u.endsWith(':runQuery')?aliasRow(mode==='routeAliasForeignDb',mode==='routeAliasHold'||mode==='routeAliasLegacyDefaultsHold'):digestDoc());
      if(mode.startsWith('route'))return Response.json(u.endsWith(':runQuery')?taskRows(mode.startsWith('routeCount')?Number(mode.slice('routeCount'.length)):1):digestDoc());
      return Response.json({ok:true});
@@ -439,6 +448,19 @@ try {
    const ordinary=await seoPlanningDigestGet({siteId,editorialWorklist:false});
    assert.ok(ordinary.editorialTriage);assert.equal(ordinary.editorialWorklist,undefined);
    assert.deepEqual(requestedTimeouts,[]);assert.equal(dbCalls,1);assert.deepEqual(observedTaskLimits,[]);assert.ok(observed.every(x=>!x.signal));
+   reset('routeCapacity');
+   const capacity=await seoPlanningDigestGet({siteId,editorialWorklist:false});
+   assert.equal(dbCalls,1);assert.equal(capacity.editorialWorklist,undefined);assert.equal(capacity.editorialReviewFeedback,undefined);
+   assert.equal(capacity.editorialDigestCapacity.encodedBytes,Buffer.byteLength(JSON.stringify({fields:capacityDoc().fields}),'utf8'));
+   assert.equal(capacity.editorialDigestCapacity.pageCount,12);
+   assert.equal(capacity.editorialDigestCapacity.knownAnalyticsShape,true);
+   assert.ok(capacity.editorialDigestCapacity.floorEncodedBytes<capacity.editorialDigestCapacity.encodedBytes);
+   assert.doesNotMatch(JSON.stringify(capacity.editorialDigestCapacity),/private fixture|synthetic.antonbase|editorialReviewFeedback|privateSpoof|stored spoof/);
+   for(const invalidIdentity of ['routeCapacityMissing','routeCapacityForeign']){
+     reset(invalidIdentity);const held=await seoPlanningDigestGet({siteId,editorialWorklist:false});
+     assert.equal(dbCalls,1);assert.ok(held.editorialTriage);assert.equal(held.editorialDigestCapacity,undefined);
+     assert.equal(held.editorialReviewFeedback,undefined);assert.doesNotMatch(JSON.stringify(held),/privateSpoof|stored spoof|private fixture/);
+   }
    // AbortSignal alone cannot settle a transport that ignores it. Exercise the
    // actual GET adapter with the same configured signal, an intentionally stuck
    // promise, and a late success/rejection. No partial scope is authoritative.

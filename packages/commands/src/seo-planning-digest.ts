@@ -1,4 +1,5 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
+import { describePlanningDigestCapacity } from './seo-planning-digest-capacity.js';
 import { createHash } from 'node:crypto';
 import { settleEditorialScope } from './editorial-scope-deadline.js';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import { EDITORIAL_PORTFOLIO_RECEIPT_PATH, readEditorialPortfolioReceipt } from 
 function decode(doc: any) {
   return {
     id: String(doc.name ?? '').split('/').pop(),
-    ...Object.fromEntries(Object.entries(doc.fields ?? {}).filter(([key]) => key !== 'editorialReviewFeedback').map(([key, item]) => [key, value(item)]))
+    ...Object.fromEntries(Object.entries(doc.fields ?? {}).filter(([key]) => key !== 'editorialReviewFeedback' && key !== 'editorialDigestCapacity').map(([key, item]) => [key, value(item)]))
   } as any;
 }
 
@@ -77,6 +78,12 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
     const doc = scopeSignal?await firestoreEditorialScopeRead(path,undefined,scopeSignal):await firestore(path);
     readingDigest=false;trace('digest_decode');
     const digest = decode(doc);
+    // The same existing exact document read supplies the encoded byte budget,
+    // even for private fields excluded from decode(). Never return contents.
+    try{
+      if(digest.siteId===siteId&&doc?.fields&&doc.name===firestoreDocumentNameFor(routeFirestoreRequest(path),path.slice(1)))
+        digest.editorialDigestCapacity=describePlanningDigestCapacity(doc.fields);
+    }catch{/* diagnostic unavailable; never return a stored/spoofed diagnostic */}
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
