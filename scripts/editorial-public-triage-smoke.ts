@@ -2129,6 +2129,60 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   console.log('Kokeniwa JP/EN blogs and JP fan details exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
 }
 
+// Actual EN public translation exercises at current-main c355be28.
+// The same fixed head font plus fixed direct-main no-JS display of the
+// already present translation panel is not additional answer content.
+{
+ const o='https://en.kokeniwa.net', href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+ const font='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">\n<noscript><link rel="stylesheet" href="'+href+'"></noscript>';
+ const scope="<p class=\"exercise-scope\">答え・全文訳は無料。詳しい解説は<a href=\"/books/\">書籍版</a>に収録しています。</p><noscript><p class=\"scope-note\">JavaScriptが無効のため、選択操作の代わりに答えを表示しています。</p><style>.quiz .answer-panel{display:block}.quiz .choices,.quiz [data-reveal]{display:none}</style></noscript>";
+ const fixtures=[{"id":11,"body":"<article class=\"quiz\">\n  <div class=\"quiz-meta\"><a class=\"badge badge-cat\" href=\"/reading/category/ellipsis/\">省略・共通関係</a><span class=\"badge\">和訳</span></div>\n  <p class=\"sentence-en\" lang=\"en\">She has contributed more to this field than any of her critics ever will.</p>\n  \n  \n<p class=\"question-ja\">Q. 和訳してみてください。</p>\n<p><button type=\"button\" class=\"reveal-btn\" data-reveal=\"answer-11\">全文訳を表示</button></p>\n<div class=\"answer-panel\" id=\"answer-11\">\n<h2>全文訳</h2>\n<p>彼女はこの分野に、批判者の誰がこの先なしうるよりも大きな貢献を、すでにしてきた。</p>\n<div class=\"note-box\">\n<p>📘 この英文の<strong>詳しい解説</strong>は、Kindle版\n<a href=\"/books/#book-reading\">『英文解釈トレーニング200問』</a>に収録しています。</p>\n</div>\n</div>\n\n</article>","sha":"332fd86d4deb548c913880ed2d830d90aefe00faaeb802f07772e3b6e6f5fcc3"},{"id":115,"body":"<article class=\"quiz\">\n  <div class=\"quiz-meta\"><a class=\"badge badge-cat\" href=\"/reading/category/nominal-constructions/\">名詞構文・無生物主語</a><span class=\"badge\">和訳</span></div>\n  <p class=\"sentence-en\" lang=\"en\">His arrival put an end to the conversation, as he had known it would.</p>\n  \n  \n<p class=\"question-ja\">Q. 和訳してみてください。</p>\n<p><button type=\"button\" class=\"reveal-btn\" data-reveal=\"answer-115\">全文訳を表示</button></p>\n<div class=\"answer-panel\" id=\"answer-115\">\n<h2>全文訳</h2>\n<p>彼が到着すると、会話は終わった。そうなることを彼はわかっていたのだが。</p>\n<div class=\"note-box\">\n<p>📘 この英文の<strong>詳しい解説</strong>は、Kindle版\n<a href=\"/books/#book-reading\">『英文解釈トレーニング200問』</a>に収録しています。</p>\n</div>\n</div>\n\n</article>","sha":"cab9132d884c073c22025b43575b12767b6b95f2f2350ea4d3cbb0fcb5ab992f"}];
+ for (const f of fixtures){
+   const u=o+'/reading/'+f.id+'/', panel='answer-'+f.id;
+   const make=(content=scope+f.body,url=u,head=font,outer='<body class="site-inner" data-section="reading"><main tabindex="-1" id="main" class="container">')=>
+      '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="canonical" href="'+url+'"><meta property="og:type" content="website">'+head+'</head>'+outer+content+'</main></body></html>';
+   const html=make(), v1=finalDraftSample(u,o,html),v3=finalDraftSample(u,o,html,'full-article-if-fits-v3');
+   assert.ok(v1&&v3);assert.equal(v1.fullSha,f.sha);assert.equal(v3.fullSha,f.sha);assert.equal(v3.excerptSha,f.sha);
+   assert.equal(v3.excerpt,v1.excerpt);
+   assert.equal(exactScopeCanonical(html,u),true);assert.equal(signedPublicHtmlIdentity(html,u,null),true);
+   assert.equal(exactScopeCanonical(html,u,()=>false),false);
+   const fallback=scope.slice(scope.indexOf('<noscript>'));
+   for(const bad of [
+     make(scope.replace('display:block','display:none')+f.body),
+     make(scope.replace('全文訳は無料','全文訳を非表示')+f.body),
+     make(scope.replace('scope-note','scope-note hidden')+f.body),
+     make(scope.replace('<noscript>','<noscript hidden>')+f.body),
+     make(fallback+scope+f.body),make(scope+f.body+fallback),
+     make(scope+f.body.replace('id="'+panel+'"','id="answer-99"')),
+     make(scope+f.body.replace('data-reveal="'+panel+'"','data-reveal="answer-99"')),
+     make(scope+f.body.replace('<div class="answer-panel"','<div hidden class="answer-panel"')),
+     make(scope+f.body.replace('<h2>全文訳</h2>','<h2>解説</h2>')),
+     make(scope+f.body.replace(/<h2>全文訳<\/h2>\n<p>[^<]+<\/p>/,'<h2>全文訳</h2><p></p>')),
+     make(scope+f.body.replace('class="quiz"','class="quiz" style="display:none"')),
+     make(scope+f.body+'<div id="'+panel+'"></div>'),
+     make(scope+f.body+'<div class="answer-panel">another hidden panel</div>'),
+     make(scope+f.body,u,font,'<body class="site-inner" data-section="reading"><main hidden tabindex="-1" id="main" class="container">'),
+     make(scope+f.body,u,font.replace('media="print"','media="all"')),
+     make(scope+f.body,u,font+font),make(scope+f.body,u,font+'<base href="https://foreign.invalid/">'),
+     make(scope+f.body,u,font+'<link rel="canonical" href="'+u+'">'),
+     make(scope+f.body,u,font+'<template></template>')
+   ]){
+      assert.equal(exactScopeCanonical(bad,u),false,bad.slice(-900));
+      assert.equal(signedPublicHtmlIdentity(bad,u,null),false);
+      assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);
+   }
+   for(const foreign of ['https://ja.kokeniwa.net/reading/'+f.id+'/',o+'/reading/0'+f.id+'/',o+'/reading/'+f.id,o+'/reading/category/'+f.id+'/',o+'/reading/foo/',o+'/reading/'+f.id+'/?x=1','https://en.kokeniwa.net.evil.invalid/reading/'+f.id+'/']){
+     assert.equal(exactScopeCanonical(make(scope+f.body,foreign),foreign),false,foreign);
+   }
+   const privateBody=make(scope+f.body.replace('<h2>全文訳</h2>\n<p>','<h2>全文訳</h2>\n<p>private@example.invalid '));
+   assert.equal(finalDraftSample(u,o,privateBody,'full-article-if-fits-v3'),null);
+   const noindex=make(scope+f.body,u,font+'<meta name="robots" content="noindex">');
+   assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
+   assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
+ }
+ console.log('Kokeniwa EN actual numeric translation exercises: V1/V3 full identity and exact no-JS answer display preserved, malformed/hidden/foreign/PII/noindex rejected');
+}
+
 // Actual EN English sentence structure quiz has an exact duplicate no-JS
 // answer per question. This is not a general body noscript exemption.
 {

@@ -172,9 +172,60 @@ function exactKokeniwaEnQuizFallbacks(html: string, expected: string, body: any,
   return result;
 }
 
+// The EN numeric translation exercise renderer intentionally exposes its
+// free answer panel both with JS and via a fixed no-JS style rule. Accept
+// only the actual scoped, literal fallback, never arbitrary body noscript.
+const kokeniwaReadingFallback = '<p class="scope-note">JavaScriptが無効のため、選択操作の代わりに答えを表示しています。</p><style>.quiz .answer-panel{display:block}.quiz .choices,.quiz [data-reveal]{display:none}</style>';
+const kokeniwaReadingNote = '<div class="note-box">\n<p>📘 この英文の<strong>詳しい解説</strong>は、Kindle版\n<a href="/books/#book-reading">『英文解釈トレーニング200問』</a>に収録しています。</p>\n</div>';
+const kokeniwaReadingScope = '<p class="exercise-scope">答え・全文訳は無料。詳しい解説は<a href="/books/">書籍版</a>に収録しています。</p>';
+function exactKokeniwaEnReadingFallbacks(html:string, expected:string, body:any, parser:ScopeParser):QuizFallback[] {
+  const id=/^https:\/\/en\.kokeniwa\.net\/reading\/([1-9][0-9]*)\/$/.exec(expected)?.[1];
+  if (!id) return [];
+  const answerId='answer-'+id;
+  const is=(n:any,tag:string,attrs:Record<string,string>)=>n?.tagName===tag && n.namespaceURI===htmlNamespace &&
+    n.attrs?.length===Object.keys(attrs).length && n.attrs.every((a:any)=>!a.namespace&&Object.hasOwn(attrs,a.name)&&attrs[a.name]===a.value);
+  const elements=(n:any)=>(n?.childNodes??[]).filter((c:any)=>c.nodeName!=='#text'||!/^\s*$/.test(c.value));
+  const one=(parent:any,tag:string,attrs:Record<string,string>)=>{
+    const found=elements(parent).filter((n:any)=>is(n,tag,attrs));return found.length===1?found[0]:null;
+  };
+  const plain=(n:any,tag:string,attrs:Record<string,string>)=>is(n,tag,attrs)&&n.childNodes?.length===1&&
+    n.childNodes[0]?.nodeName==='#text'&&!!n.childNodes[0].value.trim();
+  if (!is(body.parentNode,'html',{lang:'ja'})||!is(body,'body',{class:'site-inner','data-section':'reading'})) return [];
+  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'});
+  const quiz=one(main,'article',{class:'quiz'}), node=one(main,'noscript',{});
+  const siblings=elements(main), i=siblings.indexOf(node), scope=siblings[i-1];
+  const loc=node?.sourceCodeLocation, scopeLoc=scope?.sourceCodeLocation;
+  if (!main||!quiz||!node||i<1||siblings[i+1]!==quiz||!is(scope,'p',{class:'exercise-scope'})||
+      !scopeLoc?.startTag||!scopeLoc?.endTag||html.slice(scopeLoc.startTag.startOffset,scopeLoc.endTag.endOffset)!==kokeniwaReadingScope||
+      !loc?.startTag||!loc?.endTag||scopeLoc.endTag.endOffset!==loc.startTag.startOffset) return [];
+  const panel=one(quiz,'div',{class:'answer-panel',id:answerId}), panelItems=elements(panel), note=panelItems[2], noteLoc=note?.sourceCodeLocation;
+  const question=one(quiz,'p',{class:'question-ja'}), sentence=one(quiz,'p',{class:'sentence-en',lang:'en'});
+  const quizItems=elements(quiz), j=quizItems.indexOf(panel), revealWrap=quizItems[j-1], reveal=elements(revealWrap)[0];
+  if (!panel||!plain(sentence,'p',{class:'sentence-en',lang:'en'})||!plain(question,'p',{class:'question-ja'})||
+      j<2||j!==quizItems.length-1||quizItems[j-2]!==question||!is(revealWrap,'p',{})||elements(revealWrap).length!==1||
+      !plain(reveal,'button',{type:'button',class:'reveal-btn','data-reveal':answerId})||
+      reveal.childNodes[0].value!=='全文訳を表示'||
+      !plain(panelItems[0],'h2',{})||panelItems[0].childNodes[0].value!=='全文訳'||!plain(panelItems[1],'p',{})||
+      panelItems.length!==3||!is(note,'div',{class:'note-box'})||!noteLoc?.startTag||!noteLoc?.endTag||
+      html.slice(noteLoc.startTag.startOffset,noteLoc.endTag.endOffset)!==kokeniwaReadingNote||
+      parser.starts.filter(t=>t.attrs.some(a=>a.name==='id'&&a.value===answerId)).length!==1||
+      parser.starts.filter(t=>t.attrs.some(a=>a.name==='data-reveal')).length!==1||
+      ['quiz','answer-panel'].some(c=>parser.starts.filter(t=>t.attrs.some(a=>a.name==='class'&&a.value.split(/\s+/).includes(c))).length!==1)) return [];
+  const starts=parser.starts.filter(t=>t.name==='noscript'),ends=parser.ends.filter(t=>t.name==='noscript');
+  if (starts.length!==2||ends.length!==2||node.childNodes?.length!==1) return [];
+  const leaf=node.childNodes[0], leafLoc=leaf?.sourceCodeLocation;
+  if (leaf?.nodeName!=='#text'||leaf.value!==kokeniwaReadingFallback||
+      leafLoc?.startOffset!==loc.startTag.endOffset||leafLoc?.endOffset!==loc.endTag.startOffset||
+      html.slice(loc.startTag.startOffset,loc.endTag.endOffset)!=='<noscript>'+kokeniwaReadingFallback+'</noscript>') return [];
+  const token=starts.find(t=>t.start===loc.startTag.startOffset&&t.end===loc.startTag.endOffset);
+  const end=ends.find(t=>t.start===loc.endTag.startOffset&&t.end===loc.endTag.endOffset);
+  return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
+}
+
 function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser, quizFallbacks: QuizFallback[] = []): {token: Opening; node: any} | null {
   if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected) &&
-      !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected)) return null;
+      !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected) &&
+      (!/^https:\/\/en\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected)||quizFallbacks.length!==1)) return null;
   const starts = parser.starts.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.token===t));
   const ends = parser.ends.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.end===t));
   const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
@@ -246,7 +297,7 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
-    const quizFallbacks = allowExpected === exactExpected ? exactKokeniwaEnQuizFallbacks(html, expected, body, parser) : [];
+    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser)] : [];
     const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser, quizFallbacks) : null;
     // The reviewed quiz exception is valid only with the existing exact head pair.
     if (quizFallbacks.length && !kokeniwaFont) return false;
