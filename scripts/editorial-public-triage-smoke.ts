@@ -2049,13 +2049,17 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
 }
 
 
-// Kokeniwa JP/EN's actual font fallback is a single explicit head raw-text
+// Kokeniwa JP/EN blog and JP fan detail actual font fallback is a single explicit head raw-text
 // noscript, paired with its identical nonblocking stylesheet. Keep the
 // existing font/no-JS behavior; only this exact public renderer witness can
 // pass the canonical guard, not general noscript or an alias.
 {
-  for (const o of ['https://ja.kokeniwa.net','https://en.kokeniwa.net']) {
-    const u=o+(o.includes('en.kokeniwa')?'/blog/eiken-pre1-vocabulary-study/':'/blog/onsen-with-tattoos/');
+  for (const [o,path] of [
+    ['https://ja.kokeniwa.net','/blog/onsen-with-tattoos/'],
+    ['https://en.kokeniwa.net','/blog/eiken-pre1-vocabulary-study/'],
+    ['https://ja.kokeniwa.net','/fans/ita-bag-inserts/']
+  ]) {
+    const u=o+path;
     const href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
     const link='<link rel="stylesheet" href="'+href+'">';
     const asyncLink='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">';
@@ -2076,6 +2080,15 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
       'https://en.kokeniwa.net.evil.invalid/blog/eiken-pre1-vocabulary-study/',
       'https://english-learner.pages.dev/blog/eiken-pre1-vocabulary-study/',
       'https://kokeniwa-japanese.pages.dev/blog/onsen-with-tattoos/',
+      'https://ja.kokeniwa.net.evil.invalid/fans/ita-bag-inserts/',
+      'https://en.kokeniwa.net/fans/ita-bag-inserts/',
+      'https://kokeniwa-japanese.pages.dev/fans/ita-bag-inserts/',
+      'https://ja.kokeniwa.net/fans/',
+      'https://ja.kokeniwa.net/fans/nested/ita-bag-inserts/',
+      'https://ja.kokeniwa.net/fans/Ita-bag-inserts/',
+      'https://ja.kokeniwa.net/fans/ita-bag-inserts',
+      'https://ja.kokeniwa.net/fans/ita-bag-inserts/?x=1',
+      'https://ja.kokeniwa.net/fans/ita-bag-inserts/#top',
       o+'/reading/onsen-with-tattoos/',o+'/blog/nested/onsen-with-tattoos/',o+'/blog/Onsen-with-tattoos/',o+'/blog/onsen-with-tattoos',
       o+'/blog/onsen-with-tattoos/?x=1',o+'/blog/onsen-with-tattoos/#top'
     ])assert.equal(exactScopeCanonical(make(asyncLink+'\n'+fallback,wrong),wrong),false,wrong);
@@ -2113,7 +2126,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
     assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
   }
-  console.log('Kokeniwa JP/EN exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
+  console.log('Kokeniwa JP/EN blogs and JP fan details exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
 }
 
 // Reduced from the actual #63 public Kokeniwa Japanese source (article
