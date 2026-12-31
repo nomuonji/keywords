@@ -29,10 +29,10 @@ const text=(u:string,variant:string)=>Array.from({length:14},(_,i)=>'Article '+u
 const html=(u:string,variant:string)=>'<!DOCTYPE html><html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+text(u,variant)+'</p></article></body></html>';
 const unscored=origin+'/blog/unscored/';
 const bodies=new Map([...urls,unscored].map(u=>[u,html(u,'changed')]));
-function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14):PublicClefReceiptPayload{
- const s=finalDraftSample(u,origin,bodies.get(u)!,policy)!;assert.ok(s);
+function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14,scope=site):PublicClefReceiptPayload{
+ const s=finalDraftSample(u,new URL(scope.productionUrl).origin,bodies.get(u)!,policy)!;assert.ok(s);
  const id={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
-  samplePolicyVersion:policy,siteId:site.id,repository:site.repository,canonicalUrl:u,fullSha:s.fullSha,excerptSha:s.excerptSha,bodyExtractorVersion:null};
+  samplePolicyVersion:policy,siteId:scope.id,repository:scope.repository,canonicalUrl:u,fullSha:s.fullSha,excerptSha:s.excerptSha,bodyExtractorVersion:null};
  const inputTokens=200,estimatedNeurons=inputTokens*3455/1_000_000,claimRisk=.1;
  const req={nonSensitive:true,excerpts:[s.excerpt],...(policy===V3?{samplePolicyVersion:V3}:{})};
  const res={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens,estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(policy===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk,claimRisk}]};
@@ -128,6 +128,85 @@ try{
  assert.equal(heldFirstRoute.counts?.clefPassCurrent,1);assert.equal(heldFirstRoute.counts?.held,1);assert.equal(heldFirstRoute.signedPublicCurrent?.newInventory,0);assert.equal(heldFirstRoute.signedPublicCurrent?.heldNewInventoryEvidence,1);
  const opaqueHeld=structuredClone(heldFirstOverlay);opaqueHeld.queueRouting!.manualHoldKeys=[];
  const opaqueRoute=readEditorialRepairRouting(opaqueHeld,canonicalKey,now);assert.equal(opaqueRoute.counts?.clefPassCurrent,1);assert.equal(opaqueRoute.signedPublicCurrent?.heldNewInventoryEvidence,1);
+
+ // Production regression: the Niche route had only this exact historic
+ // renderer-miss visit, before fixing its article metadata. A synthetic
+ // current signature/body can enter the ordinary sitemap scope, not the
+ // historical q/v lane. No production call or real receipt is used here.
+ const nicheSite={id:'niche-village',repository:'nomuonji/niche-village',productionUrl:'https://niche.antonbase.com/',status:'active'};
+ const nicheUrl=nicheSite.productionUrl+'markets/keyboard-switch-lubing/';
+ const nicheKey='0750f0fbecea71e8347d0583cdc5dc52';
+ assert.equal(canonicalKey(nicheUrl),nicheKey);
+ const nicheMiss={key:nicheKey,at:'2026-12-29T00:16:10.380Z',unavailable:true,pendingScoreReason:'render_unavailable' as const};
+ const nicheHtml=html(nicheUrl,'synthetic current verified guide').replace('</head>','<meta property="og:type" content="article"></head>');
+ bodies.set(nicheUrl,nicheHtml);
+ const nicheReceipt=signed(payload(nicheUrl,V3,.122,nicheSite));
+ const nicheOld=prepareEditorialQueueEvidence({status:'partial',capturedAt:capture,cursor:null,inventoryCount:1,attempted:1,scored:0,queue:[],visits:[nicheMiss]},new Set([nicheKey]),new Set(),undefined,scopeFlags,true,canonicalKey);
+ const nicheName='projects/test/databases/(default)/documents/seoPlanningDigests/'+nicheSite.id;
+ const nicheDocFor=(t:any,updated=capture)=>({name:nicheName,updateTime:updated,fields:{siteId:field(nicheSite.id),repository:field(nicheSite.repository),productionUrl:field(nicheSite.productionUrl),editorialTriage:field(t)}});
+ let nicheDoc=nicheDocFor(nicheOld),nicheInventory={complete:false,rejectedUrls:0,urls:[nicheUrl]},nicheHttp=0,nicheSave=0,nicheReads=0,nicheInventoryReads=0,nicheSiteReads=0,nicheBody=nicheHtml;
+ const nicheWriter=createSignedPublicObservationsWriter({
+  keys:()=>keys,site:async()=>{nicheSiteReads++;return nicheSite;},get:async()=>{nicheReads++;return structuredClone(nicheDoc);},
+  save:async(_id,t,ut)=>{assert.equal(ut,nicheDoc.updateTime);nicheSave++;nicheDoc=nicheDocFor(t,iso(now+nicheSave));return structuredClone(nicheDoc);},
+  expectedName:()=>nicheName,clock:()=>now,inventory:async()=>{nicheInventoryReads++;return nicheInventory;},
+  fetcher:async(u)=>{assert.equal(String(u),nicheUrl);nicheHttp++;const r=new Response(nicheBody,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:nicheUrl});return r;}
+ });
+ const saveNiche=()=>nicheWriter({siteId:nicheSite.id,receipts:[nicheReceipt]});
+ for(const i of [{complete:false,rejectedUrls:0,urls:[nicheUrl]},{complete:true,rejectedUrls:1,urls:[nicheUrl]},{complete:true,rejectedUrls:0,urls:[]}]){
+  nicheInventory=i;assert.equal((await saveNiche()).results[0]?.reason,'current_complete_inventory_membership_unverified');
+ }
+ assert.equal(nicheSave,0);assert.equal(nicheHttp,0);
+ nicheInventory={complete:true,rejectedUrls:0,urls:[nicheUrl]};
+ const rejectedMisses=[
+  {...nicheMiss,fullSha:hash('other prior body')},{...nicheMiss,excerptSha:hash('prior sample')},
+  {...nicheMiss,valueRisk:.4},{...nicheMiss,scoredAt:capture},{...nicheMiss,lastNativeAttempt:{excerptSha:hash('attempt')}},
+  {...nicheMiss,pendingScoreReason:'content_changed'},{...nicheMiss,pendingScoreReason:'rubric_unconfirmed'},
+  {...nicheMiss,unavailable:false},{...nicheMiss,at:iso(now+1)},{...nicheMiss,unknown:true},
+  {...nicheMiss,routingObservation:{lastKnownReleaseAt:now-1000}},
+  {...nicheMiss,routingObservation:{lastKnownReleaseAt:now+1}},
+  {...nicheMiss,routingObservation:{inventorySeenAt:iso(now+1)}},
+  {...nicheMiss,routingObservation:{inventorySeenAt:capture,unknown:true}},
+ ];
+ for(const v of rejectedMisses){
+  nicheDoc=nicheDocFor({...nicheOld,visits:[v]});
+  assert.equal((await saveNiche()).results[0]?.reason,'existing_exact_queue_scope_unavailable');
+ }
+ nicheDoc=nicheDocFor({...nicheOld,visits:[nicheMiss,nicheMiss]});
+ assert.equal((await saveNiche()).results[0]?.reason,'existing_exact_queue_scope_unavailable');
+ nicheDoc=nicheDocFor({...nicheOld,queue:[{...oldScores[0].q,url:nicheUrl}],visits:[]});
+ assert.equal((await saveNiche()).results[0]?.reason,'existing_exact_queue_scope_unavailable');
+ nicheDoc=nicheDocFor({...nicheOld,queue:[{...oldScores[0].q,url:nicheUrl}],visits:[nicheMiss]});
+ assert.equal((await saveNiche()).results[0]?.reason,'historical_row_identity_or_policy_unverified');
+ assert.equal(nicheHttp,0);assert.equal(nicheSave,0);
+ nicheDoc=nicheDocFor(nicheOld);
+ await assert.rejects(nicheWriter({siteId:nicheSite.id,receipts:[{...nicheReceipt,payload:{...nicheReceipt.payload,valueRisk:.01}}]}),/Invalid signed/);
+ nicheBody=html(nicheUrl,'different final content').replace('</head>','<meta property="og:type" content="article"></head>');
+ assert.equal((await saveNiche()).results[0]?.status,'held');assert.equal(nicheSave,0);
+ nicheBody=nicheHtml;
+ const beforeNiche={site:nicheSiteReads,get:nicheReads,save:nicheSave,http:nicheHttp,inventory:nicheInventoryReads};
+ assert.equal((await saveNiche()).synced,1);
+ assert.deepEqual({site:nicheSiteReads,get:nicheReads,save:nicheSave,http:nicheHttp,inventory:nicheInventoryReads},
+  {site:beforeNiche.site+1,get:beforeNiche.get+1,save:beforeNiche.save+1,http:beforeNiche.http+1,inventory:beforeNiche.inventory+1});
+ const nicheOverlay=value(nicheDoc.fields.editorialTriage) as EditorialTriage;
+ assert.deepEqual(nicheOverlay.queue,nicheOld.queue);assert.deepEqual(nicheOverlay.visits,nicheOld.visits);
+ assert.equal(nicheOverlay.capturedAt,capture);
+ assert.equal(nicheOverlay.signedPublicObservations?.[0].scopeKind,'current_sitemap');
+ assert.equal(nicheOverlay.signedPublicObservations?.[0].priorIdentitySha,null);
+ assert.equal(readEditorialRepairRouting(nicheOverlay,canonicalKey,now).counts?.clefPassCurrent,1);
+ const nicheHeld=structuredClone(nicheOverlay);nicheHeld.queueRouting!.manualHoldKeys=[nicheKey];nicheHeld.queueRouting!.heldInScope=1;
+ assert.equal(readEditorialRepairRouting(nicheHeld,canonicalKey,now).counts?.clefPassCurrent,0);
+ const nicheReplay=await saveNiche();assert.equal(nicheReplay.results[0]?.status,'already_synced');
+ assert.equal(nicheSave,beforeNiche.save+1);
+ let nicheNative=0;
+ const nicheDaily=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{nicheNative++;throw Error('unexpected native');},budgetDay:'2027-01-01',ordinaryFullPolicy:true},async(u)=>{
+  assert.equal(String(u),nicheUrl);const r=new Response(nicheHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:nicheUrl});return r;
+ },()=>new Date(now+30000))(new URL(nicheSite.productionUrl).origin,[nicheUrl],nicheOverlay,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:nicheSite.id,repository:nicheSite.repository}});
+ assert.equal(nicheDaily.signedPublicReused,1);assert.equal(nicheDaily.scored,0);assert.equal(nicheNative,0);
+ assert.equal(nicheDaily.visits?.find(v=>v.key===nicheKey)?.signedPublicReceiptId,nicheReceipt.payload.receiptId);
+ // The ordinary renderer can also add a bounded inventory-only witness.
+ nicheDoc=nicheDocFor({...nicheOld,visits:[{...nicheMiss,routingObservation:{inventorySeenAt:capture}}]});
+ assert.equal((await saveNiche()).synced,1);
+ bodies.delete(nicheUrl);
 
  // A real failed ordinary render must not deadlock a durable signed receipt.
  const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:iso(at).slice(0,10),ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});
