@@ -8,6 +8,7 @@ import { firestore, firestoreEditorialCohortReadOnce, field, value, routeFiresto
 import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, canonicalKey, articleRoute, rotateSites, editorialBudgetDay, claimEditorialBudgetDay, editorialNativeCohortSites,nativeCohortOrigin, refineEditorialNativeCohort, incompatibleV1SampleHistory, incompatibleOrdinaryFullHistory, ordinaryFullHoldKeysValid, adaptiveScanLimit, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
@@ -312,13 +313,13 @@ for(const site of editorialProcessingSites){
         (v.nativeSampleReceipt&&v.scoredAt===result.capturedAt||v.lastNativeAttempt?.at===result.capturedAt));
       if(freshPilotAttempt&&(!fullPilotDoc||
         !reserveV2DigestCapacity(fullPilotDoc,field,{success:result,failure:result},0)||
-        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>500_000)){
+        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>MAX_ENCODED_PLANNING_DIGEST_BYTES)){
         console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'pilot_digest_capacity_unverified_after_attempt',attempted:result.attempted,scored:0}));
         receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});
         continue;
       }
       if(reserveFullPolicyStorage&&(!fullDoc||!reserveV2DigestCapacity(fullDoc,field,{success:result,failure:result},0)||
-        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>500_000)){
+        Buffer.byteLength(JSON.stringify({fields:{...doc?.fields,...Object.fromEntries(Object.entries(patch).map(([k,v])=>[k,field(v)]))}}),'utf8')>MAX_ENCODED_PLANNING_DIGEST_BYTES)){
         console.log(JSON.stringify({event:'editorial_triage',siteId:site.id,status:'failed',reason:'full_policy_digest_capacity_unverified_after_attempt',attempted:result.attempted,scored:0}));
         receiptObservations.push({siteId:site.id,status:'failed',capturedAt:null,coverage:'unavailable',counts:null});continue;
       }

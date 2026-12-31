@@ -1,3 +1,4 @@
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 import {strict as assert} from 'node:assert';
 import {CLEF_SAMPLE_POLICY_V2} from '../packages/commands/src/editorial-sample-policy.js';
 import {editorialSampleCohort,matchReviewedEditorialCohort,verifiedEditorialSampleAdmission,admittedEditorialSamplePolicyContext,type EditorialSampleCohortEntry,type EditorialSampleAdmission} from '../packages/commands/src/editorial-sample-policy-cohort.js';
@@ -80,7 +81,7 @@ assert.ok(bound!==null&&Number.isSafeInteger(bound)&&bound>0);
 const fits=reserveV2DigestCapacity(doc,field,{success:raw,failure:raw},bound);
 assert.equal(fits,true);
 assert.equal(ctx(scope,fits)?.admission.fullSha,v.fullSha);
-assert.equal(reserveV2DigestCapacity({...doc,editorialReviewFeedback:'x'.repeat(500000)},field,{success:raw,failure:raw},bound),false);
-assert.equal(ctx(scope,reserveV2DigestCapacity({...doc,editorialReviewFeedback:'x'.repeat(500000)},field,{success:raw,failure:raw},bound)),null);
+assert.equal(reserveV2DigestCapacity({...doc,editorialReviewFeedback:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES)},field,{success:raw,failure:raw},bound),false);
+assert.equal(ctx(scope,reserveV2DigestCapacity({...doc,editorialReviewFeedback:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES)},field,{success:raw,failure:raw},bound)),null);
 assert.deepEqual(q.samplePolicyVersion,CLEF_SAMPLE_POLICY_V2,'no mutation');
 console.log('sample policy cohort: default empty, exact identity/witness/scope/capacity guards PASS');

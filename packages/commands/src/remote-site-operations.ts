@@ -17,6 +17,7 @@ import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
 import type { SeoPortfolioPolicyRecord } from './seo-portfolio-policy.js';
 import { SEO_UNREGISTERED_URL_REVISION_POLICY } from './seo-agent-policy.js';
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
 
 const entityId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const note = z.string().max(4000);
@@ -649,7 +650,7 @@ export function remoteSitesStatus() {
       legacySiteDigests: 'unused',
       maxPlannerPages: 60,
       maxQueriesPerWindowPerPage: 3,
-      maxSerializedBytes: 500000,
+      maxSerializedBytes: MAX_ENCODED_PLANNING_DIGEST_BYTES,
       durableGrowth: 'SEO implementation uses seoTasks; growthInitiatives record marketing hypotheses and proof; distributionExperiments record independent channel plans and actual publication receipts'
     },
     indexationStoragePolicy: {

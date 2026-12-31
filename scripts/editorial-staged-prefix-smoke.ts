@@ -1,3 +1,4 @@
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
@@ -60,7 +61,7 @@ async function invoke(opts:{second?:'402'|'429'|'cardinality'|'meter'|'rubric'|'
   const i=urls.indexOf(String(u));assert.ok(i>=0);gets++;if(i===opts.localMiss)return new Response('',{status:404});
   return new Response(body(i,opts.glyph??'😀'),{headers:{'content-type':'text/html'}});
  };
- const trial=createEditorialTriage({freeOnly:'confirmed-free',budgetDay:day,tokenProvider:async()=> {if(requests===1&&opts.second==='oidc')throw Error('fixture');if(requests===1&&opts.second==='oidc-utc')when=new Date('2026-12-28T00:00:00.000Z');return 'fixture-only';}},f as typeof fetch,()=>when,{mode:'offline-v2-candidate',previouslyAssessedExcerptShas:opts.previouslyAssessed??new Set(),reserveStorage:(_origin,x)=>{traces.push(requests);return opts.storageActual?reserveV2DigestCapacity({analytics:'x'.repeat(499980)},field,x,0):opts.second!=='capacity'||requests===0;}});
+ const trial=createEditorialTriage({freeOnly:'confirmed-free',budgetDay:day,tokenProvider:async()=> {if(requests===1&&opts.second==='oidc')throw Error('fixture');if(requests===1&&opts.second==='oidc-utc')when=new Date('2026-12-28T00:00:00.000Z');return 'fixture-only';}},f as typeof fetch,()=>when,{mode:'offline-v2-candidate',previouslyAssessedExcerptShas:opts.previouslyAssessed??new Set(),reserveStorage:(_origin,x)=>{traces.push(requests);return opts.storageActual?reserveV2DigestCapacity({analytics:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES-20)},field,x,0):opts.second!=='capacity'||requests===0;}});
  const result=await trial(origin,urls,opts.initial??previous,{limit:opts.limit??4,blockedKeys:opts.blocked,complete:true,queueRouting:{heldLookupComplete:true,releaseLookupComplete:true}});
  return {result,requests,gets,sent,traces};
 }
@@ -166,14 +167,14 @@ function field(value: unknown): any {
 }
 const encode=field;
 const minimal={success:{queue:[],visits:[]},failure:{queue:[],visits:[]}};
-const bound1=editorialV2StorageReserveBound(origin,1,field)!,bound64=editorialV2StorageReserveBound(origin,64,field)!;assert.ok(bound1>0&&bound64>bound1);assert.equal(editorialV2StorageReserveBound(origin,65,field),null);assert.equal(editorialV2StorageReserveBound('http://example.antonbase.com',4,field),null);assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(499999)},field,minimal,bound1),false);assert.equal(reserveV2DigestCapacity({},field,minimal,bound64),true);
-assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(499980)},encode,minimal,0),false);
+const bound1=editorialV2StorageReserveBound(origin,1,field)!,bound64=editorialV2StorageReserveBound(origin,64,field)!;assert.ok(bound1>0&&bound64>bound1);assert.equal(editorialV2StorageReserveBound(origin,65,field),null);assert.equal(editorialV2StorageReserveBound('http://example.antonbase.com',4,field),null);assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES-1)},field,minimal,bound1),false);assert.equal(reserveV2DigestCapacity({},field,minimal,bound64),true);
+assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES-20)},encode,minimal,0),false);
 assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(100)},encode,minimal,undefined),false);
 assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(100)},encode,minimal,200),true);
 // Exact serialized full-document boundary, using the existing Firestore field()
 // implementation, not a patch-size estimate.
 const sizeFor=(n:number)=>{const x={analytics:'x'.repeat(n),editorialTriage:minimal.success};return Math.max(Buffer.byteLength(JSON.stringify(x)),Buffer.byteLength(JSON.stringify({fields:Object.fromEntries(Object.entries(x).map(([k,v])=>[k,encode(v)]))})));};
-const overhead=sizeFor(0);for(const [delta,expected] of [[-1,true],[0,true],[1,false]] as const)assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(500000-overhead+delta)},encode,minimal,0),expected);
+const overhead=sizeFor(0);for(const [delta,expected] of [[-1,true],[0,true],[1,false]] as const)assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES-overhead+delta)},encode,minimal,0),expected);
 // Across multiple independent sites, existing global 64 request and 500k
 // workflow-byte counters remain the final gate. No later suffix is mutated.
 async function capRun(glyph:string,maxSites:number,priorSpent=false){

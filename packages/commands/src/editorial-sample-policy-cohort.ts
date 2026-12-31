@@ -6,6 +6,8 @@ import { validNativeSampleReceipt, editorialV2StorageReserveBound, reserveV2Dige
 import { CLEF_REPAIR_MAX_VALUE_RISK, CLEF_REPAIR_RUBRIC, hasCompatibleRepairEvidence, verifiedNativeReceiptPolicy, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 import type { EditorialTriage } from './editorial-public-triage.js';
 
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
+
 export type EditorialSampleCohortEntry = Readonly<{
   siteId:string; repository:string; origin:string; revision:string; cutoverAt:string;
   phase:'public_only'|'public_and_worker';
@@ -159,7 +161,7 @@ export function reviewedPilotEvidence(entry:EditorialSampleCohortEntry,input:Pil
       // existing editorialTriage field in both exact projected outcomes.
       return [outcomes.success,outcomes.failure].every(next=>Buffer.byteLength(JSON.stringify({
         fields:{...rawFieldsSnapshot,editorialTriage:encodeField(next)}
-      }),'utf8')+bound!<=500_000);
+      }),'utf8')+bound!<=MAX_ENCODED_PLANNING_DIGEST_BYTES);
     }catch{return false;}
   };
   const full=input.fullDecodedDoc as {siteId?:unknown;repository?:unknown;productionUrl?:unknown;editorialTriage?:unknown}|undefined;
@@ -190,11 +192,11 @@ export function reviewedPilotEvidence(entry:EditorialSampleCohortEntry,input:Pil
        (input.latestReleaseAt===undefined||Number.isSafeInteger(input.latestReleaseAt)&&input.latestReleaseAt>0&&input.latestReleaseAt<=Date.parse(p.priorObservedAt))){
       try{
         bound=editorialV2StorageReserveBound(entry.origin,64,encodeField);
-        if(bound!==null&&bound>0&&input.encodedDocBytes!+bound<=500_000){
+        if(bound!==null&&bound>0&&input.encodedDocBytes!+bound<=MAX_ENCODED_PLANNING_DIGEST_BYTES){
           // Snapshot only the already-read bounded document. A later local
           // mutation of the caller's object cannot shrink the capacity proof.
           const serialized=JSON.stringify(input.fullDecodedDoc),rawSerialized=JSON.stringify({fields:input.rawEncodedFields});
-          if(Buffer.byteLength(serialized,'utf8')+bound<=500_000&&Buffer.byteLength(rawSerialized,'utf8')===input.encodedDocBytes){
+          if(Buffer.byteLength(serialized,'utf8')+bound<=MAX_ENCODED_PLANNING_DIGEST_BYTES&&Buffer.byteLength(rawSerialized,'utf8')===input.encodedDocBytes){
             docSnapshot=JSON.parse(serialized);rawFieldsSnapshot=JSON.parse(rawSerialized).fields;
             permit=true;
             permit=reserveStorage({success:previous,failure:previous});

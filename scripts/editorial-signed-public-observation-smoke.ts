@@ -13,7 +13,7 @@ import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MO
 import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,legacyOwnerRecord,legacyOwnerObservations,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
-import { describePlanningDigestCapacity, encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
+import { describePlanningDigestCapacity, encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, fitPreferredPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 
 // The deployed Vercel function compiles source-relative .js imports; a TS
 // workspace package export previously crashed before the MCP handler ran.
@@ -75,7 +75,7 @@ const write=createSignedPublicObservationsWriter({keys:()=>configured?keys:null,
 const priorEnv=process.env[PUBLIC_CLEF_KEYS_ENV];process.env[PUBLIC_CLEF_KEYS_ENV]=keySpec;
 try{
  // Capacity regression: the old decoded-size guard can admit a document
- // whose encoded fields exceed 500 KB. Keep *every* original editorial,
+ // whose encoded fields exceed the hard internal capacity. Keep *every* original editorial,
  // ownership and raw field, shortening only the existing selected-page tail.
  const analyticsPolicy={purpose:'article_driven_issue_planning',overwriteLatestOnly:true,durableAnalyticsRecord:'one_site_digest_only',durableUrlAnalytics:false,maxPages:60};
  const pageRows=Array.from({length:60},(_,i)=>({pageId:'analytics-'+i,url:origin+'/blog/analytics-'+i+'/',title:'選定記事 '+i,source:'sitemap',current7:null,previous7:null,current28:{clicks:i,impressions:500,ctr:.03,averagePosition:14},previous28:null,trailing90:null,organicGa4:{current7:null,current28:{organicSessions:3,organicActiveUsers:2,organicEngagement:null,organicViews:4},trailing90:null},topQueries28:[{query:'比較の検索語 '+i,clicks:1,impressions:1,ctr:1,averagePosition:4}],topQueries90:[],notObservedInComplete90dGsc:false}));
@@ -91,7 +91,7 @@ try{
  let capacityDoc=makeCapacityDoc(60,MAX_ENCODED_PLANNING_DIGEST_BYTES+500),capacityCounts={get:0,save:0,http:0},capacityBadReadback=false;
  const capacityWriter=createSignedPublicObservationsWriter({keys:()=>keys,site:async()=>site,get:async()=>{capacityCounts.get++;return structuredClone(capacityDoc);},
   save:async(_id,t,ut,analyticsPatch)=>{
-   capacityCounts.save++;assert.equal(ut,capacityDoc.updateTime);assert.ok(analyticsPatch);
+   capacityCounts.save++;assert.equal(ut,capacityDoc.updateTime);
    capacityDoc={...capacityDoc,updateTime:iso(now+capacityCounts.save),fields:{...capacityDoc.fields,editorialTriage:field(t),...analyticsPatch} as typeof capacityDoc.fields};
    if(capacityBadReadback)return {...capacityDoc,fields:{...capacityDoc.fields,selectedCount:field(999)}};
    return structuredClone(capacityDoc);
@@ -101,7 +101,7 @@ try{
  assert.equal(encodedPlanningDigestBytes(inputFields),MAX_ENCODED_PLANNING_DIGEST_BYTES+500);
  const directFit=fitEncodedPlanningDigestPages(inputFields);assert.ok(directFit?.analyticsPatch);
  const diagnostic=describePlanningDigestCapacity(inputFields);
- assert.equal(diagnostic.encodedBytes,500500);assert.equal(diagnostic.pageCount,60);
+ assert.equal(diagnostic.encodedBytes,MAX_ENCODED_PLANNING_DIGEST_BYTES+500);assert.equal(diagnostic.limitBytes,600000);assert.equal(diagnostic.pageCount,60);
  assert.equal(diagnostic.knownAnalyticsShape,true);assert.equal(diagnostic.unknownPageRows,0);
  assert.equal(diagnostic.selectedCountMatches,true);assert.equal(diagnostic.knownPolicy,true);
  assert.equal(diagnostic.floorEncodedBytes,encodedPlanningDigestBytes({...inputFields,pages:field(pageRows.slice(0,10)),selectedCount:field(10)}));
@@ -150,6 +150,23 @@ try{
  capacityDoc=makeCapacityDoc(60,MAX_ENCODED_PLANNING_DIGEST_BYTES+500);capacityBadReadback=true;
  await assert.rejects(capacityWriter({siteId:site.id,receipts:[a]}),/CAS response uncertain/);assert.equal(capacityCounts.save,2);
  console.log('signed digest encoded capacity regression passed: decoded='+decodedBytes(inputFields)+'B encoded='+encodedPlanningDigestBytes(inputFields)+'B, kept '+compactCount+'/60 selected pages; raw evidence exact; 10-floor/malformed no write');
+ // Real Book Discovery measurement was 538421 encoded, floor 531163.
+ // Reproduce its scale (541 KB), not a larger storage or native score budget.
+ capacityBadReadback=false;capacityDoc=makeCapacityDoc(21,541000);
+ const bookLike=structuredClone(capacityDoc.fields),bookBefore=capacityCounts.save;
+ assert.equal(encodedPlanningDigestBytes(bookLike),541000);
+ assert.equal(fitEncodedPlanningDigestPages(bookLike,500000),null);
+ assert.deepEqual(fitEncodedPlanningDigestPages(bookLike),{});
+ const preferred=fitPreferredPlanningDigestPages(bookLike);
+ assert.ok(preferred?.analyticsPatch);
+ assert.equal(value(preferred.analyticsPatch.selectedCount),10,'routine analytics may not grow simply because immutable evidence needs more headroom');
+ const bookSynced=await capacityWriter({siteId:site.id,receipts:[a]});
+ assert.equal(bookSynced.synced,1);assert.equal(capacityCounts.save,bookBefore+1);
+ assert.ok(encodedPlanningDigestBytes(capacityDoc.fields)<MAX_ENCODED_PLANNING_DIGEST_BYTES);
+ for(const [k,v] of Object.entries(bookLike))if(k!=='editorialTriage')assert.deepEqual((capacityDoc.fields as Record<string,unknown>)[k],v);
+ const {signedPublicScope:_bookScope,signedPublicObservations:bookOverlay,...bookTriage}=value(capacityDoc.fields.editorialTriage);
+ assert.deepEqual(bookTriage,old);assert.deepEqual(bookOverlay[0].receipt,a);
+ console.log('541 KB signed digest fits 600 KB internal cap with all original fields and receipt retained; routine refresh still trims to its floor');
  configured=false;await assert.rejects(write({siteId:site.id,receipts:[a]}),/verification key/);assert.equal(counts.get,0);configured=true;
  await assert.rejects(write({siteId:site.id,receipts:[a,a]}),/Duplicate URL/);assert.equal(counts.get,0);
  const r=await write({siteId:site.id,receipts:[a,b]});
