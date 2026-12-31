@@ -1859,6 +1859,38 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     assert.notEqual(first.fullSha,c.oldFullSha);
     assert.notEqual(first.excerptSha,c.oldExcerptSha);
     assert.deepEqual(finalDraftSample(c.url.slice(0,-1),site,html),first);
+    const v3='full-article-if-fits-v3' as const;
+    const whole=finalDraftSample(c.url,site,html,v3);
+    assert.ok(whole,c.url);assert.equal(whole.fullSha,c.expectedFullSha);assert.equal(whole.excerptSha,whole.fullSha);
+    assert.equal(finalDraftSample(c.url.slice(0,-1),site,html,v3),null);
+    const alias=c.url.replace('/Finance/','/finance/');
+    assert.equal(finalDraftSample(c.url,site,html.replaceAll(c.url,alias),v3),null);
+    assert.equal(finalDraftSample(alias,site,html.replaceAll(c.url,alias),v3),null);
+    for(const u of [c.url+'?q=1',c.url+'#x',c.url.replace('/Finance/','/%46inance/'),c.url.replace(site,'https://other.antonbase.com')]){
+      assert.equal(finalDraftSample(u,new URL(u).origin,html.replaceAll(c.url,u),v3),null);
+    }
+    assert.equal(finalDraftSample(c.url,site,html.replace('</head>','<meta name="ROBOTS" content="no&#105;ndex"></head>'),v3),null);
+    assert.equal(finalDraftSample(c.url,site,html.replace('</h1>',' reader@example.com</h1>'),v3),null);
+    // Exercise the distinct legal category and exact numeric alignment
+    // against this synthetic variant; live draft extraction is tested separately.
+    if(c.url.endsWith('/takuchi-tatemono-torihikishi-takkenshi/')){
+      const legalPath='/docs/legal-accounting/Legal/shigyou/shihou-shoshi/';
+      const legalUrl=site+legalPath,sourcePath=new URL(c.url).pathname;
+      const legal=html.replaceAll(sourcePath.slice(0,-1),legalPath.slice(0,-1))
+        .replace('data-category="business"','data-category="legal-accounting"')
+        .replace('<span>BIZ</span><small>Business</small>','<span>LAW</span><small>Legal &amp; Accounting</small>')
+        .replace('class="visualCategory_OWns">ビジネス','class="visualCategory_OWns">法律・会計')
+        .replace('/explore/?category='+encodeURIComponent('ビジネス'),'/explore/?category='+encodeURIComponent('法律・会計'))
+        .replace('<td>','<td style="text-align:right">');
+      assert.ok(legal.includes('<td style="text-align:right">'));
+      const legalSample=finalDraftSample(legalUrl,site,legal,v3);
+      assert.ok(legalSample);assert.match(legalSample.excerpt,/LAW Legal & Accounting 法律・会計/);
+      assert.equal(finalDraftSample(legalUrl,site,legal.replace('text-align:right','text-align:right;display:none'),v3),null);
+      assert.equal(finalDraftSample(legalUrl,site,legal.replace('text-align:right','text-align:left'),v3),null);
+      assert.equal(finalDraftSample(legalUrl,site,legal.replace('Legal &amp; Accounting','Unknown'),v3),null);
+      assert.equal(requiredPublicExtractorVersion(site+'/docs/technology/General/jouhou-security-management-sg/'),undefined);
+      assert.equal(requiredPublicExtractorVersion(site+'/docs/technology/General/kihon-jouhou-gijutsusha-fe/'),undefined);
+    }
     assert.match(first.excerpt,/資格の要点/);
     assert.doesNotMatch(first.excerpt,/NEXT OPTIONS|この資格とあわせて見る/);
 

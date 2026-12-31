@@ -66,7 +66,7 @@ export function exactScopeCanonical(html: string, expected: string,
 }
 
 /** Qualification's exact proven canonical routes are case-sensitive. The
- * existing marker classifier is the sole three-route roster; no alias or
+ * existing marker classifier is the sole exact-route roster; no alias or
  * other site can widen this wrapper, and its DOM requirement must narrow. */
 export function exactQualificationCanonical(html: string, expected: string,
   requireDocument: DocumentRequirement): boolean {

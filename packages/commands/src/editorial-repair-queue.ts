@@ -140,6 +140,21 @@ const jobWorldProfileSlugs=new Set([
   'wildlife-rehabilitator',
   'winemaker',
 ]);
+const qualificationDocPaths=[
+  '/docs/business/Finance/bunseki/google-analytics-individual-qualification-gaiq/',
+  '/docs/business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu/',
+  '/docs/business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi/',
+  '/docs/legal-accounting/Legal/shigyou/shihou-shoshi/',
+];
+// Do not let a case-swapped alias evade a verified path's required extractor.
+export function qualificationDocCaseAlias(url:string):boolean {
+  try {
+    const u=new URL(url);
+    if(u.origin!=='https://shikaku.antonbase.com')return false;
+    const p=u.pathname.endsWith('/')?u.pathname:u.pathname+'/';
+    return !qualificationDocPaths.includes(p)&&qualificationDocPaths.some(path=>path.toLowerCase()===p.toLowerCase());
+  }catch{return false;}
+}
 export function requiredPublicExtractorVersion(url:string):string|undefined {
   try{
     const u=new URL(url);
@@ -208,14 +223,11 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
     // current actual article-hero text is part of the same complete article.
     // Require a fresh witnessed extraction, never infer a marker from dates.
     if(u.origin==='https://omiyage.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/blog\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+\/?$/.test(u.pathname))return 'omiyage-blog-body-v1';
-    // Only the three actual public fixtures currently prove this renderer layout.
+    // The existing public fixtures and exactly witnessed legal-document layout prove this renderer.
     // Other docs may emit a legitimate empty or no-related branch; keep their
     // existing scores/extraction untouched until their own layout is verified.
-    if(u.origin==='https://shikaku.antonbase.com'&&u.href===url&&!u.search&&!u.hash&&!u.username&&!u.password&&[
-      '/docs/business/Finance/bunseki/google-analytics-individual-qualification-gaiq/',
-      '/docs/business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu/',
-      '/docs/business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi/',
-    ].includes(u.pathname.endsWith('/')?u.pathname:u.pathname+'/'))return 'qualification-doc-body-v1';
+    if(u.origin==='https://shikaku.antonbase.com'&&u.href===url&&!u.search&&!u.hash&&!u.username&&!u.password&&
+      qualificationDocPaths.includes(u.pathname.endsWith('/')?u.pathname:u.pathname+'/'))return 'qualification-doc-body-v1';
     if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';
     if(u.origin==='https://whisky-jp.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/whisky\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-jp-detail-v1';
     if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';

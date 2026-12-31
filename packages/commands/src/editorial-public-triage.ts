@@ -8,7 +8,7 @@ import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt,
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { exactScopeCanonical, exactQualificationCanonical, legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
 import {jobWorldProfileText} from './editorial-job-profile.js';
-import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, qualificationDocCaseAlias, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy};
@@ -857,22 +857,29 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       Number.isFinite(Date.parse(attr(when[0],'datetime')??''))&&noElements(when[0])&&
       /^\d{4}年\d{1,2}月\d{1,2}日$/.test(normalized(when[0]))&&normalized(update)===normalized(when[0])+' に 最終更新';
   };
+  // The additional exact legal-document route emits the same QuickFacts
+  // structure with its own witnessed category band and compare link.
+  const legalQuickFacts=canonical==='https://shikaku.antonbase.com/docs/legal-accounting/Legal/shigyou/shihou-shoshi/';
+  const category=legalQuickFacts?'legal-accounting':'business';
+  const categoryLabel=legalQuickFacts?'法律・会計':'ビジネス';
+  const categoryCode=legalQuickFacts?'LAW':'BIZ';
+  const categoryEnglish=legalQuickFacts?'Legal & Accounting':'Business';
   const knownQuickFacts=(n:any)=>{
-    if(!is(n,'aside',{class:'panel_axOf','data-category':'business','aria-label':'資格の要点'}))return false;
+    if(!is(n,'aside',{class:'panel_axOf','data-category':category,'aria-label':'資格の要点'}))return false;
     const p=direct(n);if(p?.length!==4)return false;
     if(!is(p[0],'div',{class:'visualBand_S2Bk','aria-hidden':'true'})||!is(p[1],'div',{class:'top_sQ6d'})||
       !is(p[2],'dl',{class:'facts_WDqq'})||!is(p[3],'p',{class:'note_yhia'})||!noElements(p[3])||
       normalized(p[3])!=='表示値は記事の構造化メタを優先し、未定義項目のみ本文から補助抽出しています。受験前は公式情報を確認してください。')return false;
     const band=direct(p[0]);if(band?.length!==3||!is(band[0],'div',{class:'visualMark_z_jH'})||
-      !is(band[1],'div',{class:'visualLines_on7U'})||!is(band[2],'span',{class:'visualCategory_OWns'})||!noElements(band[2])||normalized(band[2])!=='ビジネス')return false;
+      !is(band[1],'div',{class:'visualLines_on7U'})||!is(band[2],'span',{class:'visualCategory_OWns'})||!noElements(band[2])||normalized(band[2])!==categoryLabel)return false;
     const logo=direct(band[0]),lines=direct(band[1]);
     if(logo?.length!==2||!is(logo[0],'span',{})||!is(logo[1],'small',{})||!noElements(logo[0])||!noElements(logo[1])||
-      normalized(logo[0])!=='BIZ'||normalized(logo[1])!=='Business'||lines?.length!==3||lines.some(x=>!is(x,'i',{})||normalized(x)||!noElements(x)))return false;
+      normalized(logo[0])!==categoryCode||normalized(logo[1])!==categoryEnglish||lines?.length!==3||lines.some(x=>!is(x,'i',{})||normalized(x)||!noElements(x)))return false;
     const top=direct(p[1]);if(top?.length!==2||!is(top[0],'div',{})||!is(top[1],'div',{class:'actions_uMBr'}))return false;
     const titles=direct(top[0]),actions=direct(top[1]);
     if(titles?.length!==2||!is(titles[0],'span',{class:'kicker_vkYf'})||!is(titles[1],'strong',{})||
       !noElements(titles[0])||!noElements(titles[1])||normalized(titles[0])!=='AT A GLANCE'||normalized(titles[1])!=='資格の要点'||
-      actions?.length!==2||!is(actions[0],'a',{href:'/explore/?category=%E3%83%93%E3%82%B8%E3%83%8D%E3%82%B9'})||
+      actions?.length!==2||!is(actions[0],'a',{href:'/explore/?category='+encodeURIComponent(categoryLabel)})||
       !is(actions[1],'a')||attrs(actions[1]).length!==3||!validHttps(attr(actions[1],'href'))||attr(actions[1],'target')!=='_blank'||attr(actions[1],'rel')!=='noopener noreferrer'||
       !noElements(actions[0])||!noElements(actions[1])||normalized(actions[0])!=='同じ分野を比較'||normalized(actions[1])!=='公式情報 ↗')return false;
     const facts=direct(p[2]);if(!facts||facts.length<1||facts.length>5)return false;
@@ -917,6 +924,9 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       // Restrict observed heading/list/anchor classes and disallow unknown
       // widgets, hidden text, executable markup and attribute tag boundaries.
       for(const a of attrs(child)){
+        // The exact legal page's score table uses right-aligned numeric
+        // cells. Preserve their reading text, never allow other inline CSS.
+        if(legalQuickFacts&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
         if(a.namespace||!['class','id','href','target','rel','aria-label','title','translate','colspan','rowspan'].includes(a.name))return false;
         if(a.name==='class'&&a.value!==''&&!(is(child,'a')&&a.value==='hash-link')&&
           !(/^h[2-6]$/.test(tag(child))&&a.value==='anchor anchorTargetStickyNavbar_Vzrq'))return false;
@@ -1300,7 +1310,15 @@ export function publicExcerpt(html:string,origin?:string,policy:ClefSamplePolicy
 
 // Local editing only: reuse the public selector exactly. This function performs
 // no reads, scoring or writes. The caller screens the final build for privacy.
-const fullCanonical=(html:string,url:string)=>requiredPublicExtractorVersion(url)==='job-world-profile-v1'?jobWorldProfileText(html,url)!==null:exactScopeCanonical(html,url);
+const fullCanonical=(html:string,url:string)=>{
+  const version=requiredPublicExtractorVersion(url);
+  if(version==='job-world-profile-v1')return jobWorldProfileText(html,url)!==null;
+  // Known qualification canonical paths are case-sensitive; the witnessed
+  // extractor already validates the exact URL, complete DOM and noindex.
+  // Do not relax the general lowercase canonical gate.
+  if(version==='qualification-doc-body-v1')return url.endsWith('/')&&qualificationReadingSample(html,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3)!==null;
+  return !qualificationDocCaseAlias(url)&&exactScopeCanonical(html,url);
+};
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
   if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!fullCanonical(html,canonicalUrl))return null;
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
