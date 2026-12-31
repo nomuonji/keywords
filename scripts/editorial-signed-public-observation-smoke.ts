@@ -13,7 +13,7 @@ import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MO
 import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,legacyOwnerRecord,legacyOwnerObservations,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
-import { encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
+import { describePlanningDigestCapacity, encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 
 // The deployed Vercel function compiles source-relative .js imports; a TS
 // workspace package export previously crashed before the MCP handler ran.
@@ -100,6 +100,15 @@ try{
  assert.ok(decodedBytes(inputFields)<MAX_ENCODED_PLANNING_DIGEST_BYTES);
  assert.equal(encodedPlanningDigestBytes(inputFields),MAX_ENCODED_PLANNING_DIGEST_BYTES+500);
  const directFit=fitEncodedPlanningDigestPages(inputFields);assert.ok(directFit?.analyticsPatch);
+ const diagnostic=describePlanningDigestCapacity(inputFields);
+ assert.equal(diagnostic.encodedBytes,500500);assert.equal(diagnostic.pageCount,60);
+ assert.equal(diagnostic.knownAnalyticsShape,true);assert.equal(diagnostic.unknownPageRows,0);
+ assert.equal(diagnostic.selectedCountMatches,true);assert.equal(diagnostic.knownPolicy,true);
+ assert.equal(diagnostic.floorEncodedBytes,encodedPlanningDigestBytes({...inputFields,pages:field(pageRows.slice(0,10)),selectedCount:field(10)}));
+ assert.equal(Object.values(diagnostic.buckets).reduce((a,b)=>a+b,0),diagnostic.encodedBytes);
+ assert.ok(diagnostic.buckets.queueBytes>0&&diagnostic.buckets.visitsBytes>0);
+ assert.doesNotMatch(JSON.stringify(diagnostic),/retain prior state|owner scoped|fixture.antonbase|editorialReviewFeedback|historicalMarker/);
+ assert.equal(diagnostic.buckets.signedOverlayBytes,0);
  const restEmpty=structuredClone(inputFields);
  restEmpty.pages.arrayValue.values.at(-1).mapValue.fields.topQueries90={arrayValue:{}};
  restEmpty.pages.arrayValue.values.at(-1).mapValue.fields.current7={nullValue:'NULL_VALUE'};
@@ -131,6 +140,8 @@ try{
   capacityDoc=makeCapacityDoc(60,MAX_ENCODED_PLANNING_DIGEST_BYTES+500);
   const rows=value(capacityDoc.fields.pages);rows[index]=foreign;capacityDoc.fields.pages=field(rows);
   const unknown=structuredClone(capacityDoc);
+  const malformed=describePlanningDigestCapacity(capacityDoc.fields);
+  assert.equal(malformed.knownAnalyticsShape,false);assert.equal(malformed.unknownPageRows,1);assert.equal(malformed.floorEncodedBytes,null);
   assert.equal(fitEncodedPlanningDigestPages(capacityDoc.fields),null);
   await assert.rejects(capacityWriter({siteId:site.id,receipts:[a]}),/capacity; no write/);
   assert.deepEqual(capacityDoc,unknown);assert.equal(capacityCounts.save,1);

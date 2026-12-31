@@ -40,25 +40,50 @@ function isSelectedAnalyticsPage(x:unknown):boolean{
   });
 }
 
+function planningPageSelection(fields:Record<string,unknown>){
+  const values=array(fields.pages),count=fields.selectedCount,policy=fields.policy;
+  const contract=obj(policy)&&obj(policy.mapValue)&&obj(policy.mapValue.fields)?policy.mapValue.fields:null;
+  const selectedCountMatches=values!==null&&single(count,'integerValue')&&(count as any).integerValue===String(values.length);
+  const knownPolicy=!!contract&&contract.purpose?.stringValue==='article_driven_issue_planning'&&
+    contract.overwriteLatestOnly?.booleanValue===true&&contract.durableAnalyticsRecord?.stringValue==='one_site_digest_only'&&
+    contract.durableUrlAnalytics?.booleanValue===false&&contract.maxPages?.integerValue==='60';
+  const unknownPageRows=values?.filter(v=>!isSelectedAnalyticsPage(v)).length??null;
+  const knownAnalyticsShape=values!==null&&values.length<=60&&selectedCountMatches&&knownPolicy&&unknownPageRows===0;
+  return {values,selectedCountMatches,knownPolicy,unknownPageRows,knownAnalyticsShape};
+}
+const pagePatch=(values:unknown[],n:number):PlanningPageCompaction=>({pages:{arrayValue:{values:values.slice(0,n)}},selectedCount:{integerValue:String(n)}});
+
 export function fitEncodedPlanningDigestPages(fields:Record<string,unknown>):{analyticsPatch?:PlanningPageCompaction}|null{
   if(encodedPlanningDigestBytes(fields)<=MAX_ENCODED_PLANNING_DIGEST_BYTES)return {};
-  const pages=fields.pages,count=fields.selectedCount,policy=fields.policy;
   // Only the known analytics selection may be shortened. Never normalize,
   // delete or re-encode other fields, including private editorial evidence.
-  if(!obj(pages)||Object.keys(pages).length!==1||!obj(pages.arrayValue)||
-    Object.keys(pages.arrayValue).length!==1||!Array.isArray(pages.arrayValue.values)||
-    !obj(count)||Object.keys(count).length!==1||
-    !obj(policy)||!obj(policy.mapValue)||!obj(policy.mapValue.fields))return null;
-  const values=pages.arrayValue.values,contract=policy.mapValue.fields;
-  if(values.length<=10||values.length>60||!values.every(isSelectedAnalyticsPage)||count.integerValue!==String(values.length)||
-    contract.purpose?.stringValue!=='article_driven_issue_planning'||
-    contract.overwriteLatestOnly?.booleanValue!==true||
-    contract.durableAnalyticsRecord?.stringValue!=='one_site_digest_only'||
-    contract.durableUrlAnalytics?.booleanValue!==false||
-    contract.maxPages?.integerValue!=='60')return null;
+  const {values,knownAnalyticsShape}=planningPageSelection(fields);
+  if(!knownAnalyticsShape||!values||values.length<=10)return null;
   for(let n=values.length-1;n>=10;n--){
-    const analyticsPatch={pages:{arrayValue:{values:values.slice(0,n)}},selectedCount:{integerValue:String(n)}};
+    const analyticsPatch=pagePatch(values,n);
     if(encodedPlanningDigestBytes({...fields,...analyticsPatch})<=MAX_ENCODED_PLANNING_DIGEST_BYTES)return {analyticsPatch};
   }
   return null;
+}
+
+const entryBytes=(fields:Record<string,unknown>,key:string)=>Object.hasOwn(fields,key)?Buffer.byteLength(JSON.stringify({[key]:fields[key]}),'utf8')-2:0;
+
+/** Existing exact digest GET only. Numeric sizes and structural booleans,
+ * never field contents, URL, private key names, or ownership proof. Buckets
+ * partition the same encoded JSON, with delimiters counted in the residuals. */
+export function describePlanningDigestCapacity(fields:Record<string,unknown>){
+  const encodedBytes=encodedPlanningDigestBytes(fields),selection=planningPageSelection(fields);
+  const {values,selectedCountMatches,knownPolicy,unknownPageRows,knownAnalyticsShape}=selection;
+  const floorEncodedBytes=knownAnalyticsShape&&values?
+    (values.length<=10?encodedBytes:encodedPlanningDigestBytes({...fields,...pagePatch(values,10)})):null;
+  const triageFields=map(fields.editorialTriage)??{},triageBytes=entryBytes(fields,'editorialTriage');
+  const queueBytes=entryBytes(triageFields,'queue'),visitsBytes=entryBytes(triageFields,'visits');
+  const signedOverlayBytes=entryBytes(triageFields,'signedPublicScope')+entryBytes(triageFields,'signedPublicObservations');
+  const legacyOverlayBytes=entryBytes(triageFields,'legacyPublicObservations');
+  const pagesBytes=entryBytes(fields,'pages'),selectedCountBytes=entryBytes(fields,'selectedCount');
+  return {encodedBytes,limitBytes:MAX_ENCODED_PLANNING_DIGEST_BYTES,pageCount:values?.length??null,
+    selectedCountMatches,knownPolicy,unknownPageRows,knownAnalyticsShape,floorEncodedBytes,
+    buckets:{pagesBytes,selectedCountBytes,queueBytes,visitsBytes,signedOverlayBytes,legacyOverlayBytes,
+      triageOtherBytes:triageBytes-queueBytes-visitsBytes-signedOverlayBytes-legacyOverlayBytes,
+      otherFieldsBytes:encodedBytes-pagesBytes-selectedCountBytes-triageBytes}};
 }

@@ -1,4 +1,5 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
+import { describePlanningDigestCapacity } from './seo-planning-digest-capacity.js';
 import { createHash } from 'node:crypto';
 import { settleEditorialScope } from './editorial-scope-deadline.js';
 import { z } from 'zod';
@@ -77,6 +78,11 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
     const doc = scopeSignal?await firestoreEditorialScopeRead(path,undefined,scopeSignal):await firestore(path);
     readingDigest=false;trace('digest_decode');
     const digest = decode(doc);
+    // The same existing exact document read supplies the encoded byte budget,
+    // even for private fields excluded from decode(). Never return contents.
+    if(digest.siteId===siteId&&doc?.fields&&doc.name===firestoreDocumentNameFor(routeFirestoreRequest(path),path.slice(1))){
+      try{digest.editorialDigestCapacity=describePlanningDigestCapacity(doc.fields);}catch{/* diagnostic unavailable; ordinary GET unchanged */}
+    }
     if (digest.editorialTriage) {
       const triage = digest.editorialTriage;
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
