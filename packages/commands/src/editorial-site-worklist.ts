@@ -353,6 +353,44 @@ function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:stri
   return evidence.keys;
 }
 
+// Historical public-body verification could mark a completed Task verified without
+// a provider deployment commit. Its already-known canonical target must stay
+// held; it is not release evidence and must not poison unrelated ownership.
+function knownCompletedBodyOnlyHold(t:any,site:Scope,now:number):boolean {
+  const v=t.deploymentVerification,h=t.deliveryHandoff,cp=t.gitOperationCheckpoint;
+  const sha=(x:unknown)=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x);
+  const at=(x:unknown):x is string=>canonicalObservationDate(x)&&Date.parse(x)<=now;
+  if(t.status!=='completed'||t.siteId!==site.id||!site.repository||t.repo!==site.repository||
+    t.targetUrls.length!==1||t.executionClaim!==null||!sha(t.resultCommitSha)||!at(t.completedAt)||
+    !Array.isArray(t.articleIds)||t.articleIds.length!==0||!Array.isArray(t.acceptanceChecks)||t.acceptanceChecks.length!==0||
+    !correctionExactKeys(v,['status','checkedAt','productionUrl','deployedCommitSha','detail'])||
+    v.status!=='verified'||v.deployedCommitSha!==null||!at(v.checkedAt)||v.productionUrl!==t.targetUrls[0]||
+    typeof v.detail!=='string'||!v.detail.trim()||hasRecordedSeoTaskRefusal(t))return false;
+  try{
+    const u=new URL(t.targetUrls[0]),origin=new URL(site.productionUrl).origin;
+    if(u.href!==t.targetUrls[0]||u.protocol!=='https:'||u.origin!==origin||u.username||u.password||
+      u.search||u.hash||/[?#%]/.test(t.targetUrls[0])||u.pathname.includes('//'))return false;
+  }catch{return false;}
+  if(!t.history.length||!t.history.every((x:any,i:number)=>correctionExactKeys(x,['event','at','actor','detail'])&&
+    at(x.at)&&(i===0||Date.parse(x.at)>=Date.parse(t.history[i-1].at))&&
+    typeof x.actor==='string'&&!!x.actor.trim()&&typeof x.detail==='string'&&!!x.detail.trim()))return false;
+  const events=t.history.map((x:any)=>x.event).join('|');
+  if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber']))return false;
+  if(cp===null&&events==='ready|worker_claimed|public_version_editorial_pass_no_content_change|public_body_reclassified_without_git_change')
+    return h.state==='none'&&h.validationSummary===''&&h.lastError===''&&
+      ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].every(k=>h[k]===null)&&
+      t.history[3].at===t.completedAt;
+  return events==='ready|worker_claimed|git_operation_started|worker_git_handoff_intent|direct_repository_batch_merged|verified_public_article_body'&&
+    correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])&&
+    cp.phase==='handed_off'&&cp.transport==='prepared'&&typeof cp.runId==='string'&&!!cp.runId.trim()&&
+    typeof cp.branch==='string'&&cp.branch.startsWith('seo/')&&sha(cp.baseSha)&&sha(cp.headSha)&&
+    Array.isArray(cp.paths)&&cp.paths.length>0&&cp.paths.every((p:unknown)=>typeof p==='string'&&!!p.trim())&&
+    typeof cp.detail==='string'&&at(cp.updatedAt)&&h.state==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
+    Number.isSafeInteger(h.prNumber)&&h.prNumber>0&&h.prUrl==='https://github.com/'+site.repository+'/pull/'+h.prNumber&&
+    h.lastError===''&&typeof h.validationSummary==='string'&&at(h.handedOffAt)&&at(h.updatedAt)&&
+    t.history[4].at===t.completedAt&&Date.parse(t.completedAt)<=Date.parse(v.checkedAt);
+}
+
 // Shared exact target and receipt validator. In a complete daily cohort require
 // the registered repository too; local legacy worklist keeps its conservative
 // known-target quarantine semantics.
@@ -400,7 +438,7 @@ function taskEvidence(t:any,site:Scope,now:number,strictRepo:boolean,reviewedVer
     try {
       validateVerifiedReleaseTasks([t],now);
       if(strictRepo)scopedKey(t.deploymentVerification.productionUrl,origin);
-    }catch{return quarantine();}
+    }catch{return !strictRepo&&knownCompletedBodyOnlyHold(t,site,now)?quarantine(true):quarantine();}
     const noEditMarker=t.deploymentVerification.noEditPublicationBinding!=null;
     // A new internal marker is never an ordinary caller audit receipt. Until
     // the exact routed physical proof is established, retain known-target
