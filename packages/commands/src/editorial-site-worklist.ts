@@ -923,6 +923,34 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         });
         const exactProjection=!Object.hasOwn(rawFields,'id')&&Object.keys(rawFields).length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
           EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.every(k=>Object.hasOwn(rawFields,k)&&validField(rawFields[k]));
+        // Old completed delivery controllers used seo/<uuid-prefix>-<slug>
+        // with a write-ahead, branch readback and PR/merge history. A trusted
+        // identity-only Pages binding may protect that one canonical target
+        // despite this historical naming/history. It may never release it.
+        const historicalIdentityHold=(()=>{
+          const v=t.deploymentVerification,h=t.deliveryHandoff;
+          if(local||!exactProjection||t.status!=='completed'||t.targetUrls.length!==1||
+            v?.status!=='verified'||v.legacyPagesAliasBinding?.mode!=='identity_only'||
+            t.executionClaim!==null||t.gitOperationCheckpoint!==null||h?.state!=='merged'||
+            !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(taskId)||
+            typeof h.branch!=='string'||!/^seo\/[a-f0-9]{8}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(h.branch)||
+            !h.branch.startsWith('seo/'+taskId.slice(0,8)+'-')||
+            !sha(h.baseSha)||!sha(h.headSha)||!sha(t.resultCommitSha)||
+            !Number.isSafeInteger(h.prNumber)||h.prNumber<=0)return false;
+          const events=['delivery_push_pending','delivery_handoff_ready','delivery_pr_opened','delivery_merged',
+            'deployment_verification_failed','later_production_descendant_verified'];
+          const indexes=events.map(event=>t.history.reduce((a:number[],x:any,i:number)=>x?.event===event?[...a,i]:a,[]));
+          if(indexes.some(a=>a.length!==1)||indexes.some((a,i)=>i>0&&a[0]<=indexes[i-1][0]))return false;
+          const [push,ready,opened,merged,failed,descendant]=indexes.map(a=>t.history[a[0]]?.detail);
+          // These are consistency checks on the old recorded Git delivery
+          // sequence, not a substitute for verifiedLegacyPagesTargets below.
+          return typeof push==='string'&&push.startsWith('Write-ahead before push. branch='+h.branch+' headSha='+h.headSha+' baseSha='+h.baseSha+'.')&&
+            typeof ready==='string'&&ready.startsWith('Remote '+h.branch+' HEAD '+h.headSha+' matches push_pending.')&&
+            opened==='PR #'+h.prNumber+' opened for '+h.branch+' -> main; waiting for CI.'&&
+            typeof merged==='string'&&merged.startsWith('PR #'+h.prNumber+' merged; default-branch resultCommitSha='+t.resultCommitSha+'.')&&
+            failed==='Exact Cloudflare deployment for result commit '+t.resultCommitSha.slice(0,8)+' was skipped by [CF-Pages-Skip].'&&
+            descendant==='Verified GitHub ancestry and Cloudflare production descendant; target HTTP/body/canonical still pending.';
+        })();
         const cleanShape=(allowBoundLegacy=false)=>{
           const nonempty=(v:unknown)=>typeof v==='string'&&!!v.trim();
           const timestamp=(v:unknown):v is string=>canonicalObservationDate(v)||
@@ -950,7 +978,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
           if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
             !handoffStates.has(h.state)||typeof h.validationSummary!=='string'||typeof h.lastError!=='string'||
             !(h.updatedAt===null||date(h.updatedAt))||!(h.handedOffAt===null||date(h.handedOffAt))||
-            !(h.baseSha===null||sha(h.baseSha))||!(h.headSha===null||sha(h.headSha))||!(h.branch===null||h.branch==='seo/'+taskId)||
+            !(h.baseSha===null||sha(h.baseSha))||!(h.headSha===null||sha(h.headSha))||!(h.branch===null||h.branch==='seo/'+taskId||allowBoundLegacy&&historicalIdentityHold)||
             !(h.prNumber===null&&h.prUrl===null||Number.isSafeInteger(h.prNumber)&&h.prNumber>0&&h.prUrl==='https://github.com/'+site.repository+'/pull/'+h.prNumber)||
             (h.state==='none'&&(h.validationSummary!==''||h.lastError!==''||
               ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)))||
@@ -969,8 +997,9 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         if(!local&&exactProjection&&t.status==='completed'&&t.deploymentVerification?.legacyPagesAliasBinding&&
           cleanShape(true)&&t.acceptanceChecks.length===0&&
           (t.deliveryHandoff.state!=='merged'||t.deliveryHandoff.lastError==='')&&!hasRecordedSeoTaskRefusal(t)&&!['refused','review_required'].includes(t.gitOperationCheckpoint?.phase)&&
-          t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)&&!isReservedMergedRecoveryEvent(ev.event)&&
-            !/refus|denied|reject|review_required/i.test(ev.event)))try{
+          t.history.every((ev:any)=>(verifiedCompletionEvents.has(ev.event)||historicalIdentityHold&&
+            ['delivery_handoff_ready','deployment_verification_failed','later_production_descendant_verified'].includes(ev.event))&&
+            !isReservedMergedRecoveryEvent(ev.event)&&!/refus|denied|reject|review_required/i.test(ev.event)))try{
           const bound=verifiedLegacyPagesTargets(t,site.id,site.repository!,site.productionUrl,now);
           const source=t.targetUrls as string[],targets=source.map(u=>bound.targets.get(u));
           // The established verifier binds raw path identity one-to-one. For
