@@ -1013,11 +1013,18 @@ try {
   assert.equal(exactUrl.changeAllowed,false);
   assert.equal(exactUrl.activeOptimization?.id,'opt-a');
   assert.equal((await optimizationContext({siteId:'site-a'})).changeAllowed,false,'Site summary still shows pending aggregate');
+  const beforeUnmappedPolicy = { articles: articleRegistryQueries, events: optimizationEventQueryCount, docs: docs.size };
   const otherUrl = await optimizationContext({siteId:'site-a',targetUrl:'https://example.com/independent-fact-repair/'});
   assert.equal(otherUrl.scope,'unregistered_url');
   assert.equal(otherUrl.articleId,null);
   assert.equal(otherUrl.changeAllowed,true,'Unrelated URL must not inherit the known article cooldown');
   assert.deepEqual(otherUrl.latestMetrics,{gsc:null,ga4:null},'Unmapped article must not borrow site metrics');
+  assert.equal(otherUrl.articleTrackingAvailable,false);
+  assert.equal(articleRegistryQueries,beforeUnmappedPolicy.articles+1);
+  assert.equal(optimizationEventQueryCount,beforeUnmappedPolicy.events+1);
+  assert.equal(docs.size,beforeUnmappedPolicy.docs,'Unmapped URL eligibility must not register an article or experiment');
+  assert.match(otherUrl.policy.note,/not edit authority.*reader-value content revision.*already published URL.*exact current public canonical.*current default-branch source path.*complete current Task\/PR ownership scope.*no competing owner, active claim by another run, unresolved delivery, refusal, cooldown, stale, ambiguous or conflicting evidence/);
+  assert.match(otherUrl.policy.note,/not authority for a new URL, strategy change, metadata registration, fabricated metrics, analytics experiment or refusal bypass.*formal Clef.*unknown scope or orphan pending optimization stays blocked/);
   await assert.rejects(optimizationContext({siteId:'site-a',targetUrl:'https://other.example/article-a'}),/registered site origin/);
   await assert.rejects(optimizationContext({siteId:'site-a',articleId:'article-a',targetUrl:'https://example.com/article-a'}),/not both/);
   // Existing pending event without a resolvable URL must keep unmapped work blocked.
@@ -1247,7 +1254,8 @@ try {
   assert.ok(firestorePointReads.some(p => p.includes('seoPortfolioPolicies/')));
   assert.equal(agentPolicy.structuredContent.recovery.sitesOmitted, true);
   assert.equal(agentPolicy.structuredContent.recovery.macroPolicyRevision, 1);
-  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.5');
+  assert.equal(agentPolicy.structuredContent.policyVersion, '1.34.6');
+  assert.ok(agentPolicy.structuredContent.instructions.some((s:string)=>s.startsWith('For URL-specific work')&&s.includes(otherUrl.policy.note)));
   assert.ok(agentPolicy.structuredContent.instructions.some((s: string) => s.startsWith('CONTINUOUS IMPROVEMENT LOOP:')));
   assert.match(agentPolicy.structuredContent.acquisitionReview.requiredDiagnosis, /previous 28d/);
   assert.match(agentPolicy.structuredContent.acquisitionReview.scopeBoundary, /cannot own social/);
@@ -1384,7 +1392,8 @@ try {
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /repository batch/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /Direct-Repo-Batch: v1/);
   assert.match(JSON.stringify(executorPolicy.structuredContent.instructions), /editorial_quality_check/);
-  assert.equal(executorPolicy.structuredContent.policyVersion, '1.34.5');
+  assert.equal(executorPolicy.structuredContent.policyVersion, '1.34.6');
+  assert.ok(executorPolicy.structuredContent.instructions.some((s:string)=>s.startsWith('For already planned unregistered URL work')&&s.includes(otherUrl.policy.note)));
   assert.ok(executorPolicy.structuredContent.instructions.some((s: string) => s.startsWith('FINAL ARTIFACT CLEF COVERAGE:') && s.includes('unavailable is not passed')));
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /Central Keywords GitHub Actions/);
   assert.match(executorPolicy.structuredContent.runContract.deliveryDefault, /branch cleanup/);

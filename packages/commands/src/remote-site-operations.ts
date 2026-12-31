@@ -16,6 +16,7 @@ import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from './edit
 import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
 import type { SeoPortfolioPolicyRecord } from './seo-portfolio-policy.js';
+import { SEO_UNREGISTERED_URL_REVISION_POLICY } from './seo-agent-policy.js';
 
 const entityId = z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/);
 const note = z.string().max(4000);
@@ -1901,7 +1902,7 @@ export async function optimizationContext(input: unknown) {
         latestMetrics: { gsc: null, ga4: null }, metricSnapshots: [], optimizationEvents: unresolved.slice(0, args.eventLimit),
         servedFrom: 'exact_url_registry_check' as const,
         policy: { oneImplementedChangePerArticle: true, defaultEvaluationWaitDays: 14,
-          note: 'No registered article identity. Only independently evidenced factual/technical repair may proceed when changeAllowed=true, subject to all other task, scope and quality gates. Not an analytics experiment or permission to register metadata. Unknown/orphan pending targets block this decision.' }
+          note: SEO_UNREGISTERED_URL_REVISION_POLICY }
       };
     }
   }
