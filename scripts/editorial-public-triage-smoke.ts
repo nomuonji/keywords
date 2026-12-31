@@ -2129,6 +2129,76 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   console.log('Kokeniwa JP/EN blogs and JP fan details exact head font fallback: full-body identity preserved; foreign, body/unknown noscript and prior canonical guards remain closed');
 }
 
+// Actual EN English sentence structure quiz has an exact duplicate no-JS
+// answer per question. This is not a general body noscript exemption.
+{
+  const o='https://en.kokeniwa.net', u=o+'/blog/english-sentence-structure/';
+  const href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+  const font='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">\n<noscript><link rel="stylesheet" href="'+href+'"></noscript>';
+  const quiz=(answer:string,reason:string,number=1)=>'<div class="quiz" data-quiz data-answer="1"><h3>問題 '+number+'</h3><p class="sentence-en" lang="en">The notes were missing.</p><p class="question-ja">主節の動詞を選ぶ。</p><ul class="choices"><li><button type="button" class="choice" data-index="0"><span class="marker">A</span><span class="label">other A</span></button></li><li><button type="button" class="choice" data-index="1"><span class="marker">B</span><span class="label">'+answer+'</span></button></li><li><button type="button" class="choice" data-index="2"><span class="marker">C</span><span class="label">other C</span></button></li></ul><p class="verdict" role="status"></p><div class="answer-panel"><p>正解　'+answer+'</p><p>'+reason+'</p></div><noscript><details><summary>解答と理由</summary><p>'+answer+'　'+reason+'</p></details></noscript></div>';
+  const qs=[quiz('were','主節は The files were incomplete です。that the assistant copied は files を限定します。'),quiz('claim の内容','that 節は主張の内容を表します。',2),quiz('did publish','Only after の倒置と助動詞を確認します。',3),quiz('were','主節は The notes were missing です。',4)];
+  const make=(body=qs.join(''),url=u,head=font)=>'<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8"><link rel="canonical" href="'+url+'">'+head+'</head><body class="site-inner" data-section="moss"><main tabindex="-1" id="main" class="container container-wide"><article class="topic-reading ke-article"><div class="ke-article-grid"><div class="article-body"><p>'+sample+'</p><section aria-labelledby="structure-practice"><h2 id="structure-practice">英文の構造を見分ける練習</h2><p>本文の例を使う。</p>'+body+'</section></div></div></article></main></body></html>';
+  const html=make(), v1=finalDraftSample(u,o,html),v3=finalDraftSample(u,o,html,'full-article-if-fits-v3');
+  assert.equal(exactScopeCanonical(html,u),true);
+  assert.equal(signedPublicHtmlIdentity(html,u,null),true);
+  assert.ok(v1&&v3);assert.equal(v3.fullSha,v1.fullSha);assert.equal(v3.excerptSha,v3.fullSha);
+  // This counterfactual is a test of extractor parity, never a score or a
+  // transformed production witness. The visible answers remain unchanged.
+  const withoutBodyDuplicates=make(qs.join('').replace(/<noscript>[\s\S]*?<\/noscript>/g,''));
+  assert.deepEqual(v1,finalDraftSample(u,o,withoutBodyDuplicates));
+  assert.deepEqual(v3,finalDraftSample(u,o,withoutBodyDuplicates,'full-article-if-fits-v3'));
+  assert.ok(v3.excerpt.includes('正解 were 主節は The files were incomplete です。')&&v3.excerpt.includes('正解 did publish Only after の倒置と助動詞を確認します。'));
+  const newGenuine=make([quiz('were','新しい例文の読み方を説明します。'),...qs.slice(1)].join(''));
+  assert.ok(finalDraftSample(u,o,newGenuine,'full-article-if-fits-v3'));
+  const bad=[
+    make(qs.join('').replace('<p>were　主節は','<p>was　主節は')),
+    make(qs.join('').replace('<p>were　主節は','<p>secret@example.invalid　主節は')),
+    make(qs.join('').replace('<p>were　主節は','<p><img src="/unsafe.png">were　主節は')),
+    make(qs.join('').replace('<details>','<details open>')),
+    make(qs.join('').replace('<div class="answer-panel">','<div class="answer-panel" hidden>')),
+    make(qs.join('').replace('<div class="answer-panel">','<div class="answer-panel" aria-hidden="true">')),
+    make(qs.join('').replace('正解　were','正解　<span>were</span>')),
+    make(qs.join('').replace('<noscript>','<noscript data-extra="x">')),
+    make(qs.join('').replace('</noscript></div>','</noscript><p>unexpected</p></div>')),
+    make(qs.join('')+'<noscript><p>extra</p></noscript>'),
+    make(qs.join('').repeat(3)),
+    make(qs.join(''),u,font.replace('<noscript>','<noscript hidden>')),
+    ...['hidden','aria-hidden="true"','inert','style="display:none"','style="visibility:hidden"'].flatMap(attr=>[
+      html.replace('<html lang="ja">','<html lang="ja" '+attr+'>'),
+      html.replace('<body class="site-inner" data-section="moss">','<body class="site-inner" data-section="moss" '+attr+'>'),
+      html.replace('<main tabindex="-1"','<main '+attr+' tabindex="-1"'),
+      html.replace('<h3>問題 1</h3>','<h3 '+attr+'>問題 1</h3>'),
+      html.replace('<p class="sentence-en"','<p '+attr+' class="sentence-en"'),
+      html.replace('<p class="question-ja"','<p '+attr+' class="question-ja"'),
+      html.replace('<ul class="choices">','<ul class="choices" '+attr+'>'),
+      html.replace('<li><button','<li '+attr+'><button'),
+      html.replace('<button type="button"','<button '+attr+' type="button"'),
+      html.replace('<span class="label">','<span class="label" '+attr+'>'),
+      html.replace('<p class="verdict"','<p '+attr+' class="verdict"')
+    ]),
+    html.replace('data-answer="1"','data-answer="0"'),
+    html.replace('<p class="verdict" role="status"></p>','<p class="verdict" role="status">unexpected</p>'),
+    html.replace('<h3>問題 1</h3>','<h3><b>問題 1</b></h3>'),
+    html.replace('class="article-body"','class="article-body" hidden'),
+    html.replace('aria-labelledby="structure-practice"','aria-labelledby="different-practice"'),
+    make(qs.join(''),u,font+'<link rel="canonical" href="'+u+'">'),
+    make(qs.join(''),u,font+'<base href="https://other.invalid/">'),
+    make(qs.join(''),u,font+'<meta http-equiv="refresh" content="0;url=https://other.invalid/">')
+  ];
+  for(const h of bad){assert.equal(exactScopeCanonical(h,u),false,h.slice(0,250));assert.equal(signedPublicHtmlIdentity(h,u,null),false);assert.equal(finalDraftSample(u,o,h,'full-article-if-fits-v3'),null);}
+  for(const foreign of [o+'/blog/other/', 'https://ja.kokeniwa.net/blog/english-sentence-structure/', 'https://en.kokeniwa.net.evil.invalid/blog/english-sentence-structure/']){
+    const h=make(qs.join(''),foreign);assert.equal(exactScopeCanonical(h,foreign),false);assert.equal(signedPublicHtmlIdentity(h,foreign,null),false);
+  }
+  const noindex=make(qs.join(''),u,font+'<meta name="robots" content="noindex">');
+  assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
+  // Mirrored content is ordinary scored text, so existing privacy rejection
+  // must still reject it even with a structurally valid duplicate.
+  const pii=make([quiz('were','Contact: private@example.invalid'),...qs.slice(1)].join(''));
+  assert.equal(finalDraftSample(u,o,pii,'full-article-if-fits-v3'),null);
+  console.log('Kokeniwa EN exact quiz no-JS duplicate: visible answers preserved, strict body/canonical/privacy negative cases');
+}
+
+
 // Reduced from the actual #63 public Kokeniwa Japanese source (article
 // markup is exact; unrelated site shell omitted). The historical grid/body
 // SHA is not the official V3 SHA; both must stay distinct.
