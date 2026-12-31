@@ -1133,3 +1133,60 @@ import { CLEF_REPAIR_RUBRIC, prepareEditorialQueueEvidence } from '../packages/c
  assert.deepEqual(rotateSites(roster,20814).map(s=>s.id).sort(),roster.map(s=>s.id).sort());
  console.log('exact four owned Pages origins: reject previews/lookalikes/cross-origin/private URLs, restore four native slots, 200 cap/roster parity PASS');
 }
+
+ // Old body-only verification is not a release receipt. It may retain exact
+ // same-origin ownership without hiding an unrelated ordinary candidate.
+{
+ const site='edutoy',repo='nomuonji/educational-toys',origin='https://edutoy.antonbase.com/';
+ const urls=['toys/old-delivered/','toys/old-no-edit/','toys/independent/'].map(p=>origin+p);
+ const capturedAt='2026-12-22T11:00:00.000Z',seen='2026-12-22T10:00:00.000Z',time='2026-12-22T12:00:00.000Z',clock=Date.parse(time);
+ const sha='a'.repeat(64),head='1'.repeat(40),base='2'.repeat(40),merge='3'.repeat(40);
+ const parent='projects/fixture/databases/(default)/documents/seoTasks/',branch='seo/body-only-merged';
+ const delivery={state:'none',validationSummary:'',lastError:'',updatedAt:null,handedOffAt:null,baseSha:null,headSha:null,branch:null,prUrl:null,prNumber:null};
+ const verification={status:'verified',checkedAt:seen,productionUrl:urls[0],deployedCommitSha:null,detail:'Existing public body matched; deployment commit unknown.'};
+ const history=(events:string[])=>events.map(event=>({event,at:seen,actor:'fixture',detail:'observed'}));
+ const common={siteId:site,repo,status:'completed',resultCommitSha:merge,completedAt:seen,executionClaim:null,acceptanceChecks:[],articleIds:[]};
+ const edited={...common,targetUrls:[urls[0]],deploymentVerification:verification,
+   gitOperationCheckpoint:{phase:'handed_off',runId:'observed',transport:'prepared',branch,baseSha:base,headSha:head,paths:['src/data/toys.yaml'],detail:'observed',updatedAt:seen},
+   deliveryHandoff:{...delivery,state:'merged',validationSummary:'observed',updatedAt:seen,handedOffAt:seen,baseSha:base,headSha:head,branch,prUrl:'https://github.com/'+repo+'/pull/33',prNumber:33},
+   history:history(['ready','worker_claimed','git_operation_started','worker_git_handoff_intent','direct_repository_batch_merged','verified_public_article_body'])};
+ const noEdit={...common,targetUrls:[urls[1]],deploymentVerification:{...verification,productionUrl:urls[1]},gitOperationCheckpoint:null,deliveryHandoff:delivery,
+   history:history(['ready','worker_claimed','public_version_editorial_pass_no_content_change','public_body_reclassified_without_git_change'])};
+ const raw:any={status:'sampled',inventoryCount:3,capturedAt,queue:urls.map(url=>({url,observedAt:seen,excerptSha:sha,valueRisk:.2,claimRisk:.1})),
+   visits:urls.map(url=>({key:canonicalKey(url),at:seen,scoredAt:seen,fullSha:sha,excerptSha:sha,valueRisk:.2,claimRisk:.1,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:capturedAt}})),
+   queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',capturedAt,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+ const doc=(t:any,id:string)=>({document:{name:parent+id,fields:Object.fromEntries(Object.entries(t).map(([k,v])=>[k,field(v)]))},readTime:time});
+ const before=JSON.stringify(raw);let calls=0;
+ const check=async(a:any=edited,b:any=noEdit,proved=true)=>{
+   const n=calls;const r:any=await siteEditorialWorklist(site,origin,raw,async()=>{calls++;return [doc(a,'body-only-merged'),doc(b,'body-only-no-edit')];},clock,repo,async()=>null,names=>proved&&names.every(x=>x.startsWith(parent)));
+   assert.equal(calls,n+1);assert.equal(JSON.stringify(raw),before);return r;
+ };
+ for(const t of [edited,noEdit])assert.throws(()=>validateVerifiedReleaseTasks([t],clock),/verified_release_lookup_invalid_receipt/);
+ const held=await check();
+ assert.equal(held.taskOwnershipDiagnostic,undefined);assert.equal(held.taskOwnershipSnapshot.taskCount,2);
+ assert.deepEqual(held.activeReviewQueue.map((x:any)=>x.url),[urls[2]]);
+ assert.equal(held.scopedRepairQueue.counts.held,2);assert.equal(held.sameTaskReclaimHints,undefined);
+ for(const row of held.taskOwnershipSnapshot.rows){assert.equal(row.heldTargets,true);assert.equal(row.protectedScope,true);assert.equal(row.priorOperationUnresolved,true);assert.equal(row.requiresPathProof,true);}
+ const bads=[
+   {...edited,status:'in_progress'},{...edited,executionClaim:{runId:'other'}},{...edited,repo:'nomuonji/other'},
+   {...edited,history:[...edited.history,...history(['worker_refused'])]},
+   {...edited,history:[...edited.history,...history(['unknown_write'])]},
+   {...edited,history:history(['ready|worker_claimed','git_operation_started','worker_git_handoff_intent','direct_repository_batch_merged','verified_public_article_body'])},
+   {...edited,deploymentVerification:{...verification,checkedAt:'2026-12-22T10:00:01.000Z'}},
+   {...edited,targetUrls:[urls[0],urls[2]]},{...edited,resultCommitSha:'unknown'},
+   {...edited,targetUrls:['https://foreign.example.invalid/toys/old-delivered/']},
+   {...edited,deploymentVerification:{...verification,deployedCommitSha:'malformed'}},
+   {...edited,deploymentVerification:{...verification,productionUrl:urls[1]}},
+   {...edited,deploymentVerification:{...verification,checkedAt:'2027-01-01T00:00:00.000Z'}},
+   {...edited,deploymentVerification:{...verification,unexpected:true}},
+   {...edited,gitOperationCheckpoint:{...edited.gitOperationCheckpoint,phase:'review_required'}},
+   {...edited,deliveryHandoff:{...edited.deliveryHandoff,headSha:base}},
+   {...edited,gitOperationCheckpoint:null},{...edited,articleIds:['unknown']},{...edited,acceptanceChecks:[{url:urls[0]}]},
+   {...edited,targetUrls:[origin+'toys/%6fld-delivered/'],deploymentVerification:{...verification,productionUrl:origin+'toys/%6fld-delivered/'}}
+ ];
+ for(const invalid of bads)assert.equal((await check(invalid)).taskOwnershipSnapshot,undefined);
+ for(const invalid of [{...noEdit,deliveryHandoff:{...delivery,lastError:'unknown'}},{...noEdit,history:history(['ready','worker_claimed','unknown','public_body_reclassified_without_git_change'])},{...noEdit,gitOperationCheckpoint:edited.gitOperationCheckpoint},{...noEdit,history:history(['ready|worker_claimed','public_version_editorial_pass_no_content_change','public_body_reclassified_without_git_change'])},{...noEdit,deploymentVerification:{...noEdit.deploymentVerification,checkedAt:'2026-12-22T10:00:01.000Z'}},{...noEdit,deploymentVerification:{...noEdit.deploymentVerification,checkedAt:'2026-12-22T09:59:59.000Z'}}])
+   assert.equal((await check(edited,invalid)).taskOwnershipSnapshot,undefined);
+ assert.equal((await check(edited,noEdit,false)).taskOwnershipSnapshot,undefined);
+ console.log('Body-only historical verification: two known protected targets; independent candidate retained; malformed/foreign/refused/active evidence fails closed.');
+}
