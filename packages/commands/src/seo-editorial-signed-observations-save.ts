@@ -215,10 +215,14 @@ export function createSignedPublicObservationsWriter(deps:WriterDeps){
     }
     renewals.add(p.receiptId);eligible.push(r);kinds.set(p.receiptId,prior.scopeKind);priorProofs.set(p.receiptId,prior.priorIdentitySha);continue;
    }
-   // An unscored URL is admissible only via the same complete current sitemap
-   // inventory as the ordinary daily task, fetched once per site batch.
-   // A partial/conflicting historic identity is never repaired by a score.
-   if(qs.length===0&&vs.length===0){
+   // First observations use the ordinary complete current sitemap. A pure
+   // renderer miss is not historical scoring evidence (same preimage rule as
+   // the existing current_sitemap overlay). Do not admit a prior release or
+   // an unknown routing witness through this previously empty-scope path.
+   const firstRouting=vs[0]?.routingObservation;
+   if(qs.length===0&&vs.length<=1&&
+    (firstRouting===undefined||obj(firstRouting)&&Object.keys(firstRouting).length===1&&stamp(firstRouting.inventorySeenAt)&&Date.parse(firstRouting.inventorySeenAt)<=started)&&
+    publicObservationOriginalScope({canonicalUrl:u,observedAt:new Date(started).toISOString(),scopeKind:'current_sitemap',priorIdentitySha:null},undefined,vs[0])){
     if(!await inCurrentInventory(u)){results.set(p.receiptId,result(r,'held','current_complete_inventory_membership_unverified'));continue;}
     if(allSamples.has(p.excerptSha)||prior?.receipt.payload.fullSha===p.fullSha){results.set(p.receiptId,result(r,'held','already_assessed_or_attempted_sample'));continue;}
     eligible.push(r);allSamples.add(p.excerptSha);kinds.set(p.receiptId,'current_sitemap');priorProofs.set(p.receiptId,null);continue;
