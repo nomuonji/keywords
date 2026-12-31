@@ -128,7 +128,7 @@ try {
   // SEO Manager context regression: acquisition choices must not be reduced to edit throughput.
   const { seoAgentContext } = await import('../packages/commands/src/seo-agent-policy.js');
   const manager = seoAgentContext({ role: 'planner' }) as any;
-  assert.equal(manager.policyVersion, '1.34.5');
+  assert.equal(manager.policyVersion, '1.34.6');
   // MCP bootstrap already supplies the live policy/recovery through its two
   // existing point reads (verified in site-operations-smoke). Ensure the
   // planner contract no longer mandates duplicate reads, but preserves
