@@ -315,7 +315,7 @@ function correctedWrongTarget(t:any,rawFields:Record<string,unknown>,site:Scope,
   return {paths,at:Date.parse(t.history[1].at)};
 }
 function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence}[],
-  site:Scope,now:number):string[]|null{
+  site:Scope,now:number):{name:string;keys:string[]}|null{
   const origin=new URL(site.productionUrl).origin;
   const matches=records.filter(({task:t})=>t.status==='completed'&&
     JSON.stringify(strictCorrectionPaths(t.targetUrls,origin,false))===JSON.stringify(candidate.paths));
@@ -350,7 +350,7 @@ function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:stri
     Date.parse(t.deploymentVerification.checkedAt)<Date.parse(t.completedAt)||
     evidence.keys.length!==candidate.paths.length||evidence.releases.size!==candidate.paths.length||
     evidence.keys.some(k=>!evidence.releases.has(k)||evidence.manual.has(k)||evidence.blocked.has(k)))return null;
-  return evidence.keys;
+  return {name,keys:evidence.keys};
 }
 
 // Historical public-body verification could mark a completed Task verified without
@@ -873,7 +873,7 @@ function verifiedDirectPostMergeCheckpoint(t:any,cp:any,h:any,date:(v:unknown)=>
   return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires)&&Number.isFinite(expiry)&&
     new Date(expiry).toISOString()===expires&&Number.isSafeInteger(leaseMinutes)&&leaseMinutes>=15&&leaseMinutes<=180&&expiry>Date.parse(t.completedAt);
 }
-function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number,aliasHold?:UnstartedAliasHold):OwnershipSnapshotBuild {
+function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceCapturedAt:string,taskReadTime:string,now:number,aliasHold?:UnstartedAliasHold,correctedForeignName?:string):OwnershipSnapshotBuild {
   const rowCount=checked.length+(aliasHold?1:0);
   if(!site.repository||!rowCount||rowCount>=EDITORIAL_SCOPE_TASK_LIMIT)return {reason:'scope_unconfirmed'};
   const origin=new URL(site.productionUrl).origin;
@@ -938,8 +938,12 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // target. All other foreign/alias/correction ambiguity omits the snapshot.
     let targetScope:OwnershipRow['targetScope']='same_origin';
     let boundLegacyTargets:string[]|undefined;
+    // The caller supplies this physical row only after the existing exact,
+    // same-query correction and replacement proof. It is a protected foreign
+    // cancellation, never a canonical alias or a release.
+    const correctedForeign=name===correctedForeignName&&!!correctedWrongTarget(t,rawFields,site,now);
     if(!t.targetUrls.every(exactUrl)){
-      if(t.articleIds.length!==0||evidence.keys.length!==0||!cancelledWrongTarget(t,site,origin,now)||++foreignCancelled>1){
+      if(t.articleIds.length!==0||evidence.keys.length!==0||!(cancelledWrongTarget(t,site,origin,now)||correctedForeign)||++foreignCancelled>1){
         // Diagnostic only: the private builder is called after the complete
         // routed parent check, and this physical ID passed ordinary identity.
         // Never reveal a foreign/legacy target, an unexpected projected field,
@@ -1158,7 +1162,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     }
     const recordedRefusal=hasRecordedSeoTaskRefusal(t);
     const priorDenialOrReview=recordedRefusal||cp?.phase==='review_required'||t.history.some((h:any)=>/refus|denied|safety_write_rejected|authorization_denied/i.test(h.event));
-    const heldTargets=!!boundLegacyTargets||evidence.blocked.size>0||evidence.manual.size>0;
+    const heldTargets=!!boundLegacyTargets||correctedForeign||evidence.blocked.size>0||evidence.manual.size>0;
     const typedHistory=t.history.length>0&&t.history.length<100&&t.history[0]?.event==='ready'&&t.history.every((ev:any,i:number)=>
       correctionExactKeys(ev,['event','at','actor','detail'])&&typeof ev.event==='string'&&!!ev.event.trim()&&
       date(ev.at)&&(i===0||Date.parse(ev.at)>=Date.parse(t.history[i-1].at))&&typeof ev.actor==='string'&&!!ev.actor.trim()&&typeof ev.detail==='string');
@@ -1455,7 +1459,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
     const site={id:siteId,repository,productionUrl:siteUrl}, evidenceTime=Math.min(Date.parse(readTime),Date.now());
-    let pendingAlias:Omit<UnstartedAliasHold,'target'>|null=null,verifiedAliasHold:UnstartedAliasHold|undefined,unprovenOther=false,wrongTarget:CorrectedWrongTarget|null=null;
+    let pendingAlias:Omit<UnstartedAliasHold,'target'>|null=null,verifiedAliasHold:UnstartedAliasHold|undefined,unprovenOther=false,wrongTarget:(CorrectedWrongTarget&{record:CheckedTask})|null=null;
+    let correctionOwnership:{foreign:CheckedTask;replacement:{name:string;keys:string[]}}|undefined;
     const checked:CheckedTask[]=[];
     for(const d of docs as any[]){
       reason='invalid_task_encoding';
@@ -1472,7 +1477,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
         const corrected=proveTaskParent&&correctedWrongTarget(t,d.fields,site,evidenceTime);
         if(corrected){
           if(wrongTarget||pendingAlias)return unavailable(reason,'legacy_candidate_multiple');
-          wrongTarget=corrected;continue;
+          wrongTarget={...corrected,record:{name:d.name,task:t,rawFields:d.fields,evidence:blank()}};continue;
         }
         const candidate=unstartedLegacyScopeTarget(t,d.fields,site,evidenceTime);
         if(!candidate.source)return unavailable(reason,'legacy_candidate_ineligible',candidate.failure);
@@ -1489,7 +1494,15 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       if(!proveTaskParent?.([...ids]))return unavailable(reason,'task_parent_unproven');
       const replacement=correctionReplacement(wrongTarget,checked,site,evidenceTime);
       if(!replacement)return unavailable(reason,'task_scope_unproven');
-      for(const k of replacement)if(scoredKeys.has(k))holds.add(k);
+      for(const k of replacement.keys)if(scoredKeys.has(k))holds.add(k);
+      // A legacy correction can still route known holds with absent optional
+      // fields, as before. Export full ownership only with the complete typed
+      // projection of both the old row and its already-proved replacement.
+      const fullProjection=(row:CheckedTask)=>Object.keys(row.rawFields).length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
+        EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.every(k=>Object.hasOwn(row.rawFields,k)&&validField(row.rawFields[k]));
+      const successor=checked.find(c=>c.name===replacement.name);
+      if(successor&&fullProjection(wrongTarget.record)&&fullProjection(successor))
+        correctionOwnership={foreign:wrongTarget.record,replacement};
     }
     if(pendingAlias){
       if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
@@ -1576,15 +1589,19 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // NOT a complete-owner count, even on an otherwise verified worklist.
     const validatedDocCount=resolveLiveAlias?checked.filter(c=>c.evidence.valid&&c.task.siteId===siteId&&c.task.repo===repository).length:0;
     try{
-      if(!wrongTarget&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&(reviewedRecoveryParent??proveTaskParent?.([...ids]))){
+      if((!wrongTarget||correctionOwnership)&&!unprovenOther&&(!pendingAlias||verifiedAliasHold)&&(correctionOwnership||
+        (reviewedRecoveryParent??proveTaskParent?.([...ids])))){
         // No reclaim hints across the alias exception, as before.
-        if(!pendingAlias)try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
+        if(!pendingAlias&&!wrongTarget)try{hints=sameTaskReclaimHints(checked,raw,site,evidenceTime,releases,holds);}catch{/* optional hint only */}
         // The same strict 13-field projection, complete parent and single
         // fresh identity-only hold; a legacy 10-field result is not enough.
         if(resolveLiveAlias){
-          if(checked.length+(verifiedAliasHold?1:0)!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
+          const projected=correctionOwnership?[...checked.map(row=>row.name===correctionOwnership!.replacement.name?
+            {...row,evidence:{...row.evidence,blocked:new Set([...row.evidence.blocked,...correctionOwnership!.replacement.keys])}}:row),
+            correctionOwnership.foreign]:checked;
+          if(projected.length+(verifiedAliasHold?1:0)!==docs.length)ownershipDiagnostic={reason:'scope_unconfirmed',validatedDocCount};
           else try{
-            const built=taskOwnershipSnapshot(checked,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold);
+            const built=taskOwnershipSnapshot(projected,site,raw.capturedAt,readTime,evidenceTime,verifiedAliasHold,correctionOwnership?.foreign.name);
             if('version' in built)ownership=built;
             else if(built.reason==='size_limit')ownershipDiagnostic={reason:'size_limit',validatedDocCount,byteCount:built.byteCount};
             else if(built.reason==='row_invalid')ownershipDiagnostic={reason:'row_invalid',validatedDocCount,rowDiagnostic:built.rowDiagnostic,

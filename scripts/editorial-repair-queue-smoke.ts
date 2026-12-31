@@ -712,6 +712,57 @@ for(const bad of [
   assert.deepEqual(correction.scopedRepairQueue?.counts,expected(1,2,1,2));
   const absentWrong=Object.fromEntries(Object.entries(oldWrong).filter(([k])=>!['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'].includes(k)));
   assert.deepEqual(await correctedLookup([row('wrong-target',absentWrong),row('verified-replacement',successor)],parentProof),correction);
+
+  // Complete typed correction can now return the full owner projection without
+  // changing routing, transferring ownership, or reclassifying the old URL.
+  const strictWrong={...oldWrong,articleIds:[]};
+  const strictSuccessor={...successor,articleIds:[]};
+  const strictRows=[row('wrong-target',strictWrong),row('verified-replacement',strictSuccessor)];
+  const strictCorrected:any=await correctedLookup(strictRows,parentProof);
+  assert.equal(strictCorrected.status,'site_tasks_verified');
+  assert.deepEqual(strictCorrected.scopedRepairQueue,correction.scopedRepairQueue);
+  assert.deepEqual(strictCorrected.activeReviewQueue,correction.activeReviewQueue);
+  assert.equal(strictCorrected.taskOwnershipSnapshot.taskCount,2);
+  assert.equal(strictCorrected.sameTaskReclaimHints,undefined);
+  assert.equal(strictCorrected.claimLeaseDiagnostic,undefined);
+  const original=strictCorrected.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='wrong-target');
+  const replacement=strictCorrected.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='verified-replacement');
+  assert.equal(original.targetScope,'explicit_cancelled_wrong_target');
+  assert.deepEqual(original.targetUrls,wrongTargets);
+  assert.equal(original.legacySourceTargets,undefined);
+  assert.equal(original.requiresIdentityProof,true);
+  assert.equal(replacement.targetScope,'same_origin');
+  assert.deepEqual(replacement.targetUrls,strictSuccessor.targetUrls);
+  for(const projected of [original,replacement]){
+    assert.equal(projected.protectedScope,true);assert.equal(projected.heldTargets,true);
+    assert.equal(projected.priorOperationUnresolved,true);assert.equal(projected.requiresPathProof,true);
+  }
+  // Retain a separate locally cancelled/refused, previously attempted row
+  // for the same canonical targets; it cannot be absorbed into the correction.
+  const refused={...strictSuccessor,status:'cancelled',completedAt:null,resultCommitSha:null,
+    history:[...strictSuccessor.history.slice(0,2),{event:'worker_operation_refused',at:stamp(-400),actor:'worker',detail:'refused'}],
+    gitOperationCheckpoint:{...strictSuccessor.gitOperationCheckpoint,branch:'seo/refused-owner'},
+    deliveryHandoff:{...strictSuccessor.deliveryHandoff,state:'push_pending',branch:'seo/refused-owner',prNumber:null,prUrl:null,lastError:'refused'},
+    deploymentVerification:{...legacy.deploymentVerification,productionUrl:strictSuccessor.targetUrls[0]}};
+  const strictWithRefusal:any=await correctedLookup([...strictRows,row('refused-owner',refused)],parentProof);
+  assert.equal(strictWithRefusal.taskOwnershipSnapshot.taskCount,3);
+  const refusedRow=strictWithRefusal.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='refused-owner');
+  assert.equal(refusedRow.recordedRefusal,true);assert.equal(refusedRow.priorOperationUnresolved,true);assert.equal(refusedRow.protectedScope,true);
+  assert.deepEqual(strictWithRefusal.activeReviewQueue,correction.activeReviewQueue);
+  for(const incomplete of [
+    [row('wrong-target',{...strictWrong,articleIds:['unknown']}),row('verified-replacement',strictSuccessor)],
+    [row('wrong-target',oldWrong),row('verified-replacement',strictSuccessor)],
+    [row('wrong-target',strictWrong),row('verified-replacement',successor)],
+    [row('wrong-target',{...strictWrong,id:'stored-id'}),row('verified-replacement',strictSuccessor)],
+    [row('wrong-target',strictWrong),row('verified-replacement',{...strictSuccessor,unprojectedField:true})],
+    [row('wrong-target',{...strictWrong,targetUrls:[wrongTargets[0],urls[4]]}),row('verified-replacement',strictSuccessor)],
+    [row('wrong-target',{...strictWrong,executionClaim:{runId:'active'}}),row('verified-replacement',strictSuccessor)],
+  ]){
+    const rejected:any=await correctedLookup(incomplete,parentProof);
+    assert.equal(rejected.taskOwnershipSnapshot,undefined);
+    assert.equal(rejected.sameTaskReclaimHints,undefined);
+  }
+  console.log('Strict corrected wrong-target ownership: foreign row and replacement remain held; refused owner unchanged, independent routing unchanged, incomplete proof rejected.');
   // Canonical correction never releases another owner, nor does the existence
   // of one earlier verified release authorize a different or ambiguous row.
   const other=await correctedLookup([...correctionRows,row('other-owner',{...task,targetUrls:[urls[0]]})],parentProof);
