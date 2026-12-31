@@ -305,6 +305,103 @@ function reclaimFreshAssignment(input:any,a:Assignment,dispatch:boolean):boolean
  }catch{return false;}
 }
 
+// Narrow administrative restart: the prior run was released without a
+// native attempt solely because exact URL tracking was missing. This is
+// separate from stale in_progress reclaim and historical native-miss replay.
+// The authorized local caller supplies actual retained connector objects and
+// complete attempt history. Server-assigned UTC on prior administrative CAS
+// is checked; do not invent an old client receivedAt where none was retained.
+function administrativeReceipt(e:any):any|null {
+ if(!reclaimExact(e,['request','rawResponse'])||e.rawResponse?.isError!==false||
+    !Array.isArray(e.rawResponse.content)||e.rawResponse.content.length!==1||e.rawResponse.content[0]?.type!=='text'||
+    typeof e.rawResponse.content[0].text!=='string'||!reclaimObject(e.rawResponse.structuredContent))return null;
+ try{return isDeepStrictEqual(JSON.parse(e.rawResponse.content[0].text),e.rawResponse.structuredContent)?e.rawResponse.structuredContent:null;}catch{return null;}
+}
+function administrativeFreshAssignment(input:any,a:Assignment,dispatch:boolean):boolean{
+ try{
+  const e=input?.normalAdministrativeHoldEvidence,t=input?.currentTask,v=input?.version,now=Date.now();
+  if(!reclaimExact(e,['initialClaim','release','before','claim','oldScope','registeredScope','priorAttemptsComplete','priorAttempts'])||
+     e.priorAttemptsComplete!==true||!Array.isArray(e.priorAttempts)||e.priorAttempts.length!==0||
+     !Array.isArray(input.normalPriorAttempts)||!v||!t)return false;
+  const old=administrativeReceipt(e.initialClaim),ready=administrativeReceipt(e.release),
+    before=reclaimReceipt(e.before,now),claimed=reclaimReceipt(e.claim,now),scope=reclaimReceipt(e.registeredScope,now);
+  const oldReq=e.initialClaim.request,releaseReq=e.release.request,newReq=e.claim.request,oldLease=old?.executionClaim,newLease=claimed?.executionClaim;
+  const oldStart=reclaimTime(oldLease?.claimedAt),oldEnd=reclaimTime(oldLease?.expiresAt),releasedAt=reclaimTime(ready?.updatedAt),
+    beforeAt=reclaimTime(e.before?.receivedAt),scopeAt=reclaimTime(e.registeredScope?.receivedAt),
+    newStart=reclaimTime(newLease?.claimedAt),newEnd=reclaimTime(newLease?.expiresAt),newAt=reclaimTime(e.claim?.receivedAt);
+  if(!old||!ready||!before||!claimed||!scope||!reclaimUnstarted(old)||!reclaimUnstarted(claimed)||
+     ready.status!=='ready'||ready.executionClaim!==null||!reclaimUnstarted({...ready,status:'in_progress'})||
+     before.recoveryRequired===true||!reclaimId(old.auditRunId)||!reclaimId(ready.runId)||!reclaimId(claimed.auditRunId)||
+     new Set([old.auditRunId,ready.runId,claimed.auditRunId]).size!==3||
+     ![old,ready,before,claimed,t].every(x=>x.id===v.taskId&&x.siteId===v.siteId&&x.repo===t.repo&&x.taskType==='revise'&&isDeepStrictEqual(x.targetUrls,[v.canonicalUrl]))||
+     ![old,ready,before,claimed].every(x=>Array.isArray(x.articleIds)&&x.articleIds.length===0)||
+     old.revision!==2||ready.revision!==3||before.revision!==3||claimed.revision!==4||
+     !reclaimExact(oldReq,['id','expectedRevision','actor','runId','leaseMinutes'])||oldReq.id!==v.taskId||oldReq.expectedRevision!==1||
+     !reclaimExact(oldLease,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||oldReq.actor!==oldLease.actor||oldReq.runId!==oldLease.runId||
+     oldLease.heartbeatAt!==oldLease.claimedAt||old.updatedAt!==oldLease.claimedAt||
+     !reclaimLeaseMinutes(oldStart,oldEnd)||oldReq.leaseMinutes!==(oldEnd-oldStart)/60000||
+     !reclaimId(oldLease.actor)||!reclaimId(oldLease.runId)||oldLease.runId.length<8||old.recoveryRequired!==false||
+     !reclaimExact(releaseReq,['id','expectedRevision','claimRunId','status','appendHistory','executionSummary'])||
+     releaseReq.id!==v.taskId||releaseReq.expectedRevision!==old.revision||releaseReq.claimRunId!==oldLease.runId||releaseReq.status!=='ready'||
+     !reclaimExact(releaseReq.appendHistory,['actor','event','detail'])||releaseReq.appendHistory.actor!==oldLease.actor||
+     releaseReq.appendHistory.event!=='editorial_scope_hold_ready'||typeof releaseReq.appendHistory.detail!=='string'||
+     !releaseReq.appendHistory.detail.includes('unregistered_url optimization_context returned changeAllowed=true restricted to independently evidenced factual/technical repair')||
+     !releaseReq.appendHistory.detail.includes('No native send, Git source mutation, merge, or publication.')||
+     typeof releaseReq.executionSummary!=='string'||ready.executionSummary!==releaseReq.executionSummary||
+     !reclaimExact(e.before.request,['id'])||e.before.request.id!==v.taskId||
+     !reclaimExact(newReq,['id','expectedRevision','actor','runId','leaseMinutes'])||newReq.id!==v.taskId||newReq.expectedRevision!==before.revision||
+     newReq.actor!==oldLease.actor||newReq.actor!==a.actor||newReq.runId===oldLease.runId||newReq.runId!==v.workerRun||
+     !reclaimId(newReq.runId)||newReq.runId.length<8||
+     !reclaimExact(newLease,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||newLease.actor!==newReq.actor||newLease.runId!==newReq.runId||
+     newLease.heartbeatAt!==newLease.claimedAt||claimed.updatedAt!==newLease.claimedAt||claimed.recoveryRequired!==false||
+     !reclaimLeaseMinutes(newStart,newEnd)||newReq.leaseMinutes!==(newEnd-newStart)/60000||
+     !(reclaimTime(old.createdAt)<=oldStart&&oldStart<releasedAt&&releasedAt<oldEnd&&releasedAt<=beforeAt&&releasedAt<=scopeAt&&beforeAt<=newStart&&scopeAt<=newStart&&newStart<=newAt&&newAt<newEnd)||
+     newStart-beforeAt>5*60_000||newStart-scopeAt>5*60_000)return false;
+  if(!Array.isArray(old.history)||old.history.length!==2||!old.history.every((h:any)=>reclaimExact(h,['event','actor','detail','at'])&&reclaimId(h.actor)&&typeof h.detail==='string')||old.history[0].event!=='ready'||old.history[0].at!==old.createdAt||
+     old.history[1].event!=='worker_claimed'||old.history[1].actor!==oldLease.actor||old.history[1].at!==oldLease.claimedAt||
+     reclaimClaimExpiry(old.history[1].detail,oldLease.runId,oldStart)!==oldEnd||
+     !isDeepStrictEqual(ready.history,[...old.history,{...releaseReq.appendHistory,at:ready.updatedAt}])||
+     !isDeepStrictEqual(claimed.history,[...before.history,{event:'worker_claimed',actor:newLease.actor,at:newLease.claimedAt,detail:'Claimed execution with ephemeral run '+newLease.runId+'; lease expires '+newLease.expiresAt+'.'}]))return false;
+  const meta=['auditRunId','recoveryRequired','runId'],changed=['revision','updatedAt','status','executionClaim','history'];
+  if(!isDeepStrictEqual(reclaimOmit(old,[...meta,...changed,'executionSummary']),reclaimOmit(ready,[...meta,...changed,'executionSummary']))||
+     !isDeepStrictEqual(reclaimOmit(ready,meta),reclaimOmit(before,meta))||
+     !isDeepStrictEqual(reclaimOmit(before,[...meta,...changed]),reclaimOmit(claimed,[...meta,...changed])))return false;
+  // Exact target URL lookup, not a site summary or inferred article identity.
+  const target=v.canonicalUrl.replace(/\/+$/,'');
+  const scoped=(s:any)=>s?.site?.id===v.siteId&&s.site.repository===t.repo&&s.site.status==='active'&&
+   new URL(s.site.productionUrl).origin===v.origin&&s.targetUrl===target&&s.changeAllowed===true&&s.activeOptimization===null&&s.cooldownUntil===null;
+  if(!scoped(e.oldScope)||e.oldScope.scope!=='unregistered_url'||e.oldScope.articleId!==null||
+     e.oldScope.articleTrackingAvailable!==false||e.oldScope.servedFrom!=='exact_url_registry_check'||
+     !e.oldScope.policy?.note?.includes('Only independently evidenced factual/technical repair')||
+     !reclaimExact(e.registeredScope.request,['siteId','targetUrl'])||e.registeredScope.request.siteId!==v.siteId||
+     e.registeredScope.request.targetUrl!==v.canonicalUrl||!scoped(scope)||scope.scope!=='article'||
+     scope.articleTrackingAvailable!==true||typeof scope.articleId!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(scope.articleId))return false;
+  if(!Array.isArray(t.history)||t.history.length<claimed.history.length||t.history.length>=100||
+     !isDeepStrictEqual(t.history.slice(0,claimed.history.length),claimed.history)||t.revision<claimed.revision||
+     !reclaimExact(t.executionClaim,['actor','runId','claimedAt','heartbeatAt','expiresAt'])||t.executionClaim.claimedAt!==newLease.claimedAt||t.executionClaim.actor!==newLease.actor||t.executionClaim.runId!==newLease.runId||
+     !(newStart<=reclaimTime(t.executionClaim.heartbeatAt)&&reclaimTime(t.executionClaim.heartbeatAt)<=reclaimTime(t.updatedAt)&&reclaimTime(t.updatedAt)<=now)||
+     reclaimTime(t.executionClaim.expiresAt)-reclaimTime(t.executionClaim.heartbeatAt)!==newEnd-newStart||
+     !(isDeepStrictEqual(t.articleIds,claimed.articleIds)||t.revision>claimed.revision&&isDeepStrictEqual(t.articleIds,[scope.articleId]))||
+     t.revision===claimed.revision&&(!isDeepStrictEqual(t.executionClaim,newLease)||t.updatedAt!==claimed.updatedAt||!isDeepStrictEqual(t.gitOperationCheckpoint,claimed.gitOperationCheckpoint))||
+     !isDeepStrictEqual(reclaimOmit(t,[...meta,'revision','updatedAt','executionClaim','history','articleIds',...(dispatch?['gitOperationCheckpoint']:[])]),
+       reclaimOmit(claimed,[...meta,'revision','updatedAt','executionClaim','history','articleIds',...(dispatch?['gitOperationCheckpoint']:[])])))return false;
+  const tail=t.history.slice(claimed.history.length),events=new Set(['worker_claim_refreshed',...reclaimMisses]);
+  if(dispatch)for(const ev of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])events.add(ev);
+  let last=newStart;
+  for(const h of tail){
+   const at=reclaimTime(h?.at);
+   if(!reclaimExact(h,['event','actor','detail','at'])||!events.has(h.event)||h.actor!==newLease.actor||
+      typeof h.detail!=='string'||!(last<=at&&at<=reclaimTime(t.executionClaim.heartbeatAt)))return false;
+   if(h.event==='worker_claim_refreshed'){
+    const expiry=reclaimClaimExpiry(h.detail,newLease.runId,at);
+    if(expiry-at!==newEnd-newStart||at===reclaimTime(t.executionClaim.heartbeatAt)&&expiry!==reclaimTime(t.executionClaim.expiresAt))return false;
+   }
+   last=at;
+  }
+  return t.revision>=claimed.revision+tail.length&&last<=reclaimTime(t.updatedAt)&&tail.filter((h:any)=>reclaimMisses.has(h.event)).length<=input.normalPriorAttempts.length;
+ }catch{return false;}
+}
+
 function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=false,proven?:{now:number;priorClaimCount:number}):Sample|null {
  const v=input?.version,t=input?.currentTask,source=input?.source,row=input?.normalReviewSource as SourceRow|undefined;
  const a=v?strictAssignment(input,proven?.now):null,p=sourcePolicy(source);
@@ -314,15 +411,17 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
     !dispatch&&t.gitOperationCheckpoint!==null||!boundAcceptance(input,verify)||Object.hasOwn(input,'samplePolicyVersion'))return null;
  // Ordinary fresh current run and narrow actual reclaim evidence are separate paths.
  // Historical replay and the #483 resumed witness cannot use the reclaim lane.
- const reclaimed=Object.hasOwn(input,'normalReclaimEvidence');
- if(reclaimed&&(proven||!reclaimFreshAssignment(input,a,dispatch)))return null;
+ const reclaimed=Object.hasOwn(input,'normalReclaimEvidence'),administrative=Object.hasOwn(input,'normalAdministrativeHoldEvidence');
+ if(reclaimed&&(proven||administrative||!reclaimFreshAssignment(input,a,dispatch)))return null;
+ if(administrative&&(proven||!administrativeFreshAssignment(input,a,dispatch)))return null;
  const ordinaryEvents=new Set(['proposed','ready','issued','worker_claimed','worker_claim_refreshed','allocation_classified','editorial_review_unmet','editorial_review_below_quality_target','editorial_needs_rewrite_ready']);
  if(reclaimed)ordinaryEvents.add('worker_reclaimed');
+ if(administrative)ordinaryEvents.add('editorial_scope_hold_ready');
  if(dispatch)for(const event of ['draft_editorial_pass_pending_release','editorial_pass_pending_release','editorial_pass_dispatched_pending_release','git_checkpoint_started','git_checkpoint_handoff_intent','handoff_intent'])ordinaryEvents.add(event);
  if(t.history.some((h:any)=>!ordinaryEvents.has(h.event)))return null;
  const claimEvents=t.history.filter((h:any)=>h?.event==='worker_claimed');
  const claimEvent=claimEvents.at(-1);
- if(!reclaimed&&(claimEvents.length!==1+(proven?.priorClaimCount??0)||claimEvent?.actor!==a.actor||typeof claimEvent?.detail!=='string'||!claimEvent.detail.includes('run '+v.workerRun+';')||
+ if(!reclaimed&&!administrative&&(claimEvents.length!==1+(proven?.priorClaimCount??0)||claimEvent?.actor!==a.actor||typeof claimEvent?.detail!=='string'||!claimEvent.detail.includes('run '+v.workerRun+';')||
     t.history.some((h:any)=>typeof h.event==='string'&&/worker_reclaimed|recovery_|refused|review_required/i.test(h.event))))return null;
  const prior=input.normalPriorAttempts;
  if(!Array.isArray(prior)||prior.length>64)return null;
