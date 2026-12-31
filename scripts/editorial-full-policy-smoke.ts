@@ -318,3 +318,75 @@ console.log('ordinary full article policy smoke passed (no provider or persisten
  assert.equal((runDraftWorklist('sample',missing) as any).request,undefined);
  console.log('ordinary fresh reclaim: exact old/new CAS, protected old attempts, distinct new V3 sample/record/dispatch, rejection/ownership guards and explicit unleased proof');
 }
+
+// Administrative scope hold: one actual unscored claim, one explicit release
+// because the URL was unregistered, then independently resolved registered
+// URL and one new ordinary claim. No old native proof is invented.
+{
+ const tm=(offset:number)=>new Date(now+offset).toISOString(),actor='same-worker',oldRun='scope-hold-old-run',nextRun='scope-hold-new-run';
+ const createdAt=tm(-90000),oldStart=tm(-80000),oldEnd=tm(-80000+900000),heldAt=tm(-60000),newStart=tm(-4000),newEnd=tm(-4000+900000);
+ const initial:any={...task,articleIds:[],taskType:'revise',createdAt,updatedAt:oldStart,revision:2,
+  executionSummary:'',gitOperationCheckpointRequired:true,deliveryHandoff:{...task.deliveryHandoff,updatedAt:null,lastError:'',validationSummary:''},
+  history:[{event:'ready',actor:'planner',at:createdAt,detail:'Fixture initial task only'},{event:'worker_claimed',actor,at:oldStart,detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires '+oldEnd+'.'}],
+  executionClaim:{actor,runId:oldRun,claimedAt:oldStart,heartbeatAt:oldStart,expiresAt:oldEnd},auditRunId:'fixture-old-audit',recoveryRequired:false};
+ const detail='Exact unregistered_url optimization_context returned changeAllowed=true restricted to independently evidenced factual/technical repair. No native send, Git source mutation, merge, or publication.';
+ const appendHistory={event:'editorial_scope_hold_ready',actor,detail},executionSummary='Fixture unscored scope hold only.';
+ const releaseArgs={id:task.id,expectedRevision:2,claimRunId:oldRun,status:'ready',appendHistory,executionSummary};
+ const clean=({auditRunId:_a,recoveryRequired:_r,...o}:any)=>o;
+ const ready={...clean(initial),revision:3,status:'ready',executionClaim:null,updatedAt:heldAt,executionSummary,
+  history:[...initial.history,{...appendHistory,at:heldAt}]};
+ const claimArgs={id:task.id,expectedRevision:3,actor,runId:nextRun,leaseMinutes:15};
+ const claimed={...ready,status:'in_progress',revision:4,updatedAt:newStart,auditRunId:'fixture-new-audit',recoveryRequired:false,
+  executionClaim:{actor,runId:nextRun,claimedAt:newStart,heartbeatAt:newStart,expiresAt:newEnd},
+  history:[...ready.history,{event:'worker_claimed',actor,at:newStart,detail:'Claimed execution with ephemeral run '+nextRun+'; lease expires '+newEnd+'.'}]};
+ const raw=(request:any,response:any)=>({request,rawResponse:{isError:false,content:[{type:'text',text:JSON.stringify(response)}],structuredContent:structuredClone(response)}});
+ const env=(request:any,response:any,receivedAt:string)=>({...raw(request,response),receivedAt});
+ const scopeBase={site:{id:version.siteId,repository:task.repo,status:'active',productionUrl:origin+'/'},targetUrl:url.replace(/\/+$/,''),changeAllowed:true,activeOptimization:null,cooldownUntil:null};
+ const oldScope={...scopeBase,scope:'unregistered_url',articleId:null,articleTrackingAvailable:false,servedFrom:'exact_url_registry_check',
+  policy:{note:'Only independently evidenced factual/technical repair may proceed.'}};
+ const registeredScope={...scopeBase,scope:'article',articleId:'article-new',articleTrackingAvailable:true};
+ const evidence={initialClaim:raw({id:task.id,expectedRevision:1,actor,runId:oldRun,leaseMinutes:15},initial),
+  release:raw(releaseArgs,{...ready,runId:'fixture-release-audit'}),before:env({id:task.id},ready,tm(-6000)),
+  claim:env(claimArgs,claimed,tm(-3000)),oldScope,registeredScope:env({siteId:version.siteId,targetUrl:url},registeredScope,tm(-5000)),
+  priorAttemptsComplete:true,priorAttempts:[]};
+ const current={...input,version:{...version,revision:'d'.repeat(40),workerRun:nextRun},currentTask:claimed,expectedTaskRevision:4,workerActor:actor,normalPriorAttempts:[],normalAdministrativeHoldEvidence:evidence};
+ const candidate:any=runDraftWorklist('sample',current);assert.ok(candidate.request);assert.equal(candidate.candidateSamplePolicyVersion,CLEF_SAMPLE_POLICY_V3);
+ const actual={...current,candidateSamplePolicyVersion:candidate.candidateSamplePolicyVersion,request:candidate.request,response:answer(candidate.request,.14)};
+ const record:any=runDraftWorklist('record',actual);assert.equal(record.state,'editorial_pass_pending_release');
+ const dispatchTask={...claimed,revision:5,updatedAt:tm(-1000),articleIds:['article-new'],
+  executionClaim:{...claimed.executionClaim,heartbeatAt:tm(-1000),expiresAt:tm(-1000+900000)},
+  history:[...claimed.history,{event:'draft_editorial_pass_pending_release',actor,at:tm(-1000),detail:'Fixture real pass'}]};
+ assert.equal((runDraftWorklist('dispatch',{siteId:version.siteId,active:[oldRow],current:[{...actual,currentTask:dispatchTask,expectedTaskRevision:5,state:'awaiting_release',review:record.review}]}) as any).counts.passedAwaitingRelease,1);
+ const sync=(e:any)=>{e.rawResponse.content[0].text=JSON.stringify(e.rawResponse.structuredContent);};
+ const omit={...current};delete (omit as any).normalAdministrativeHoldEvidence;
+ assert.equal((runDraftWorklist('sample',omit) as any).request,undefined); // two claim events alone never authorize
+ const mutations=[
+  (x:any)=>x.normalAdministrativeHoldEvidence.priorAttemptsComplete=false,
+  (x:any)=>x.normalAdministrativeHoldEvidence.priorAttempts=[{}],
+  (x:any)=>x.normalAdministrativeHoldEvidence.oldScope.scope='article',
+  (x:any)=>x.normalAdministrativeHoldEvidence.oldScope.changeAllowed=false,
+  (x:any)=>x.normalAdministrativeHoldEvidence.oldScope.site.repository='nomuonji/foreign',
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.registeredScope;e.rawResponse.structuredContent.scope='unregistered_url';sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.registeredScope;e.rawResponse.structuredContent.activeOptimization={};sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.registeredScope;e.rawResponse.structuredContent.targetUrl=url+'foreign';sync(e);},
+  (x:any)=>x.normalAdministrativeHoldEvidence.registeredScope.receivedAt=tm(-2000),
+  (x:any)=>x.normalAdministrativeHoldEvidence.release.request.appendHistory.event='arbitrary_ready',
+  (x:any)=>x.normalAdministrativeHoldEvidence.release.request.claimRunId='foreign-run',
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.initialClaim;e.rawResponse.structuredContent.gitOperationCheckpoint={phase:'started'};sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.release;e.rawResponse.structuredContent.executionClaim={runId:oldRun};sync(e);},
+  (x:any)=>{const e=x.normalAdministrativeHoldEvidence.before;e.rawResponse.structuredContent.history.push({event:'safety_refused'});sync(e);},
+  (x:any)=>x.normalAdministrativeHoldEvidence.claim.request.actor='foreign-worker',
+  (x:any)=>x.normalAdministrativeHoldEvidence.claim.rawResponse.content[0].text='{}',
+  (x:any)=>x.currentTask.articleIds=['unknown-id'],
+  (x:any)=>x.currentTask.executionClaim.runId=oldRun,
+  (x:any)=>x.currentTask.history.push({event:'safety_refused'}),
+  (x:any)=>x.currentTask.gitOperationCheckpoint={phase:'started',runId:nextRun},
+  (x:any)=>x.expectedTaskRevision=3,
+  (x:any)=>x.normalReclaimEvidence={},
+ ];
+ for(const mut of mutations){const x=structuredClone(current);mut(x);assert.equal((runDraftWorklist('sample',x) as any).request,undefined);}
+ assert.equal((runDraftWorklist('record',{...actual,response:{...actual.response,cached:true}}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('record',{...actual,response:answer(candidate.request,.16)}) as any).state,'needs_rewrite_or_review');
+ assert.equal((runDraftWorklist('sample',{...current,normalPriorAttempts:[{fullSha:candidate.fullSha,excerptSha:candidate.excerptSha,request:candidate.request,response:answer(candidate.request,.21)}]}) as any).request,undefined);
+ console.log('Administrative scope hold: exact unscored ready release/verified registry scope/new claim, article link on dispatch, rejection and no-resend guards');
+}

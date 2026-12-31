@@ -202,3 +202,31 @@ responses/claims are for local regression only and must never be used as
 runtime evidence. Real protected historical examples stay outside the
 repository. Runtime use requires the existing authorized caller to supply
 all the actual evidence above; otherwise this path remains unavailable.
+
+## Unscored administrative registry-hold continuation
+
+An ordinary singleton revision may have been claimed, then explicitly returned
+to `ready` with the `editorial_scope_hold_ready` event because the exact
+optimization context was an unregistered URL (only independently evidenced
+factual/technical repairs allowed). When an independently authorized Planner
+registers that exact URL, retain the old task and history; a new normal claim
+can resume the **first** native assessment only. Do not create a replacement
+Task, replay an old claim or reinterpret a refusal.
+
+The local normal worklist accepts `normalAdministrativeHoldEvidence` only for
+this one original claim/release pattern. Provide the actual old claim and
+release connector request/rawResponse objects (`initialClaim`, `release`),
+the retained original `oldScope` structured result, actual ready Task read
+(`before`), newly resolved exact registered URL optimization context
+(`registeredScope`) and successful new normal `claim`. For the last three
+connector objects retain their actual `receivedAt` UTC at acquisition.
+Do not invent a historical client receipt timestamp: old administrative CAS
+uses the actual server event timestamps. Include the independently complete
+old-run attempt journal (`priorAttemptsComplete:true, priorAttempts:[]`).
+The ordinary `normalPriorAttempts` still covers any subsequent genuine
+new-run attempts. The old run must have no actual native attempt, no Git
+checkpoint/handoff, no refusal or other owner, and the new regular claim must
+satisfy the exact registered target, current revision, active lease,
+acceptance and all existing source/sample constraints. An arbitrary two-claim
+history or missing evidence remains rejected. This is a local proof predicate,
+not a new registration, claim, native call, permission or remote writer.
