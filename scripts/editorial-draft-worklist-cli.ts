@@ -4,10 +4,9 @@ import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {verifyGeneratedPage} from './seo-generated-page-evidence.js';
 import {publicArticleUrl,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
-import {editorialNativeRequest,knownSamplePolicy} from '../packages/commands/src/editorial-sample-policy.js';
 import {hasRecordedSeoTaskRefusal} from '../packages/commands/src/seo-task-refusal.js';
 import {matchingResumedNative,verifyResumePreflight,type TrustedResumeEvidence} from '../packages/commands/src/editorial-resume-evidence.js';
-import {currentEditingSample,currentResumedEditingSample,replayArchivedOrdinaryUnmet,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
+import {currentEditingSample,currentResumedEditingSample,replayArchivedOrdinaryUnmet,draftNativeRequest,currentDispatchSamples,editingWorkReceipt,splitEditorialWorklist,type TrustedDraftPolicyContext} from '../packages/commands/src/editorial-draft-worklist.js';
 
 // Advisory local check, using the same already-read Task and complete version
 // handed to the ordinary sample command. It cannot attest owner authorization
@@ -74,7 +73,7 @@ export function runDraftWorklist(mode:string,input:any,context?:TrustedDraftPoli
    if(acceptance?.status==='local_generated_assertions_failed'||((context||normal)&&acceptance?.status==='task_scope_unverified'))
     return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
    return {basis:sample.basis??'rendered_html',fullSha:sample.fullSha,excerptSha:sample.excerptSha,
-    request:editorialNativeRequest([sample.excerpt],knownSamplePolicy(sample.candidateSamplePolicyVersion)!),...(sample.candidateSamplePolicyVersion?{candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion}:{}),...(acceptance?{acceptance}:{})};
+    request:draftNativeRequest(sample),...(sample.candidateSamplePolicyVersion?{candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion}:{}),...(acceptance?{acceptance}:{})};
   }
   if(context||normal){
    const acceptance=sampleAcceptance(input);
@@ -122,7 +121,7 @@ export function runResumedDraftWorklist(mode:'sample'|'record'|'dispatch',input:
  const acceptance=sampleAcceptance(input);
  if(acceptance?.status==='task_scope_unverified'||acceptance?.status==='local_generated_assertions_failed')return {state:'needs_rewrite_or_review',reason:'acceptance_preflight_failed',acceptance};
  if(mode==='sample')return {basis:sample.basis??'rendered_html',fullSha:sample.fullSha,excerptSha:sample.excerptSha,
-   request:editorialNativeRequest([sample.excerpt],knownSamplePolicy(sample.candidateSamplePolicyVersion)!),candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion,...(acceptance?{acceptance}:{})};
+   request:draftNativeRequest(sample),candidateSamplePolicyVersion:sample.candidateSamplePolicyVersion,...(acceptance?{acceptance}:{})};
  if(!matchingResumedNative(evidence,input))return unavailable;
  const review=editingWorkReceipt({version:input.version,source:input.source,sample,request:input.request,response:input.response});
  if(!review)return {state:'needs_rewrite_or_review',reason:'matching_work_threshold_not_verified'};

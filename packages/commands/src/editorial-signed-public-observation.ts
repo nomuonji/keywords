@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
-import { knownSamplePolicy } from './editorial-sample-policy.js';
+import { knownSamplePolicy, editorialNativeRequest, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 export const PUBLIC_CLEF_RECEIPT_VERSION='my46-public-clef-receipt-v1';
 export const PUBLIC_CLEF_RECEIPT_ISSUER='my-portal:editorial_quality_check';
@@ -110,6 +110,54 @@ export function signedReceiptMatchesCurrentSample(receipt:SignedPublicClefReceip
  const standard={nonSensitive:true,excerpts:[sample.excerpt],...(p.samplePolicyVersion===V3?{samplePolicyVersion:V3}:{})};
  const response={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens:p.inputTokens,estimatedNeurons:p.estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(p.samplePolicyVersion===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk:p.valueRisk,claimRisk:p.claimRisk}]};
  return signedPublicSha(JSON.stringify(standard))===p.standardRequestSha&&signedPublicSha(JSON.stringify(signedProviderPayload([sample.excerpt])))===p.providerRequestSha&&signedPublicSha(JSON.stringify(response))===p.standardResponseSha;
+}
+
+
+// Local finalized-render preparation only. The caller must establish ordinary
+// Task/lease, exact rendered canonical identity and publication authorization.
+// Requesting a receipt does not attest publication or grant disposition rights.
+type DraftReceiptScope={siteId:string;repository:string;canonicalUrl:string;bodyExtractorVersion:string|null};
+type DraftReceiptSample={fullSha:string;excerptSha:string;excerpt:string};
+export function signedOrdinaryRequest(scope:DraftReceiptScope,sample:DraftReceiptSample,policy:ClefSamplePolicy){
+ if(![V1,V3].includes(policy as typeof V1|typeof V3)||!scopeUrl(scope.canonicalUrl)||
+   !/^[A-Za-z0-9_-]{1,100}$/.test(scope.siteId)||!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(scope.repository)||
+   scope.repository.split('/').some(x=>x==='.'||x==='..')||!hex(sample.fullSha)||!hex(sample.excerptSha)||
+   !(scope.bodyExtractorVersion===null||/^[a-z0-9-]{1,100}$/.test(scope.bodyExtractorVersion))||
+   typeof sample.excerpt!=='string'||!sample.excerpt||/[\uD800-\uDFFF]/u.test(sample.excerpt)||
+   signedPublicSha(sample.excerpt)!==sample.excerptSha||policy===V3&&sample.fullSha!==sample.excerptSha)return null;
+ const request={...editorialNativeRequest([sample.excerpt],policy),receiptContext:{siteId:scope.siteId,repository:scope.repository,
+   canonicalUrl:scope.canonicalUrl,fullSha:sample.fullSha,bodyExtractorVersion:scope.bodyExtractorVersion}};
+ return Buffer.byteLength(JSON.stringify(request),'utf8')<=CLEF_EXPANDED_MAX_BYTES?request:null;
+}
+/** Authenticate an existing actual signed request/result before projecting
+ * the exact ordinary native shape. No signer, provider request or publication
+ * action here. The signed timestamp must fall in a verified worker lease.
+ * The public writer separately verifies the real live canonical HTTP body.
+ */
+export function signedOrdinaryNativeProjection(request:unknown,response:unknown,scope:DraftReceiptScope,sample:DraftReceiptSample,
+ policy:ClefSamplePolicy,windows:readonly {from:number;to:number}[],now=Date.now()){
+ try{
+  const expected=signedOrdinaryRequest(scope,sample,policy);
+  // Compare typed shape/order-independent fields first, but preserve the actual
+  // received/sent JSON property order for the signer's JSON.stringify hashes.
+  if(!expected||!exact(request,Object.keys(expected))||!obj(request)||
+     signedPublicCanonicalJson(request)!==signedPublicCanonicalJson(expected)||!obj(response)||
+     !Object.hasOwn(response,'publicReceipt')||!Number.isFinite(now))return null;
+  const keys=publicClefKeys();if(!keys)return null;
+  const receipt=verifySignedPublicClefReceipt(response.publicReceipt,keys,now);
+  const scored=instant(receipt?.payload.scoredAt);
+  if(!receipt||receipt.payload.samplePolicyVersion!==policy||
+     !windows.some(w=>Number.isFinite(w.from)&&Number.isFinite(w.to)&&w.from<=scored&&scored<w.to)||
+     !signedReceiptMatchesCurrentSample(receipt,scope,sample))return null;
+  const {publicReceipt:_,...standardResponse}=response;
+  // The existing verifier matches all deterministic standard/provider hashes;
+  // additionally bind the actual raw args and actual standard response bytes.
+  const standardRequest=editorialNativeRequest([sample.excerpt],policy);
+  if(signedPublicSha(JSON.stringify(request))!==receipt.payload.portalArgumentsSha||
+     signedPublicSha(JSON.stringify(standardRequest))!==receipt.payload.standardRequestSha||
+     signedPublicSha(JSON.stringify(standardResponse))!==receipt.payload.standardResponseSha)return null;
+  return {request:standardRequest,response:standardResponse};
+ }catch{return null;}
 }
 
 export function boundedSignedObservations(raw:unknown,keys:PublicClefKeyring,now=Date.now()):SignedPublicObservation[]|null{
