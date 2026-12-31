@@ -65,6 +65,17 @@ assert.equal(compareIdeas(renamed,ideas[0]).relation,'near_duplicate');
 const different={...base,title:'廃校を使ったイベント予約',userTask:'廃校で開催されるイベントを予約する',informationMechanism:'イベントの日程表',interaction:'日付で空席を選び予約する'};
 assert.equal(compareIdeas(different,ideas[0]).relation,'related_not_duplicate');
 const matches=await ideaMemorySearch({candidate:renamed,limit:5,includeRejected:true}); assert.ok(matches.matches.some((v:any)=>v.relation==='near_duplicate'));
+// A full lexical rewrite must be recoverable using a query alias, but an alias
+// alone cannot establish duplicate status when the structural fields differ.
+const aliasOnly = {title:'Repurposed schools',aliases:['廃校のその後 0'],audience:'travel visitors',userTask:'learn current use',entities:'old campuses and new facilities',informationMechanism:'timeline of repurposing',interaction:'select a location'};
+const aliasMatches = await ideaMemorySearch({candidate:aliasOnly,limit:5,includeRejected:true});
+const aliasMatch = aliasMatches.matches.find(v=>v.idea.id==='smoke-0');
+assert.ok(aliasMatch,'query alias must recover a record even when primary fields have no common tokens');
+assert.equal(aliasMatch.relation,'related_not_duplicate','alias recall is not material duplicate evidence');
+assert.ok(aliasMatch.reasons.includes('query_alias'));
+assert.equal(aliasMatches.matches[0]?.idea.id,'smoke-0','exact query alias should be discoverable among similar records');
+const aliasWrongTask = {...different,title:'Unrelated scheduling',aliases:['廃校のその後 0']};
+assert.equal(compareIdeas(aliasWrongTask,ideas[0]).relation,'related_not_duplicate');
 const page=await ideaMemoryContext({limit:10}); assert.equal(page.ideas.length,10); assert.ok(page.nextCursor);
 const readsBeforeNextPage = reads;
 const next=await ideaMemoryContext({limit:10,cursor:page.nextCursor}); assert.equal(next.ideas.length,10);
