@@ -1244,7 +1244,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // Only the verified same-PR direct revision chain may close the new
     // reserved event; other legacy completion paths keep their old allowlist.
     const revisionChainValid=revisionPr!==undefined&&revisionPr!==null&&h?.prNumber===revisionPr;
-    const verifiedCompletion=typedHistory&&(revisionPr===undefined||revisionChainValid)&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)||(revisionChainValid&&ev.event===DIRECT_DRAFT_REVISION_EVENT))&&
+    const verifiedCompletion=typedHistory&&(revisionPr===undefined||revisionChainValid)&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)||(revisionChainValid&&[DIRECT_DRAFT_REVISION_EVENT,'editorial_review_unmet','editorial_review_below_quality_target'].includes(ev.event)))&&
       (!t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev.event))||reviewedRecovered)&&
       !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&

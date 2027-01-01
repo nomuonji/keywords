@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { directDraftRevisionPrNumber,directDraftRevisionSample,validateDirectDraftCompletion,DIRECT_DRAFT_REVISION_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
-import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
+import { finalDraftSample,canonicalKey,type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
+import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
+import { CLEF_REPAIR_RUBRIC } from '../packages/commands/src/editorial-repair-queue.js';
 import { CLEF_SAMPLE_POLICY_V3 as DRAFT_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION,PUBLIC_CLEF_RECEIPT_ISSUER,PUBLIC_CLEF_MODEL,PUBLIC_CLEF_RUBRIC,PUBLIC_CLEF_KEYS_ENV,signedPublicCanonicalJson,signedPublicSha,signedProviderPayload,signedOrdinaryRequest } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { field } from '../packages/db/src/firestore.js';
@@ -654,6 +656,37 @@ try {
         {...projected,targetUrls:['https://whisky-en.antonbase.com/whisky/another-product/']},
         {...projected,gitOperationCheckpoint:{...projected.gitOperationCheckpoint,paths:['src/content/whiskies/another-product.json']}}
       ])assert.equal(directDraftRevisionPrNumber(foreign as any,true),null);
+      // Test the actual completed Task via the normal scoped queue reader.
+      const worklistNow=Date.now(),observedOld=new Date(worklistNow-86400000).toISOString(),capturedAt=new Date(worklistNow).toISOString();
+      const oldQueue:EditorialTriage={status:'sampled',capturedAt,cursor:null,inventoryCount:1,attempted:0,scored:0,
+        queue:[{url,observedAt:observedOld,excerptSha:'a'.repeat(64),valueRisk:.4,claimRisk:.1}],
+        visits:[{key:canonicalKey(url),at:observedOld,scoredAt:observedOld,fullSha:'b'.repeat(64),excerptSha:'a'.repeat(64),valueRisk:.4,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}}],
+        queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:CLEF_REPAIR_RUBRIC,capturedAt,inventoryComplete:true,heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+      const settled={...done,deploymentVerification:{status:'verified',productionUrl:url,deployedCommitSha:mergedSha,checkedAt:capturedAt,detail:'Synthetic verified publication'},history:done.history.flatMap((ev:any)=>{
+        if(ev.event!==DIRECT_DRAFT_REVISION_EVENT)return [ev];
+        return [{event:ev===done.history.find(h=>h.event===DIRECT_DRAFT_REVISION_EVENT)?'editorial_review_unmet':'editorial_review_below_quality_target',at:ev.at,actor,detail:'Synthetic known prior miss'},ev];
+      })};
+      const ownershipParent='projects/fixture/databases/(default)/documents/seoTasks/';
+      const readScoped=(task:any)=>siteEditorialWorklist(siteId,origin,oldQueue,async q=>{
+        const key=q.structuredQuery.select.fields.map((f:any)=>f.fieldPath);
+        return [{document:{name:ownershipParent+id,fields:Object.fromEntries(key.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])]))},readTime:new Date().toISOString()}];
+      },worklistNow,repo,async()=>null,names=>names.length===1&&names[0]===ownershipParent+id);
+      const scoped=await readScoped(settled);
+      const completedRow=(scoped as any).taskOwnershipSnapshot?.rows[0];
+      assert.equal(completedRow?.priorOperationUnresolved,false);
+      assert.equal(completedRow?.protectedScope,false);
+      assert.equal((scoped as any).scopedRepairQueue?.counts?.held,0);
+      assert.equal((scoped as any).activeReviewQueue?.length,0);
+      const invalid=structuredClone(settled);
+      const invalidEvent=invalid.history.find(h=>h.event===DIRECT_DRAFT_REVISION_EVENT)!;
+      invalidEvent.detail=JSON.stringify({...JSON.parse(invalidEvent.detail),newHead:'d'.repeat(40)});
+      const rejected=(await readScoped(invalid) as any).taskOwnershipSnapshot?.rows[0];
+      assert.ok(!rejected||rejected.priorOperationUnresolved&&rejected.protectedScope);
+      for(const event of ['authorization_denied','unknown_write_event']){
+        const disallowed={...settled,history:settled.history.map(ev=>ev.event==='editorial_review_unmet'?{...ev,event}:ev)};
+        const row=(await readScoped(disallowed) as any).taskOwnershipSnapshot?.rows[0];
+        assert.ok(!row||row.priorOperationUnresolved&&row.protectedScope);
+      }
       console.log('Direct draft revision CAS: authenticated synthetic old miss, same PR/ref/path, prior immutable intent, no raw persistence, no same-body review and no alternate PR; negative controls passed.');
     } finally {
       if(oldKeyring===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=oldKeyring;
