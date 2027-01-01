@@ -2302,6 +2302,53 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   console.log('Kokeniwa EN exact quiz no-JS duplicate: visible answers preserved, strict body/canonical/privacy negative cases');
 }
 
+// Actual JP public #100/#119 and normal main #123: same complete reader-visible
+// quiz with fixed literal no-JS styling. No hidden alternative body is admitted.
+{
+ const o='https://ja.kokeniwa.net', href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+ const font='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">\n<noscript><link rel="stylesheet" href="'+href+'"></noscript>';
+ const fixtures=JSON.parse(readFileSync(new URL('./fixtures/kokeniwa-ja-quiz-public.json',import.meta.url),'utf8')) as {id:number;sha:string;source:string;body:string}[];
+ for(const f of fixtures){
+   const u=o+'/quiz/'+f.id+'/', panel='answer-'+f.id;
+   const make=(body=f.body,url=u,head=font,outer='<body class="site-inner" data-section="quiz"><main tabindex="-1" id="main" class="container">',root='<html lang="en">')=>
+     '<!doctype html>'+root+'<head><link rel="canonical" href="'+url+'">'+head+'</head>'+outer+body+'</main></body></html>';
+   const html=make(),a=finalDraftSample(u,o,html),b=finalDraftSample(u,o,html,'full-article-if-fits-v3');
+   assert.ok(a&&b);assert.equal(a.fullSha,f.sha);assert.equal(b.fullSha,f.sha);assert.equal(b.excerptSha,f.sha);assert.equal(a.excerpt,b.excerpt);
+   assert.equal(exactScopeCanonical(html,u),true);assert.equal(signedPublicHtmlIdentity(html,u,null),true);
+   const invalid=[
+      make(f.body,u,font,undefined,'<html lang="en" hidden>'),
+      make(f.body,u,font,'<body hidden class="site-inner" data-section="quiz"><main tabindex="-1" id="main" class="container">'),
+      make(f.body,u,font,'<body class="site-inner" data-section="quiz"><main inert tabindex="-1" id="main" class="container">'),
+      make(f.body.replace('<article class="quiz"','<article aria-hidden="true" class="quiz"')),
+      make(f.body.replace('<p class="question-ja"','<p style="display:none" class="question-ja"')),
+      make(f.body.replace('<span class="label"','<span hidden class="label"')),
+      make(f.body.replace('<details class="quiz-review"','<details hidden class="quiz-review"')),
+      make(f.body.replace('<div class="answer-panel open"','<div hidden class="answer-panel open"')),
+      make(f.body.replace('<h2>Translation</h2>','<h2 hidden>Translation</h2>')),
+      make(f.body.replace('JavaScript is off, so','Unknown raw text. JavaScript is off, so')),
+      make(f.body.replace('display:block','display:none')),
+      make(f.body.replace('<noscript>','<noscript hidden>')),
+      make(f.body+'<noscript>extra</noscript>'),
+      make(f.body.replace(/data-answer="[0-3]"/,m=>'data-answer="'+((+m.match(/[0-3]/)![0]+1)%4)+'"')),
+      make(f.body+'<div id="'+panel+'">duplicate</div>'),
+      make(f.body+'<div class="answer-panel">hidden alternative</div>'),
+      make(f.body,u,font+font),
+      make(f.body,u,font+'<base href="https://wrong.invalid/">'),
+   ];
+   for(const bad of invalid){assert.notEqual(bad,html);assert.equal(exactScopeCanonical(bad,u),false);assert.equal(signedPublicHtmlIdentity(bad,u,null),false);assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);}
+   for(const foreign of [o+'/quiz/0'+f.id+'/',o+'/quiz/'+f.id,o+'/quiz/category/'+f.id+'/',o+'/quiz/'+f.id+'/?x=1','https://en.kokeniwa.net/quiz/'+f.id+'/','https://ja.kokeniwa.net.evil.invalid/quiz/'+f.id+'/']){
+     assert.equal(exactScopeCanonical(make(f.body,foreign),foreign),false,foreign);
+   }
+   const badLink=f.body.replace('href="/reading/'+f.id+'/"','href="/reading/999/"');if(badLink!==f.body)assert.equal(exactScopeCanonical(make(badLink),u),false);
+   const hiddenPii=make(f.body.replace('<h2>Explanation</h2>','<h2>Explanation</h2>').replace(/(<h2>Explanation<\/h2>\s*<p>)/,'$1private@example.invalid '));
+   assert.notEqual(hiddenPii,html);assert.equal(finalDraftSample(u,o,hiddenPii,'full-article-if-fits-v3'),null);
+   const noindex=make(f.body,u,font+'<meta name="robots" content="noindex">');
+   assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
+ }
+ console.log('Kokeniwa JP numeric grammar quiz: exact public and normal build body hashes preserved; no-JS style, visible choices, answer/identity and privacy/noindex strict regression');
+}
+
+
 
 // Reduced from the actual #63 public Kokeniwa Japanese source (article
 // markup is exact; unrelated site shell omitted). The historical grid/body

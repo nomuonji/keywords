@@ -222,10 +222,46 @@ function exactKokeniwaEnReadingFallbacks(html:string, expected:string, body:any,
   return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
 }
 
+// JP standalone quiz uses a literal non-content notice + no-JS style. Match
+// the existing numeric URL, exact renderer, complete visible answer, and
+// the fixed raw fallback. All other noscript remains prohibited.
+const kokeniwaJpQuizFallback='<p class="scope-note">JavaScript is off, so the answer is shown below instead of the interactive quiz.</p><style>.quiz .answer-panel{display:block}.quiz .choices,.quiz [data-reveal]{display:none}</style>';
+function exactKokeniwaJpQuizFallbacks(html:string,expected:string,body:any,parser:ScopeParser):QuizFallback[]{
+  const id=/^https:\/\/ja\.kokeniwa\.net\/quiz\/([1-9][0-9]*)\/$/.exec(expected)?.[1];
+  if(!id)return [];
+  const answerId='answer-'+id;
+  const is=(n:any,tag:string,attrs:Record<string,string>)=>n?.tagName===tag&&n.namespaceURI===htmlNamespace&&n.attrs?.length===Object.keys(attrs).length&&n.attrs.every((a:any)=>!a.namespace&&Object.hasOwn(attrs,a.name)&&attrs[a.name]===a.value);
+  const elements=(n:any)=>(n?.childNodes??[]).filter((c:any)=>c.nodeName!=='#text'||!/^\s*$/.test(c.value));
+  const plain=(n:any,tag:string,attrs:Record<string,string>)=>is(n,tag,attrs)&&n.childNodes?.length===1&&n.childNodes[0]?.nodeName==='#text'&&!!n.childNodes[0].value.trim();
+  const txt=(n:any)=>n?.childNodes?.[0]?.value;
+  const one=(parent:any,tag:string,attrs:Record<string,string>)=>{const found=elements(parent).filter((n:any)=>is(n,tag,attrs));return found.length===1?found[0]:null;};
+  if(!is(body.parentNode,'html',{lang:'en'})||!is(body,'body',{class:'site-inner','data-section':'quiz'}))return [];
+  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'}), node=one(main,'noscript',{}), siblings=elements(main), i=siblings.indexOf(node), quiz=siblings[i+1], answerIndex=quiz?.attrs?.find((a:any)=>a.name==='data-answer')?.value, loc=node?.sourceCodeLocation;
+  if(!main||!node||i<1||!plain(siblings[i-1],'h1',{})||!['0','1','2','3'].includes(answerIndex)||!is(quiz,'article',{class:'quiz','data-quiz':'','data-answer':answerIndex})||!loc?.startTag||!loc?.endTag||loc.endTag.endOffset!==quiz.sourceCodeLocation?.startTag?.startOffset)return [];
+  const q=elements(quiz), meta=elements(q[0]), level=meta[0]?.attrs?.[0]?.value, catHref=meta[1]?.attrs?.find((a:any)=>a.name==='href')?.value;
+  if(q.length!==6||!is(q[0],'div',{class:'quiz-meta'})||meta.length!==3||!/^badge badge-n[1-5]$/.test(level??'')||!plain(meta[0],'span',{class:level})||!/^\/quiz\/category\/[a-z0-9_-]+\/$/.test(catHref??'')||!plain(meta[1],'a',{class:'badge badge-cat',href:catHref})||!plain(meta[2],'span',{class:'badge'})||!plain(q[1],'p',{class:'sentence-en',lang:'ja'})||!plain(q[2],'p',{class:'question-ja'})||!is(q[3],'ul',{class:'choices'})||!is(q[4],'p',{class:'verdict',role:'status'})||q[4].childNodes?.length!==0||!is(q[5],'details',{class:'quiz-review'}))return [];
+  const choices=elements(q[3]);if(choices.length!==4)return [];
+  let selected='';
+  for(let k=0;k<4;k++){const li=choices[k], b=elements(li), parts=elements(b[0]);if(!is(li,'li',{})||b.length!==1||!is(b[0],'button',{type:'button',class:'choice','data-index':String(k)})||parts.length!==2||!plain(parts[0],'span',{class:'marker'})||txt(parts[0])!=='ABCD'[k]||!plain(parts[1],'span',{class:'label',lang:'ja'}))return [];if(String(k)===answerIndex)selected=txt(parts[1]);}
+  const detail=elements(q[5]), panel=detail[1], items=elements(panel);
+  if(detail.length!==2||!plain(detail[0],'summary',{})||!['Answer and explanation','Answer, explanation and another example'].includes(txt(detail[0]))||!is(panel,'div',{class:'answer-panel open',id:answerId}))return [];
+  const pair=(j:number,heading:string,attrs:Record<string,string>={})=>plain(items[j],'h2',{})&&txt(items[j])===heading&&plain(items[j+1],'p',attrs);
+  if(!pair(0,'Answer')||txt(items[1])!==selected||!pair(2,'Translation')||!pair(4,'Explanation'))return [];
+  let j=6;
+  if(txt(items[j])==='Why the alternatives differ'){if(!pair(j,'Why the alternatives differ'))return [];j+=2;}
+  if(txt(items[j])==='Another example'){if(!pair(j,'Another example',{lang:'ja'})||!plain(items[j+2],'p',{}))return [];j+=3;}
+  if(items[j]){const a=elements(items[j]);if(!is(items[j],'p',{class:'practice-crosslink'})||a.length!==1||!plain(a[0],'a',{href:'/reading/'+id+'/'}))return [];j++;}
+  if(j!==items.length||parser.starts.filter(t=>t.attrs.some(a=>a.name==='id'&&a.value===answerId)).length!==1||['quiz','answer-panel'].some(c=>parser.starts.filter(t=>t.attrs.some(a=>a.name==='class'&&a.value.split(/\s+/).includes(c))).length!==1))return [];
+  const starts=parser.starts.filter(t=>t.name==='noscript'),ends=parser.ends.filter(t=>t.name==='noscript'), leaf=node.childNodes?.[0], leafLoc=leaf?.sourceCodeLocation;
+  if(starts.length!==2||ends.length!==2||node.childNodes?.length!==1||leaf?.nodeName!=='#text'||leaf.value!==kokeniwaJpQuizFallback||leafLoc?.startOffset!==loc.startTag.endOffset||leafLoc?.endOffset!==loc.endTag.startOffset||html.slice(loc.startTag.startOffset,loc.endTag.endOffset)!=='<noscript>'+kokeniwaJpQuizFallback+'</noscript>')return [];
+  const token=starts.find(t=>t.start===loc.startTag.startOffset&&t.end===loc.startTag.endOffset), end=ends.find(t=>t.start===loc.endTag.startOffset&&t.end===loc.endTag.endOffset);
+  return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
+}
+
 function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser, quizFallbacks: QuizFallback[] = []): {token: Opening; node: any} | null {
   if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected) &&
       !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected) &&
-      (!/^https:\/\/en\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected)||quizFallbacks.length!==1)) return null;
+      ((!/^https:\/\/en\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected)&&!/^https:\/\/ja\.kokeniwa\.net\/quiz\/[1-9][0-9]*\/$/.test(expected))||quizFallbacks.length!==1)) return null;
   const starts = parser.starts.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.token===t));
   const ends = parser.ends.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.end===t));
   const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
@@ -297,7 +333,7 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
-    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser)] : [];
+    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser), ...exactKokeniwaJpQuizFallbacks(html,expected,body,parser)] : [];
     const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser, quizFallbacks) : null;
     // The reviewed quiz exception is valid only with the existing exact head pair.
     if (quizFallbacks.length && !kokeniwaFont) return false;
