@@ -879,6 +879,8 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
   const exactReadingVariants:Readonly<Record<string,{category:string;label:string;code:string;english:string;docId:string;reactSeparator:boolean}>>={
     'https://shikaku.antonbase.com/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/':{category:'creative',label:'クリエイティブ',code:'CREATE',english:'Creative',docId:'creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard',reactSeparator:true},
     'https://shikaku.antonbase.com/docs/technology/General/linuc-level2/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/linuc-level2',reactSeparator:true},
+    'https://shikaku.antonbase.com/docs/technology/Construction/nintei-denki-kouji-juujisha/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/Construction/nintei-denki-kouji-juujisha',reactSeparator:false},
+    'https://shikaku.antonbase.com/docs/legal-accounting/Legal/chizai/benrishi/':{category:'legal-accounting',label:'法律・会計',code:'LAW',english:'Legal & Accounting',docId:'legal-accounting/Legal/chizai/benrishi',reactSeparator:false},
     'https://shikaku.antonbase.com/docs/etc/General/iaap-was/':{category:'etc',label:'その他',code:'OTHER',english:'Other',docId:'etc/General/iaap-was',reactSeparator:false},
     'https://shikaku.antonbase.com/docs/lifestyle/Language/eigo/toeic-l-r-800/':{category:'lifestyle',label:'ライフスタイル',code:'LIFE',english:'Lifestyle',docId:'lifestyle/Language/eigo/toeic-l-r-800',reactSeparator:false},
   };

@@ -147,6 +147,8 @@ const qualificationDocPaths=[
   '/docs/legal-accounting/Legal/shigyou/shihou-shoshi/',
   '/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/',
   '/docs/technology/General/linuc-level2/',
+  '/docs/technology/Construction/nintei-denki-kouji-juujisha/',
+  '/docs/legal-accounting/Legal/chizai/benrishi/',
   '/docs/etc/General/iaap-was/',
   '/docs/lifestyle/Language/eigo/toeic-l-r-800/',
 ];
