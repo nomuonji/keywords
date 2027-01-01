@@ -12,6 +12,7 @@ import {hasRecordedSeoTaskRefusal} from './seo-task-refusal.js';
 // server GitHub attestation. This narrow write-ahead extension preserves that
 // trust model and verifies the real native receipt and deterministic render.
 export const DIRECT_DRAFT_REVISION_EVENT='direct_draft_revision_intent';
+export const DIRECT_DRAFT_RETIREMENT_EVENT='direct_draft_revision_retired';
 const MARK='Direct-Repo-Batch: v1\n';
 const SITE='wiki-whisky-media-en',REPO='nomuonji/whisky-media-en',ORIGIN='https://whisky-en.antonbase.com';
 const str=(v:unknown):v is string=>typeof v==='string';
@@ -40,6 +41,10 @@ export const directDraftRevisionEvidenceShape=z.object({
 }).strict();
 type Proof=z.infer<typeof directDraftRevisionEvidenceShape>;
 export const directDraftCompletionEvidenceShape=directDraftRevisionEvidenceShape.pick({observedAt:true,pr:true,run:true,jobs:true,artifact:true,buildMergeCommit:true,zipDigest:true,artifactEntries:true,html:true,htmlSha:true,rawRequest:true,rawResponse:true,stashBlob:true}).extend({source}).strict();
+export const directDraftRetirementEvidenceShape=directDraftCompletionEvidenceShape.extend({
+  repository:z.unknown(),allPrs:z.array(z.unknown()).length(1),reviews:z.array(z.unknown()).length(0),reviewThreads:z.array(z.unknown()).length(0),
+  branchRef:z.unknown(),mainRef:z.unknown(),preview:z.unknown(),cumulativeCompare:z.unknown()
+}).strict();
 type BuildProof=Pick<Proof,'run'|'jobs'|'artifact'|'buildMergeCommit'|'zipDigest'>;
 type CP=NonNullable<SeoTaskRecord['gitOperationCheckpoint']>;
 type RevisionHistory={
@@ -199,6 +204,103 @@ export function validateDirectDraftCompletion(t:SeoTaskRecord,raw:unknown,merged
   return !!signedOrdinaryNativeProjection(p.rawRequest,p.rawResponse,scope,sample,CLEF_SAMPLE_POLICY_V3,[{from:at(c.claimedAt),to:at(c.expiresAt)}],now)&&receipt.payload.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK;
  }catch{return false;}
 }
+// The ordinary release-only proposed CAS has already removed the claim. The
+// original exact claim event, prior server-reserved revision chain and explicit
+// final unmet event are the only accepted unpublished retirement history.
+function retirementChain(t:SeoTaskRecord,retired=false){
+  const cp=t.gitOperationCheckpoint,d=t.deliveryHandoff,v=t.deploymentVerification;
+  if(!exactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
+    !exactKeys(d,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    !exactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
+    !arr(t.targetUrls)||!arr(t.articleIds)||!t.articleIds.every(x=>str(x)&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set(t.articleIds).size!==t.articleIds.length||
+    !cp||!d||!v||!str(cp.detail)||!str(v.detail)||!safePath(t,cp,!retired)||cp.phase!=='handoff_intent'||cp.transport!=='prepared'||!cp.detail.startsWith(MARK)||
+    cp.branch!=='seo/'+t.id||!hex(cp.baseSha)||!hex(cp.headSha)||t.status!==(retired?'superseded':'proposed')||
+    t.executionClaim!==null||t.completedAt!==null||t.resultCommitSha!==null||v.status!=='pending'||v.productionUrl!==t.targetUrls[0]||v.checkedAt!==null||v.deployedCommitSha!==null||
+    d.state!=='none'||d.validationSummary!==''||d.lastError!==''||[d.branch,d.headSha,d.baseSha,d.handedOffAt,d.prNumber,d.prUrl,d.updatedAt].some(x=>x!==null)||
+    !arr(t.history)||hasRecordedSeoTaskRefusal(t))return null;
+  const h=retired?t.history.slice(0,-1):t.history;
+  const misses=['editorial_review_unmet','editorial_review_below_quality_target'];
+  if(h.length<4||h[0]?.event!=='ready'||h[1]?.event!=='worker_claimed'||!misses.includes(h.at(-1)?.event??''))return null;
+  const c=h[1],unmet=h.at(-1)!,from=at(c.at),prefix='Claimed execution with ephemeral run '+cp.runId+'; lease expires ';
+  // The existing direct lane can also record its ordinary start/intent/PR
+  // history and each typed prior miss. Permit only their original order,
+  // same actor and an immediate reserved revision after any recorded miss.
+  const middle=h.slice(2,-1);
+  if(middle.some(e=>e?.actor!==c.actor))return null;
+  for(const allowed of [['git_operation_started','git_checkpoint_started'],['worker_git_handoff_intent','git_checkpoint_handoff_intent'],['direct_repository_batch_pr_open']]){
+    if(allowed.includes(middle[0]?.event??''))middle.shift();
+  }
+  for(let i=0;i<middle.length;i++){
+    if(misses.includes(middle[i]?.event??''))i++;
+    if(middle[i]?.event!==DIRECT_DRAFT_REVISION_EVENT)return null;
+  }
+  if(!str(c.actor)||!c.actor.trim()||unmet.actor!==c.actor||!str(c.detail)||!c.detail.startsWith(prefix)||!c.detail.endsWith('.'))return null;
+  const expiryText=c.detail.slice(prefix.length,-1),to=at(expiryText),lease=(to-from)/60_000;
+  if(!Number.isFinite(to)||new Date(to).toISOString()!==expiryText||!Number.isSafeInteger(lease)||lease<15||lease>180||
+    !(at(h[0].at)<=from&&from<=at(cp.updatedAt)&&at(cp.updatedAt)<=at(unmet.at)&&at(unmet.at)<to)||
+    !retired&&t.updatedAt!==unmet.at)return null;
+  const chain=readHistory({...t,history:h},cp,true);
+  if(!chain?.length||chain.at(-1)!.newUpdatedAt!==cp.updatedAt||chain.some(r=>!(from<=at(r.previous.updatedAt)&&at(r.newUpdatedAt)<=at(unmet.at))))return null;
+  return {cp,chain,actor:c.actor,from,to,unmetAt:unmet.at};
+}
+const retirementKeys=['version','prNumber','headSha','sourceBlob','closedAt','receiptId','fullSha','providerRequestSha','htmlSha','artifactDigest','runId','artifactId','stashBlob'];
+function distinctFinal(chain:RevisionHistory[],v:any){
+  return !chain.some(x=>x.receiptId===v.receiptId||x.fullSha===v.fullSha||x.providerRequestSha===v.providerRequestSha||
+    x.htmlSha===v.htmlSha||x.artifactDigest===v.artifactDigest||x.artifactId===v.artifactId||x.runId===v.runId||x.stashBlob===v.stashBlob);
+}
+// Existing closed-draft retirement is a terminal disposition, not a release
+// or permission to rescore. The exact same proof can be checked while the
+// PR is still open before the authorized Manager closes it. The server
+// accepts only the later actually closed-unmerged state.
+export function validateDirectDraftRetirement(t:SeoTaskRecord,raw:unknown,now=Date.now(),beforeClose=false):{detail:string;actor:string}|null{
+ try{
+  if(t.gitOperationCheckpointRequired!==true||Buffer.byteLength(JSON.stringify(raw),'utf8')>256_000)return null;
+  const p=directDraftRetirementEvidenceShape.parse(raw),base=retirementChain(t);
+  if(!base)return null;
+  const {cp,chain,actor,from,to,unmetAt}=base,pr=p.pr,one=p.allPrs[0];
+  if(!(at(unmetAt)<=at(p.observedAt)&&at(p.observedAt)<=now&&now-at(p.observedAt)<=5*60_000)||
+    !obj(p.repository)||p.repository.full_name!==REPO||p.repository.private!==true||p.repository.visibility!=='private'||p.repository.archived!==false||p.repository.default_branch!=='main'||
+    !obj(pr)||!obj(one)||pr.number!==chain[0].prNumber||one.number!==pr.number||
+    !refMatches(p.branchRef,cp.branch,cp.headSha!)||!refMatches(p.mainRef,'main',cp.baseSha)||!skippedPreview(p.preview,cp)||
+    !compare(p.cumulativeCompare,cp.baseSha,cp.headSha!,cp.paths[0],chain.length+1))return null;
+  if(beforeClose){
+    if(!sameDraft(pr,t,cp)||!sameDraft(one,t,cp,false)||pr.closed_at!==null||one.closed_at!==null)return null;
+  }else if(pr.state!=='closed'||one.state!=='closed'||pr.merged!==false||pr.merged_at!==null||one.merged_at!==null||
+    pr.closed_at!==one.closed_at||!(at(unmetAt)<=at(pr.closed_at)&&at(pr.closed_at)<=at(p.observedAt))||
+    !sameDraft({...pr,state:'open'},t,cp)||!sameDraft({...one,state:'open'},t,cp,false))return null;
+  const target=safePath(t,cp)!,src=p.source;
+  if(src.path!==cp.paths[0]||src.ref!==cp.headSha||src.sha!==chain.at(-1)!.newSourceBlob||blob(src.content)!==src.sha||
+    !hex(p.stashBlob)||!hex(p.htmlSha,64)||sha(p.html)!==p.htmlSha||
+    !['index.html','dist'+target.replace(ORIGIN,'')+'index.html'].includes(p.artifactEntries[0]))return null;
+  const parsed=JSON.parse(src.content),sample=finalDraftSample(target,ORIGIN,p.html,CLEF_SAMPLE_POLICY_V3);
+  if(!str(parsed?.notes)||!parsed.notes.trim()||!sample||!sample.excerpt.includes(parsed.notes.replace(/\s+/g,' ').trim()))return null;
+  const receipt=(p.rawResponse as any)?.publicReceipt,scoredAt=at(receipt?.payload?.scoredAt);
+  if(!(at(cp.updatedAt)<=scoredAt&&scoredAt<=at(unmetAt))||!oldBuild(p,cp,scoredAt,pr.number))return null;
+  const scope={siteId:SITE,repository:REPO,canonicalUrl:target,bodyExtractorVersion:requiredPublicExtractorVersion(target)??null};
+  if(!signedOrdinaryNativeProjection(p.rawRequest,p.rawResponse,scope,sample,CLEF_SAMPLE_POLICY_V3,[{from,to}],now)||
+    receipt.payload.valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)return null;
+  const record={version:'direct-draft-retirement-v1',prNumber:pr.number,headSha:cp.headSha,sourceBlob:src.sha,closedAt:beforeClose?null:pr.closed_at,
+    receiptId:receipt.payload.receiptId,fullSha:sample.fullSha,providerRequestSha:receipt.payload.providerRequestSha,
+    htmlSha:p.htmlSha,artifactDigest:p.zipDigest,runId:(p.run as any).id,artifactId:(p.artifact as any).id,stashBlob:p.stashBlob};
+  return distinctFinal(chain,record)?{detail:JSON.stringify(record),actor}:null;
+ }catch{return null;}
+}
+// Read only the existing projected Task fields. A generic supersede, cancelled
+// PR, false/malformed history or an unrelated target never releases ownership.
+export function witnessedDirectDraftRetirement(t:SeoTaskRecord):boolean{
+ try{
+  if(!arr(t.history)||t.history.at(-1)?.event!==DIRECT_DRAFT_RETIREMENT_EVENT)return false;
+  const base=retirementChain(t,true),event=t.history.at(-1)!;
+  if(!base||event.actor!==base.actor)return false;
+  const {cp,chain,unmetAt}=base,r=JSON.parse(event.detail);
+  return exactKeys(r,retirementKeys)&&r.version==='direct-draft-retirement-v1'&&r.prNumber===chain[0].prNumber&&
+    r.headSha===cp.headSha&&r.sourceBlob===chain.at(-1)!.newSourceBlob&&
+    Number.isSafeInteger(r.runId)&&r.runId>0&&Number.isSafeInteger(r.artifactId)&&r.artifactId>0&&hex(r.stashBlob)&&
+    [r.receiptId,r.fullSha,r.providerRequestSha,r.htmlSha,r.artifactDigest].every(x=>hex(x,64))&&
+    at(unmetAt)<=at(r.closedAt)&&at(r.closedAt)<=at(event.at)&&distinctFinal(chain,r);
+ }catch{return false;}
+}
+
 // Existing normal merge remains unchanged except a revised direct chain may
 // only complete its original independently verified draft PR.
 export function directDraftRevisionPrNumber(t:SeoTaskRecord,settled=false):number|null|undefined{

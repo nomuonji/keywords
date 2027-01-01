@@ -5,7 +5,7 @@ import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedReco
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber, directDraftCompletionEvidenceShape, validateDirectDraftCompletion } from './seo-direct-draft-revision.js';
+import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber, directDraftCompletionEvidenceShape, validateDirectDraftCompletion, DIRECT_DRAFT_RETIREMENT_EVENT, directDraftRetirementEvidenceShape, validateDirectDraftRetirement } from './seo-direct-draft-revision.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
@@ -13,6 +13,7 @@ import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, Seo
 import { themeCandidateForTask } from './theme-research.js';
 import { assertSeoTaskEvaluation, seoTaskEvaluationShape } from './seo-evaluation-registry.js';
 import { seoPlanningDigestGet } from './seo-planning-digest.js';
+import { validField as validEditorialTaskField } from './editorial-site-worklist.js';
 import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from './editorial-legacy-pages-binding.js';
 import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
@@ -275,6 +276,7 @@ export const seoTaskUpdateShape = {
   gitOperationCheckpoint: seoGitOperationCheckpoint.optional(),
   directDraftRevision: directDraftRevisionEvidenceShape.optional().describe('Exact current same-run witnessed unpublished single-record draft revision proof. Transient only; never stored as Task body. No new release or ownership.'),
   directDraftCompletion: directDraftCompletionEvidenceShape.optional().describe('Exact latest revised direct head native pass and build evidence; transient, required only for revised completion.'),
+  directDraftRetirement: directDraftRetirementEvidenceShape.optional().describe('Exact closed-unmerged unpublished revised direct draft and authenticated last native miss; transient terminal supersede only.'),
   appendHistory: historyEntry.optional()
 };
 const seoTaskUpdateSchema = z.object(seoTaskUpdateShape).strict();
@@ -1501,7 +1503,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const args = seoTaskUpdateSchema.parse(input);
   if(isReservedMergedRecoveryEvent(args.appendHistory?.event))
     throw Error('This historical merged recovery receipt is reserved for the internal verified controller');
-  if(args.appendHistory?.event===DIRECT_DRAFT_REVISION_EVENT)
+  if(args.appendHistory?.event===DIRECT_DRAFT_REVISION_EVENT||args.appendHistory?.event===DIRECT_DRAFT_RETIREMENT_EVENT)
     throw Error('Direct draft revision history is reserved for the verified transition');
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
@@ -1510,6 +1512,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     throw Error('descendant publication binding requires exact routed current Task document');
   const current = normalizeSeoTask(rawCurrent);
   if (current.revision !== args.expectedRevision) throw new Error('Revision conflict: read the current SEO task and reapply the edit');
+  if(current.history?.some(e=>e.event===DIRECT_DRAFT_RETIREMENT_EVENT))throw Error('Retired direct draft Task is immutable; replan independently');
   // A capability gap in an external runner does not change the Task. Its
   // identical preflight report must not write another document revision every
   // hour (and churn the queue) while the connector is still unavailable.
@@ -1538,7 +1541,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
       throw new Error('Allocation effort exceeds active policy cap');
     allocationPolicyRevision = macroPolicy.revision;
   }
-  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, directDraftCompletion, ...patch } = args;
+  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, directDraftCompletion, directDraftRetirement, ...patch } = args;
   const effectiveClaimRunId = checkpointPatch
     ? seoTaskCheckpointClaimRunId(claimRunId, checkpointPatch.runId)
     : claimRunId;
@@ -1573,7 +1576,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   // required before replacing the prior head. The proof itself is not stored.
   let revisionReceipt:ReturnType<typeof validateDirectDraftRevision>=null;
   if(directDraftRevision!==undefined){
-    if(!checkpointPatch||appendHistory||deliveryPatch||deploymentPatch||directDraftCompletion!==undefined||!claimRunId||claimRunId!==current.executionClaim?.runId||
+    if(!checkpointPatch||appendHistory||deliveryPatch||deploymentPatch||directDraftCompletion!==undefined||directDraftRetirement!==undefined||!claimRunId||claimRunId!==current.executionClaim?.runId||
       Object.values(patch).some(value=>value!==undefined))
       throw Error('Direct draft revision requires an isolated same-claim checkpoint update');
     revisionReceipt=validateDirectDraftRevision(current,{...checkpointPatch,headSha:checkpointPatch.headSha??null},directDraftRevision,Date.parse(t));
@@ -1581,6 +1584,24 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     const site=await siteRegistryGet({id:current.siteId});
     if(site.status!=='active'||site.repository!==current.repo||site.productionUrl!=='https://whisky-en.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')
       throw Error('Direct draft revision current site registry mismatch; HOLD');
+  }
+  let retirementReceipt:ReturnType<typeof validateDirectDraftRetirement>=null;
+  if(directDraftRetirement!==undefined){
+    if(Object.keys(args).some(k=>!['id','expectedRevision','status','directDraftRetirement'].includes(k))||patch.status!=='superseded')
+      throw Error('Direct draft retirement requires an isolated terminal superseded transition; HOLD');
+    // Legacy normalization is for ordinary reads, never positive retirement
+    // evidence. Bind the actual physical Task and require the raw fields.
+    const fields=['id','revision','siteId','repo','taskType','status','targetUrls','articleIds','history','executionClaim','deliveryHandoff','deploymentVerification',
+      'gitOperationCheckpointRequired','gitOperationCheckpoint','completedAt','resultCommitSha','updatedAt'];
+    if(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||!previous.updateTime.trim()||
+      !previous.fields||!fields.every(k=>Object.hasOwn(previous.fields,k)&&validEditorialTaskField(previous.fields[k]))||
+      rawCurrent.id!==args.id||rawCurrent.revision!==args.expectedRevision)
+      throw Error('Direct draft retirement requires exact routed current Task; HOLD');
+    retirementReceipt=validateDirectDraftRetirement(rawCurrent,directDraftRetirement,Date.parse(t));
+    if(!retirementReceipt)throw Error('Direct draft retirement evidence incomplete or conflicting; HOLD');
+    const site=await siteRegistryGet({id:current.siteId});
+    if(site.status!=='active'||site.repository!==current.repo||site.productionUrl!=='https://whisky-en.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')
+      throw Error('Direct draft retirement current site registry mismatch; HOLD');
   }
   const revisedPr=directDraftRevisionPrNumber(current);
   // Direct release is preselected before a Git write. Completion is an
@@ -1698,6 +1719,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
 
   const history = [...(current.history ?? [])];
   if(revisionReceipt)history.push({actor:current.executionClaim!.actor,event:DIRECT_DRAFT_REVISION_EVENT,detail:revisionReceipt.detail,at:t});
+  else if(retirementReceipt)history.push({actor:retirementReceipt.actor,event:DIRECT_DRAFT_RETIREMENT_EVENT,detail:retirementReceipt.detail,at:t});
   else if (appendHistory) history.push({ ...appendHistory, at: appendHistory.at ?? t });
   const status = patch.status ?? current.status;
   const deploymentVerification: SeoTaskRecord['deploymentVerification'] = deploymentPatch === undefined
@@ -1807,7 +1829,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const record: SeoTaskRecord = {
     ...current,
     ...Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)),
-    articleIds: errorAmendment || checkpointOnly || settledRefreshOnly || historicalDescendantOnly || historicalNoEditOnly ? current.articleIds : await taskArticleIds(current),
+    articleIds: errorAmendment || checkpointOnly || settledRefreshOnly || historicalDescendantOnly || historicalNoEditOnly || retirementReceipt ? current.articleIds : await taskArticleIds(current),
     status,
     allocationPolicyRevision,
     deploymentVerification,
