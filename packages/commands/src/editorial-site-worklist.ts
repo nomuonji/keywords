@@ -491,6 +491,13 @@ function absorb(target:Evidence,source:Evidence){
   target.valid=target.valid&&source.valid;
 }
 const blank=():Evidence=>({keys:[],blocked:new Set(),manual:new Set(),releases:new Map(),valid:true});
+// Both private query lanes require a fresh, Z-normalized Firestore snapshot.
+function strictTaskQueryTimestamp(x:unknown,readStartedAt:number,now:number):string {
+  if(!validDate(x)||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(x)||
+    Date.parse(x)<readStartedAt-1000||Date.parse(x)>now+1000)throw Error('invalid query readTime');
+  const [whole,fraction='']=x.slice(0,-1).split('.');
+  return whole+'.'+fraction.padEnd(9,'0');
+}
 // One all-status projection, no fallback reads. Any ambiguous envelope/scope
 // fails the whole cohort; a malformed known-site row invalidates that site.
 type EditorialCohortEvidence={status:'sampled'|'capped'|'unavailable';bySite:Map<string,Evidence>;documentCount:number|null;
@@ -519,14 +526,9 @@ export function readEditorialCohort(response:unknown,sites:Scope[],now=Date.now(
     // Firestore explicitly guarantees earlier documents are unchanged through
     // a later monotonically increasing RunQuery readTime. Reject out-of-order,
     // stale/future and premature-done streams, rather than invent completeness.
-    const timestamp=(x:unknown)=>{
-      if(!validDate(x)||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/.test(x)||Date.parse(x)<readStartedAt-1000||Date.parse(x)>now+1000)throw Error('invalid query readTime');
-      const [whole,fraction='']=x.slice(0,-1).split('.');
-      return whole+'.'+fraction.padEnd(9,'0');
-    };
     let previous='';
     for(const [i,r] of rows.entries()){
-      const at=timestamp(r.readTime);
+      const at=strictTaskQueryTimestamp(r.readTime,readStartedAt,now);
       if(at<previous||(r.done===true&&i!==rows.length-1)||
         ((capped||strictBudgetEnvelope)&&r.done!==undefined&&r.done!==true)||
         // A capped prefix is a negative completeness proof, not merely
@@ -1427,7 +1429,8 @@ function sameTaskReclaimHints(checked:CheckedTask[],raw:EditorialTriage,site:Sco
 
 // On-demand, single-site, read-only worklist. No score/queue write or claim.
 export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:EditorialTriage,
-  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver, proveTaskParent?:(names:readonly string[])=>boolean) {
+  fetchRows:(body:any)=>Promise<unknown>, now=Date.now(), repository?:string, resolveLiveAlias?:LiveAliasResolver, proveTaskParent?:(names:readonly string[])=>boolean,
+  proveEmptyTaskQuery?:(query:unknown,response:unknown)=>boolean) {
   let reason:SiteWorklistUnavailableReason='precheck_invalid';
   let scopeDiagnostic:ScopeDiagnostic|undefined;
   const report:ReportScopeDiagnostic=stage=>{scopeDiagnostic=stage;};
@@ -1441,8 +1444,10 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     const origin=new URL(siteUrl).origin,keyFor=(s:unknown)=>scopedKey(s,origin);
     const scoredKeys=new Set(raw.queue.map(q=>keyFor(q.url)));
     reason='query_failure';
-    const response=await fetchRows({structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
-      select:{fields:(resolveLiveAlias?EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}});
+    const query={structuredQuery:{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},
+      select:{fields:(resolveLiveAlias?EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION:projectionFields).map(fieldPath=>({fieldPath}))},limit:EDITORIAL_SCOPE_TASK_LIMIT}};
+    const readStartedAt=Date.now();
+    const response=await fetchRows(query);
     reason='invalid_envelope';
     const docs=extractVerifiedReleaseDocuments(response);
     if(!Array.isArray(response))return unavailable(reason);
@@ -1450,11 +1455,25 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // the existing response shape without it, but never infer complete scope
     // from an explicit false marker or from documents after a terminal marker.
     if(response.some((r,i)=>Object.hasOwn(r,'done')&&(r.done!==true||i!==response.length-1)))return unavailable(reason);
-    if(!docs.length)return unavailable('empty');
+    // Only the strict extractor's actual singleton readTime-only success
+    // may certify zero Tasks, and only with the private caller's routed query
+    // witness. An empty names list cannot replace the ordinary parent proof.
+    const emptyVerified=docs.length===0;
+    if(emptyVerified){
+      const scopeUrl=new URL(siteUrl);
+      if(!resolveLiveAlias||!asciiSiteId(siteId)||typeof repository!=='string'||
+        !/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(repository)||repository.split('/').some(x=>x==='.'||x==='..')||
+        scopeUrl.protocol!=='https:'||scopeUrl.username||scopeUrl.password||scopeUrl.port||scopeUrl.search||scopeUrl.hash||
+        proveEmptyTaskQuery?.(query,response)!==true)return unavailable('empty');
+    }
     // Exactly a full result is ambiguous. Never retry or infer absence beyond it.
     if(docs.length>=EDITORIAL_SCOPE_TASK_LIMIT)return unavailable('cap');
     const readTime=response[0]?.readTime;
     if(!validDate(readTime)||Date.parse(readTime)<Date.parse(raw.capturedAt)||Date.parse(readTime)>Date.now()+1000)return unavailable('readtime_invalid');
+    if(emptyVerified)try{
+      strictTaskQueryTimestamp(readTime,readStartedAt,Date.now());
+      if(new Date(Date.parse(readTime)).toISOString().slice(0,19)!==readTime.slice(0,19))return unavailable('readtime_invalid');
+    }catch{return unavailable('readtime_invalid');}
     if(response.some(r=>r.readTime!==readTime))return unavailable(distinctReadTimes(response));
     const ids=new Set<string>(),holds=new Set([...e.heldScoreKeys,...e.manualHoldKeys.filter(k=>scoredKeys.has(k))]);
     const releases=new Map<string,number>();
@@ -1579,6 +1598,13 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
     // digest visit can prove the optional body hash; never normalize malformed
     // stored observation fields into positive evidence through that projection.
     const result={status:'site_tasks_verified' as const,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,activeReviewQueue:withObservedFullSha(r.activeReviewQueue,raw,siteUrl),scopedRepairQueue:countsView(r)};
+    if(emptyVerified){
+      // Reuse the same routing above, retaining all historical/manual holds
+      // and releases. There is no Task, alias, lease or reclaim evidence.
+      const taskOwnershipSnapshot:TaskOwnershipSnapshot={version:'verified-site-task-snapshot-v1',siteId,
+        repository:repository!,sourceCapturedAt:raw.capturedAt,taskReadTime:readTime,taskCount:0,purpose:'task_list_projection_only',rows:[]};
+      return {...result,taskOwnershipSnapshot};
+    }
     // No query when the digest was already complete, no retry on an
     // unavailable/foreign/capped scope, and no new route-parent read. Even
     // a diagnostic exception cannot affect the normal scoped result.

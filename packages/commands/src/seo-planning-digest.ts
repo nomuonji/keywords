@@ -3,7 +3,7 @@ import { describePlanningDigestCapacity } from './seo-planning-digest-capacity.j
 import { createHash } from 'node:crypto';
 import { settleEditorialScope } from './editorial-scope-deadline.js';
 import { z } from 'zod';
-import { firestore, firestoreEditorialScopeRead, FirestoreError, field, value, routeFirestoreRequest, firestoreDocumentNameFor, markEditorialScopeHardTimeout } from '../../db/src/firestore.js';
+import { firestore, firestoreEditorialScopeRead, FirestoreError, field, value, routeFirestoreRequest, firestoreDocumentNameFor, markEditorialScopeHardTimeout, EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION, EDITORIAL_SCOPE_TASK_LIMIT } from '../../db/src/firestore.js';
 import { canonicalKey, publicArticleUrl, articleRoute } from './editorial-public-triage.js';
 import { readEditorialRepairRouting } from './editorial-repair-queue.js';
 import { editorialSampleCohort, admittedEditorialSamplePolicyContext } from './editorial-sample-policy-cohort.js';
@@ -89,6 +89,7 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
       digest.editorialTriage = {...triage, historicalScoredRows:triage.queue?.length ?? 0, repairQueue:readEditorialRepairRouting(triage,canonicalKey)};
       if(editorialWorklist===true && digest.siteId===siteId) {
         let taskQueryInit:RequestInit|undefined;
+        let completedTaskQuery:{query:unknown;response:unknown;parent:string;digestName:string}|undefined;
         const proveTaskParent=(names:readonly string[])=>{
           if(!taskQueryInit)return false;
           const routed=routeFirestoreRequest(':runQuery',taskQueryInit);
@@ -96,12 +97,28 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
           return names.length>0&&names.every(name=>name.startsWith(expectedParent)&&
             /^[^/]+$/.test(name.slice(expectedParent.length)));
         };
+        // A zero-row response has no document names. Bind it instead to
+        // the successful authenticated, exact-site Task query and the digest
+        // returned from the very same routed project/default database.
+        const proveEmptyTaskQuery=(query:unknown,response:unknown)=>{
+          const q=(query as any)?.structuredQuery;
+          const proof=completedTaskQuery;
+          return !!proof&&proof.query===query&&proof.response===response&&!scopeSignal!.aborted&&
+            taskQueryInit?.body===JSON.stringify(query)&&doc.name===proof.digestName&&
+            /^projects\/[^/]+\/databases\/\(default\)\/documents\/seoTasks$/.test(proof.parent)&&
+            q?.where?.fieldFilter?.value?.stringValue===siteId&&q.limit===EDITORIAL_SCOPE_TASK_LIMIT&&
+            JSON.stringify(q.select?.fields)===JSON.stringify(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.map(fieldPath=>({fieldPath})));
+        };
         retainHistorical(digest);trace('scope_verify');
         digest.editorialWorklist=await siteEditorialWorklist(siteId,digest.productionUrl,triage,
           async body=>{
             const init={method:'POST',body:JSON.stringify(body)};
             taskQueryInit=init;trace('task_query');
-            const rows=await firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);trace('scope_verify');return rows;
+            const routed=routeFirestoreRequest(':runQuery',init);
+            const parent=firestoreDocumentNameFor(routed,'seoTasks/_scopeProof').replace(/\/_scopeProof$/,'');
+            const digestName=firestoreDocumentNameFor(routed,'seoPlanningDigests/'+siteId);
+            const rows=await firestoreEditorialScopeRead(':runQuery',init,scopeSignal!);
+            completedTaskQuery={query:body,response:rows,parent,digestName};trace('scope_verify');return rows;
           },Date.now(),digest.repository,async(source,scope,names,report)=>{
             // No extra DB call: bind the complete task snapshot to the actual
             // routed project/database before a single read-only alias probe.
@@ -113,7 +130,7 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
               const {verifyLivePagesAliasScope}=await import('./editorial-live-pages-alias.js');
               return await verifyLivePagesAliasScope(source,scope,scopeSignal!,report);
             }finally{if(scopeSignal!.aborted)report('deadline');trace('scope_verify');}
-          },proveTaskParent);
+          },proveTaskParent,proveEmptyTaskQuery);
         trace('digest_finish');
         // The context is optional, derived only in this existing authenticated
         // scoped response. Empty cohort produces no new output or read. Use
