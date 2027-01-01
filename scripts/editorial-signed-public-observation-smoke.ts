@@ -160,6 +160,12 @@ try{
  const preferred=fitPreferredPlanningDigestPages(bookLike);
  assert.ok(preferred?.analyticsPatch);
  assert.equal(value(preferred.analyticsPatch.selectedCount),10,'routine analytics may not grow simply because immutable evidence needs more headroom');
+ const unknownBetweenLimits=structuredClone(bookLike);
+ const unknownPages=value(unknownBetweenLimits.pages);unknownPages[20]={...unknownPages[20],foreignEvidence:'not analytics'};
+ unknownBetweenLimits.pages=field(unknownPages);
+ assert.ok(encodedPlanningDigestBytes(unknownBetweenLimits)>500000&&encodedPlanningDigestBytes(unknownBetweenLimits)<MAX_ENCODED_PLANNING_DIGEST_BYTES);
+ assert.equal(fitPreferredPlanningDigestPages(unknownBetweenLimits),null,'refresh must not fall back for an unknown selection');
+ assert.deepEqual(fitEncodedPlanningDigestPages(unknownBetweenLimits),{},'signed writer may preserve existing raw without any page compaction within the hard cap');
  const bookSynced=await capacityWriter({siteId:site.id,receipts:[a]});
  assert.equal(bookSynced.synced,1);assert.equal(capacityCounts.save,bookBefore+1);
  assert.ok(encodedPlanningDigestBytes(capacityDoc.fields)<MAX_ENCODED_PLANNING_DIGEST_BYTES);

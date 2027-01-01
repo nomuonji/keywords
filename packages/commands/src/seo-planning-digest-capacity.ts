@@ -79,7 +79,8 @@ export function fitPreferredPlanningDigestPages(fields:Record<string,unknown>):{
   const preferred=fitEncodedPlanningDigestPages(fields,PREFERRED_ANALYTICS_DIGEST_BYTES);
   if(preferred)return preferred;
   const {values,knownAnalyticsShape}=planningPageSelection(fields);
-  if(knownAnalyticsShape&&values&&values.length>10){
+  if(!knownAnalyticsShape||!values)return null;
+  if(values.length>10){
     const analyticsPatch=pagePatch(values,10);
     return encodedPlanningDigestBytes({...fields,...analyticsPatch})<=MAX_ENCODED_PLANNING_DIGEST_BYTES?{analyticsPatch}:null;
   }

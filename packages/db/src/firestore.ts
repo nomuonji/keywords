@@ -331,7 +331,9 @@ export async function firestoreEditorialScopeRead(path:string,init:RequestInit|u
     typeof filter.value.stringValue==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(filter.value.stringValue)&&
     Number.isSafeInteger(q.limit)&&q.limit>0&&q.limit<=EDITORIAL_SCOPE_TASK_LIMIT;
   if(!safeInit||!digest&&!tasks)throw Error('not_editorial_scope_read');
-  try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,init,signal);signal.throwIfAborted();return result;}
+  // A redirected Task query could otherwise return an unrelated successful
+  // empty response. Keep this already admitted scoped query on its exact route.
+  try {signal.throwIfAborted();const result=await firestoreRequestForTarget(routeFirestoreRequest(path,init),path,tasks?{...init,redirect:'error'}:init,signal);signal.throwIfAborted();return result;}
   catch(error){if(error instanceof FirestoreError&&error.status===429)throw error;signal.throwIfAborted();throw error;}
 }
 

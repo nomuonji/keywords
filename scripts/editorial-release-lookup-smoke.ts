@@ -449,6 +449,9 @@ import { readEditorialRepairRouting } from '../packages/commands/src/editorial-r
  assertUnavailable(await lookup([{...doc(),done:false},doc(task,2)]),'invalid_envelope');
  assertUnavailable(await lookup([{...doc(),done:true},{...doc(task,2),done:true}]),'invalid_envelope');
  assertUnavailable(await lookup([{readTime:time}]),'empty');
+ assertUnavailable(await siteEditorialWorklist(site,origin,raw,async()=>[{readTime:time}],now,'fixture/test',
+   async()=>{throw Error('empty lookup must not invoke alias');},()=>true),'empty');
+
  assertUnavailable(await lookup(Array.from({length:200},(_,i)=>doc(task,i+1))),'cap');
  assertUnavailable(await lookup([readAt(doc(),'2026-12-22T09:00:00Z')]),'readtime_invalid');
  assertUnavailable(await lookup([doc(),readAt(doc(task,2),'2026-12-22T12:00:00.000000001Z')]),'readtime_monotonic_distinct');

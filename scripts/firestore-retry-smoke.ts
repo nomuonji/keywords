@@ -152,12 +152,12 @@ try {
    where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}},limit:200}})};
  assert.equal(EDITORIAL_SCOPE_TASK_LIMIT,200);
  const digestDoc=()=>{
-   const at=new Date(Date.now()-1000).toISOString(),h='a'.repeat(64),key=canonicalKey(url);
+   const at=new Date(Date.now()-(mode==='routeEmptyStale'?60_000:1000)).toISOString(),h='a'.repeat(64),key=canonicalKey(url);
    const triage={status:'sampled',capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,
      queue:[{url,observedAt:at,excerptSha:h,valueRisk:.25,claimRisk:.2}],
      visits:[{key,at,scoredAt:at,fullSha:h,excerptSha:h,valueRisk:.25,claimRisk:.2,scoreRubricVersion:'reader-value-v3',routingObservation:{inventorySeenAt:at}}],
      queueRouting:{policyVersion:'clef-repair-v2',rubricVersion:'reader-value-v3',capturedAt:at,inventoryComplete:true,
-       heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[],manualHoldKeys:[]}};
+       heldLookupComplete:false,releaseLookupComplete:false,unscoredInInventory:0,heldInScope:mode==='routeEmptyHeld'?1:0,heldScoreKeys:mode==='routeEmptyHeld'?[key]:[],manualHoldKeys:mode==='routeEmptyHeld'?[key]:[]}};
    return {fields:Object.fromEntries(Object.entries({siteId,productionUrl:origin,repository:repo,editorialTriage:triage}).map(([k,v])=>[k,field(v)]))};
  };
  const capacityDoc=()=>{
@@ -282,6 +282,29 @@ try {
        const q=JSON.parse(String(init?.body)).structuredQuery;observedTaskLimits.push(q.limit);
        if(mode.startsWith('route'))assert.deepEqual(q.select?.fields?.map((x:any)=>x.fieldPath),EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION);
      }
+     if(mode.startsWith('routeEmpty')){
+       if(!u.endsWith(':runQuery')){
+         const doc=digestDoc();
+         const name='projects/'+(mode==='routeEmptyForeign'?'foreign-project':process.env.SITES_FIREBASE_PROJECT_ID)+'/databases/(default)/documents/seoPlanningDigests/'+siteId;
+         return Response.json({...doc,...(mode==='routeEmptyMissing'?{}:{name})});
+       }
+       assert.equal(init?.redirect,'error');assert.equal(init?.method,'POST');
+       assert.equal(u,'https://firestore.googleapis.com/v1/projects/'+process.env.SITES_FIREBASE_PROJECT_ID+'/databases/(default)/documents:runQuery');
+       const q=JSON.parse(String(init?.body)).structuredQuery;
+       assert.deepEqual(q.from,[{collectionId:'seoTasks'}]);
+       assert.deepEqual(q.where,{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:{stringValue:siteId}}});
+       if(mode==='routeEmptyDenied')return Response.json({error:{status:'PERMISSION_DENIED'}},{status:403});
+       if(mode==='routeEmptyRedirect')return new Response(null,{status:307,headers:{location:'https://example.invalid/foreign'}});
+       if(mode==='routeEmptyArray')return Response.json([]);
+       if(mode==='routeEmptyNull')return Response.json(null);
+       const readTime=new Date(Date.now()+(mode==='routeEmptyStale'?-30_000:mode==='routeEmptyFuture'?30_000:0)).toISOString();
+       if(mode==='routeEmptyNoTime')return Response.json([{done:true}]);
+       if(mode==='routeEmptyPartial')return Response.json([{readTime,done:false}]);
+       if(mode==='routeEmptySkipped')return Response.json([{readTime,skippedResults:1}]);
+       if(mode==='routeEmptyMixed')return Response.json([{readTime},{readTime,done:true}]);
+       if(mode==='routeEmptyOffset')return Response.json([{readTime:readTime.replace(/Z$/,'+00:00')}]);
+       return Response.json([{readTime,...(mode==='routeEmptyDone'?{done:true}:{})}]);
+     }
      if(mode==='db'||mode==='routeDigestTimeout'||(mode==='routeQueryTimeout'&&u.endsWith(':runQuery')))return pending(signal);
      if(mode==='dbBody')return {ok:true,json:()=>pending(signal)} as unknown as Response;
      if(mode==='routeHardDigestHeaders')return nonCooperative(lateHeader(digestDoc()));
@@ -374,6 +397,31 @@ try {
        assert.deepEqual(scoped.editorialWorklist.activeReviewQueue,[]);
      }
    }
+   // Only a complete authenticated equality query's strict, fresh, empty
+   // response and exact digest/task route can establish a zero-owner snapshot.
+   for(const name of ['routeEmpty','routeEmptyDone','routeEmptyHeld','routeEmptyMissing','routeEmptyForeign','routeEmptyDenied',
+     'routeEmptyRedirect','routeEmptyArray','routeEmptyNull','routeEmptyNoTime','routeEmptyPartial','routeEmptySkipped','routeEmptyMixed','routeEmptyStale','routeEmptyFuture','routeEmptyOffset']){
+     reset(name);
+     const result=await seoPlanningDigestGet({siteId,editorialWorklist:true});
+     const scope=result.editorialWorklist;
+     assert.equal(dbCalls,2,name);assert.deepEqual(observedTaskLimits,[200],name);
+     assert.deepEqual(requestedTimeouts,[60_000],name);assertSameSignal();
+     assert.equal(observed.filter(x=>x.kind==='provider'||x.kind==='public').length,0,name);
+     if(['routeEmpty','routeEmptyDone','routeEmptyHeld'].includes(name)){
+       assert.equal(scope.status,'site_tasks_verified',name);
+       assert.deepEqual(scope.taskOwnershipSnapshot,{version:'verified-site-task-snapshot-v1',purpose:'task_list_projection_only',
+         siteId,repository:repo,sourceCapturedAt:scope.sourceCapturedAt,taskReadTime:scope.taskReadTime,taskCount:0,rows:[]},name);
+       assert.equal(scope.activeReviewQueue.length,name==='routeEmptyHeld'?0:1,name);
+       assert.equal(scope.scopedRepairQueue.counts.held,name==='routeEmptyHeld'?1:0,name);
+       assert.equal(scope.sameTaskReclaimHints,undefined,name);
+     }else{
+       assert.equal(scope.status,'unavailable',name);
+       assert.equal(scope.taskOwnershipSnapshot,undefined,name);
+       assert.deepEqual(scope.activeReviewQueue,[],name);
+       assert.equal(scope.scopedRepairQueue,null,name);
+     }
+   }
+   console.log('Verified zero Task scope: exact successful routed singleton, fresh timestamp, existing holds and no extra read; 13 failure shapes closed');
    process.env.CLOUDFLARE_ACCOUNT_ID='fixture-account';process.env.CLOUDFLARE_API_TOKEN='fixture-cf-token';
    for(const [name,provider,publicCount,success,diagnostic,candidate] of [
      ['routeAliasGood',2,3,true,undefined,undefined],['routeAliasHold',2,3,true,undefined,undefined],
