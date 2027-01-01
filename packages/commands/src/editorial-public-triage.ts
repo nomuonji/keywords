@@ -137,6 +137,10 @@ export function articleRoute(raw:string):'article'|'unknown'|'utility'{
     // Bungu's public store directory is a navigation hub (PageLayout with PostCards),
     // not a review. Keep all actual store-guide articles and other origins eligible.
     if(raw==='https://bungu.antonbase.com/stores/'||raw==='https://bungu.antonbase.com/stores')return 'utility';
+    // The Kokeniwa Japanese fan-guide index uses CollectionPage with Article
+    // hasPart links, not a reading body. Only this exact canonical index is
+    // utility; the child fan-guide articles keep their existing unknown lane.
+    if(raw==='https://ja.kokeniwa.net/fans/'||raw==='https://ja.kokeniwa.net/fans')return 'utility';
     if(qualificationCategoryHubUrls.has(raw))return 'utility';
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
