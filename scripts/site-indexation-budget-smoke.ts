@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
-import { isTemporaryGoogleInspectionFailure, classifyGoogleInspectionFailures } from './site-indexation-transient.js';
+import { isTemporaryGoogleInspectionFailure, isGoogleInspectionAuthorizationFailure, classifyGoogleInspectionFailures } from './site-indexation-transient.js';
 import { addInspectionObservation, addInspectionResult, emptyInspectionObservationSummary, emptySiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
 
 const workflow = readFileSync('.github/workflows/site-indexation.yml', 'utf8');
@@ -31,15 +31,17 @@ const indexationGaps = hours.map(hour => {
 });
 assert.equal(Math.min(...indexationGaps), 54, 'nominal measurement precedes the 09:17 UTC sweep by 54 minutes');
 
-// The scheduler YAML itself must not trigger an extra inspection; genuine code
-// changes on main still request normal reconciliation, and dispatch is unchanged.
+// Only an inspection policy change on main requests immediate reconciliation.
+// Scheduler implementation/diagnostic fixes wait for the next normal run.
 const pushBlock = workflow.match(/^  push:\n([\s\S]*?)(?=^  [a-z_]+:)/m);
 assert.ok(pushBlock, 'existing push reconciliation must remain configured');
 assert.match(pushBlock[1], /^    branches: \[main\]$/m);
 const pushPaths = [...pushBlock[1].matchAll(/^      - '([^']+)'$/gm)].map(match => match[1]);
-assert.deepEqual(pushPaths, ['scripts/site-indexation-sweep.ts', 'scripts/site-indexation-policy.ts'],
-  'only existing execution/policy code changes trigger immediate reconciliation');
-assert.ok(!pushPaths.includes('.github/workflows/site-indexation.yml'), 'schedule-only edits must not trigger an extra sweep');
+assert.deepEqual(pushPaths, ['scripts/site-indexation-policy.ts'],
+  'only the existing policy change triggers immediate reconciliation');
+for (const path of ['.github/workflows/site-indexation.yml', 'scripts/site-indexation-sweep.ts', 'scripts/site-indexation-transient.ts', 'scripts/site-indexation-budget-smoke.ts']) {
+  assert.ok(!pushPaths.includes(path), `${path} must not trigger an extra sweep`);
+}
 assert.match(workflow, /^  workflow_dispatch:$/m);
 
 const perRun = envNumber('SITE_INDEXATION_PROPERTY_RUN_BUDGET');
@@ -143,6 +145,23 @@ assert.deepEqual(classifyGoogleInspectionFailures(3,[{error:internal},{error:'HT
 assert.deepEqual(classifyGoogleInspectionFailures(3,[{error:internal}]), {transient:1,other:2,unreported:2}, 'truncated error details must not be assumed transient');
 // The job's exit code depends on nontransient (blocking) failures only.
 assert.equal(temporaryOnly.other,0);
+
+const denied = 'HTTP 403 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect: PERMISSION_DENIED';
+assert.equal(isGoogleInspectionAuthorizationFailure(denied), true);
+assert.equal(isGoogleInspectionAuthorizationFailure('HTTP 401 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect'), true);
+assert.equal(isGoogleInspectionAuthorizationFailure('invalid_grant'), true);
+for (const message of [internal, timeout, 'HTTP 503 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect', 'Firestore 429 RESOURCE_EXHAUSTED', 'HTTP 200 OK', 'schema is invalid']) {
+  assert.equal(isGoogleInspectionAuthorizationFailure(message), false);
+}
+assert.deepEqual(classifyGoogleInspectionFailures(1,[{error:denied}]), {transient:0,other:1,unreported:0}, 'authorization failure remains blocking');
+// The due result or thrown authorization error must set the same property-local
+// flag before the proactive inventory read. No additional API or DB lookup.
+const due = scheduler.slice(scheduler.indexOf('async function sweepProperty'), scheduler.indexOf('// If the normal due queue is sparse'));
+assert.match(due, /let proactiveAuthorizationBlocked = false/);
+assert.match(due, /callFailures\.some\([\s\S]*?isGoogleInspectionAuthorizationFailure\(item\.error\)\)\) proactiveAuthorizationBlocked = true/);
+assert.match(due, /if \(isGoogleInspectionAuthorizationFailure\(message\)\) proactiveAuthorizationBlocked = true/);
+assert.match(scheduler, /if \(remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked\) \{\s*for \(const site of ordered\) \{\s*try \{\s*const rows = await allIndexationRows\(site\.id\)/);
+
 
 console.log(JSON.stringify({
   scheduledRunsPerDay: hours.length,

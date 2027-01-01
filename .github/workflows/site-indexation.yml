@@ -7,12 +7,11 @@
 name: site-indexation
 
 on:
-  # Reconcile immediately when sweep or policy code changes on main.
-  # Schedule-only edits take effect at the next scheduled run, without an extra sweep.
+  # Reconcile immediately when the inspection policy changes on main.
+  # Sweep implementation and schedule edits take effect on the next regular run.
   push:
     branches: [main]
     paths:
-      - 'scripts/site-indexation-sweep.ts'
       - 'scripts/site-indexation-policy.ts'
   workflow_dispatch:
   schedule:
