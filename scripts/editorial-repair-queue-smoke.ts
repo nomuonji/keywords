@@ -833,6 +833,42 @@ for(const bad of [
     const invalid=await replanLookup(rows);assert.equal(invalid.status,'unavailable');assert.deepEqual(invalid.activeReviewQueue,[]);
   }
   assert.equal((await replanLookup(replanRows,()=>false)).status,'unavailable');
+  // Only the existing authenticated exact-response and physical-parent
+  // witnesses permit a bounded lookup pointer; routing stays unavailable.
+  const invalidLocal={...replanSuccessor,targetUrls:[independentReplanURL],
+    deploymentVerification:{...replanSuccessor.deploymentVerification,checkedAt:null}};
+  const invalidRows=[...replanRows,row('local-invalid-evidence',invalidLocal)];
+  assert.equal(Object.hasOwn(await replanLookup(invalidRows),'otherTaskDiagnostic'),false);
+  const diagnosticLookup=async(rows:ReturnType<typeof row>[],parent=parentProof,proof=true)=>{
+    let actualQuery:unknown,reads=0;
+    const result=await siteEditorialWorklist(id,siteOrigin,blogRaw,async q=>{reads++;actualQuery=q;return rows;},
+      time+500,repository,correctionResolver,parent,(q,r)=>proof&&q===actualQuery&&r===rows);
+    assert.equal(reads,1);assert.equal(providerCalls,0);return result;
+  };
+  const explained:any=await diagnosticLookup(invalidRows);
+  assert.equal(explained.status,'unavailable');assert.equal(explained.scopeDiagnostic,'other_task_unproven');
+  assert.deepEqual(explained.activeReviewQueue,[]);assert.equal(explained.scopedRepairQueue,null);
+  assert.deepEqual(explained.otherTaskDiagnostic,{cause:'invalid_evidence',taskId:'local-invalid-evidence'});
+  const repoMismatch:any=await diagnosticLookup([...replanRows,row('other-repo-private-id',{...invalidLocal,repo:'foreign/repo'})]);
+  assert.deepEqual(repoMismatch.otherTaskDiagnostic,{cause:'repo_mismatch'});
+  assert.equal(JSON.stringify(repoMismatch).includes('other-repo-private-id'),false);
+  for(const result of [
+    await diagnosticLookup(invalidRows,()=>false),
+    await diagnosticLookup(invalidRows,parentProof,false),
+    await diagnosticLookup([...replanRows,row('spoofed-id',{...invalidLocal,id:'unexpected'})]),
+    await diagnosticLookup([...replanRows,row('invalid-field',{...invalidLocal,unexpected:'private'})]),
+    await diagnosticLookup([...replanRows,row('unknown-target',{...invalidLocal,targetUrls:[independentReplanURL+'?q=private']})]),
+    await diagnosticLookup([...replanRows,row('normalized-duplicate',{...invalidLocal,targetUrls:[independentReplanURL,independentReplanURL.replace(/\/$/,'')]})]),
+    await diagnosticLookup([...replanRows,row('private-path',{...invalidLocal,targetUrls:[siteOrigin+'/private/foo/']})]),
+    await diagnosticLookup([...replanRows,row('admin-path',{...invalidLocal,targetUrls:[siteOrigin+'/admin/foo/']})]),
+    await diagnosticLookup([...replanRows,row('unknown-route',{...invalidLocal,targetUrls:[siteOrigin+'/unknown-route/']})]),
+    await diagnosticLookup([...replanRows,row('bad-physical/path',invalidLocal)]),
+    await diagnosticLookup([...replanRows,row('foreign-site-id',{...invalidLocal,siteId:'different-site'})]),
+  ]){
+    assert.equal(result.status,'unavailable');assert.equal(Object.hasOwn(result,'otherTaskDiagnostic'),false);
+    assert.deepEqual(result.activeReviewQueue,[]);
+  }
+
 
   // Canonical correction never releases another owner, nor does the existence
   // of one earlier verified release authorize a different or ambiguous row.

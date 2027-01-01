@@ -5,7 +5,7 @@ import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedReco
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber } from './seo-direct-draft-revision.js';
+import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber, directDraftCompletionEvidenceShape, validateDirectDraftCompletion } from './seo-direct-draft-revision.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
@@ -274,6 +274,7 @@ export const seoTaskUpdateShape = {
   claimRunId: seoTaskRunId.optional(),
   gitOperationCheckpoint: seoGitOperationCheckpoint.optional(),
   directDraftRevision: directDraftRevisionEvidenceShape.optional().describe('Exact current same-run witnessed unpublished single-record draft revision proof. Transient only; never stored as Task body. No new release or ownership.'),
+  directDraftCompletion: directDraftCompletionEvidenceShape.optional().describe('Exact latest revised direct head native pass and build evidence; transient, required only for revised completion.'),
   appendHistory: historyEntry.optional()
 };
 const seoTaskUpdateSchema = z.object(seoTaskUpdateShape).strict();
@@ -1537,7 +1538,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
       throw new Error('Allocation effort exceeds active policy cap');
     allocationPolicyRevision = macroPolicy.revision;
   }
-  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, ...patch } = args;
+  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, directDraftCompletion, ...patch } = args;
   const effectiveClaimRunId = checkpointPatch
     ? seoTaskCheckpointClaimRunId(claimRunId, checkpointPatch.runId)
     : claimRunId;
@@ -1572,7 +1573,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   // required before replacing the prior head. The proof itself is not stored.
   let revisionReceipt:ReturnType<typeof validateDirectDraftRevision>=null;
   if(directDraftRevision!==undefined){
-    if(!checkpointPatch||appendHistory||deliveryPatch||deploymentPatch||!claimRunId||claimRunId!==current.executionClaim?.runId||
+    if(!checkpointPatch||appendHistory||deliveryPatch||deploymentPatch||directDraftCompletion!==undefined||!claimRunId||claimRunId!==current.executionClaim?.runId||
       Object.values(patch).some(value=>value!==undefined))
       throw Error('Direct draft revision requires an isolated same-claim checkpoint update');
     revisionReceipt=validateDirectDraftRevision(current,{...checkpointPatch,headSha:checkpointPatch.headSha??null},directDraftRevision,Date.parse(t));
@@ -1594,13 +1595,14 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     && patch.status === 'completed' && deliveryPatch?.state === 'merged'
     && !!patch.resultCommitSha && /^[a-f0-9]{40}$/.test(patch.resultCommitSha)
     && !!deliveryPatch.prNumber && deliveryPatch.prUrl === `https://github.com/${current.repo}/pull/${deliveryPatch.prNumber}`
-    && (revisedPr===undefined||revisedPr===deliveryPatch.prNumber)
+    && (revisedPr===undefined?directDraftCompletion===undefined:revisedPr===deliveryPatch.prNumber&&validateDirectDraftCompletion(current,directDraftCompletion,patch.resultCommitSha,Date.parse(t)))
     && !!deliveryPatch.handedOffAt && !deliveryPatch.lastError
     && deliveryPatch.validationSummary.startsWith(directMarker)
     && appendHistory?.event === 'direct_repository_batch_merged'
     && current.repo !== 'nomuonji/moteru-lab'
     && !hasRecordedSeoTaskRefusal(current)
     && !current.history?.some(event => /refus|denied|safety_write_rejected|authorization_denied/i.test(event.event));
+  if(directDraftCompletion!==undefined&&!directMerged)throw Error('Direct repository batch revised completion requires exact latest signed pass and build evidence; HOLD');
   if (directIntent && (patch.status === 'completed' || deliveryPatch) && !directMerged) {
     throw new Error('Direct repository batch requires matching same-run merged receipt; no central dispatch or bare completion');
   }

@@ -1,5 +1,5 @@
 // Offline argument builder for fresh direct batches. No API, credentials, writes or retries.
-import { validateDirectDraftRevision, directDraftRevisionPrNumber } from '../packages/commands/src/seo-direct-draft-revision.js';
+import { validateDirectDraftRevision, directDraftRevisionPrNumber, validateDirectDraftCompletion } from '../packages/commands/src/seo-direct-draft-revision.js';
 // It consumes the current worker's ordinary readbacks. The server remains authoritative.
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -224,7 +224,8 @@ export function prepareDirectDraftRevision({task,claimRunId,newHead,proof,now=ne
 export function prepareDirectDraftRevisionCompletion(input) {
   insist(input?.stage==='handed_off'&&directDraftRevisionPrNumber(input.task)===input.observed?.pr?.number,
     'existing verified revision chain and same final PR');
-  return prepareDirectReceiptStages(input,mark);
+  insist(validateDirectDraftCompletion(input.task,input.proof,input.observed.pr.merge_commit_sha,Date.parse(input.now??new Date().toISOString())),'exact latest revised native pass and build evidence');
+  return {...prepareDirectReceiptStages(input,mark),directDraftCompletion:input.proof};
 }
 
 // Explicit trusted in-process route only. The ordinary CLI never exposes

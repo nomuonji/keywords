@@ -2,7 +2,7 @@ import {prepareDirectReceipt,prepareDirectDraftRevision,prepareDirectDraftRevisi
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { directDraftRevisionPrNumber,directDraftRevisionSample,DIRECT_DRAFT_REVISION_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
+import { directDraftRevisionPrNumber,directDraftRevisionSample,validateDirectDraftCompletion,DIRECT_DRAFT_REVISION_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
 import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
 import { CLEF_SAMPLE_POLICY_V3 as DRAFT_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION,PUBLIC_CLEF_RECEIPT_ISSUER,PUBLIC_CLEF_MODEL,PUBLIC_CLEF_RUBRIC,PUBLIC_CLEF_KEYS_ENV,signedPublicCanonicalJson,signedPublicSha,signedProviderPayload,signedOrdinaryRequest } from '../packages/commands/src/editorial-signed-public-observation.js';
@@ -564,9 +564,9 @@ try {
     const proof={observedAt:new Date().toISOString(),repository:{full_name:repo,private:true,visibility:'private',archived:false,default_branch:'main'},pr,allPrs:[pr],reviews:[],reviewThreads:[],
       branchRef:{ref:'refs/heads/'+branch,object:{type:'commit',sha:oldHead}},mainRef:{ref:'refs/heads/main',object:{type:'commit',sha:base}},
       preview:{site:{id:siteId,repository:repo,registryDeploymentProvider:'cloudflare_pages'},cloudflare:{project:{name:'whisky-media-en',productionBranch:'main',domains:['whisky-en.antonbase.com'],source:{type:'github',owner:'nomuonji',repoName:'whisky-media-en',previewDeploymentSetting:'custom',previewBranchExcludes:['seo/*']}},deployments:[{environment:'preview',skipped:true,skipReason:'branch_config',aliases:[],stages:[{status:'idle'}],trigger:{branch,commitHash:oldHead}}]}},
-      run:{id:1,repository:{id:2,full_name:repo},head_repository:{full_name:repo},path:'.github/workflows/editorial-check.yml',name:'Editorial checks',event:'pull_request',head_sha:oldHead,head_branch:branch,status:'completed',conclusion:'success',updated_at:scoredAt},
-      jobs:{jobs:[{status:'completed',conclusion:'success',steps:['Run existing content audit','Build static site','Select exact changed public pages','Retain only the changed public editorial pages'].map(name=>({name,conclusion:'success'}))}]},
-      artifact:{id:3,name:'editorial-pages-'+('d'.repeat(40)),expired:false,digest:'sha256:'+zipDigest,workflow_run:{id:1,repository_id:2,head_repository_id:2,head_branch:branch,head_sha:oldHead},created_at:scoredAt},zipDigest,artifactEntries:['index.html'],html,htmlSha:signedPublicSha(html),
+      run:{id:1,repository:{id:2,full_name:repo},head_repository:{full_name:repo},path:'.github/workflows/editorial-check.yml',name:'Editorial checks',event:'pull_request',head_sha:oldHead,head_branch:branch,status:'completed',conclusion:'success',updated_at:scoredAt,run_attempt:1,pull_requests:[]},
+      jobs:{jobs:[{run_id:1,head_sha:oldHead,run_attempt:1,status:'completed',conclusion:'success',steps:['Run existing content audit','Build static site','Select exact changed public pages','Retain only the changed public editorial pages'].map(name=>({name,conclusion:'success'}))}]},
+      artifact:{id:3,name:'editorial-pages-'+('d'.repeat(40)),expired:false,digest:'sha256:'+zipDigest,workflow_run:{id:1,repository_id:2,head_repository_id:2,head_branch:branch,head_sha:oldHead},created_at:scoredAt},buildMergeCommit:{sha:'d'.repeat(40),parents:[{sha:base},{sha:oldHead}]},zipDigest,artifactEntries:['index.html'],html,htmlSha:signedPublicSha(html),
       rawRequest,rawResponse,stashBlob:'f'.repeat(40),oldSource:source(oldNote,oldHead),newSource:source(nextNote,newHead),newCommit:{sha:newHead,tree:{sha:'e'.repeat(40)},parents:[{sha:oldHead}]},
       incrementalCompare:compare(oldHead,1),cumulativeCompare:compare(base,2),rationale:'Synthetic genuine source note distinction without changing any other field.'};
     try {
@@ -578,7 +578,8 @@ try {
         (p:any)=>{p.pr.state='closed';},(p:any)=>{p.pr.merged=true;},(p:any)=>{p.branchRef.object.sha=newHead;},(p:any)=>{p.mainRef.object.sha='d'.repeat(40);},
         (p:any)=>{p.reviewThreads=[{resolved:false}];},(p:any)=>{p.preview.cloudflare.project.source.previewBranchExcludes=[];},
         (p:any)=>{p.rawResponse.publicReceipt.payload.valueRisk=.01;},(p:any)=>{p.rawResponse.cached=true;},
-        (p:any)=>{p.artifact.workflow_run.head_sha='d'.repeat(40);},(p:any)=>{p.newCommit.parents.push({sha:'d'.repeat(40)});},
+        (p:any)=>{p.artifact.workflow_run.head_sha='d'.repeat(40);},(p:any)=>{p.jobs.jobs[0].run_id=99;},(p:any)=>{p.jobs.jobs[0].head_sha='d'.repeat(40);},(p:any)=>{p.jobs.jobs[0].run_attempt=2;},
+        (p:any)=>{p.buildMergeCommit.parents[0].sha='d'.repeat(40);},(p:any)=>{p.run.pull_requests=[{number:99}];},(p:any)=>{p.newCommit.parents.push({sha:'d'.repeat(40)});},
         (p:any)=>{p.cumulativeCompare.files.push({filename:'wrong.json',status:'modified',changes:1});},(p:any)=>{p.newSource={...p.oldSource,ref:newHead};},(p:any)=>{p.newSource.content+=' ';p.newSource.sha=createHash('sha1').update('blob '+Buffer.byteLength(p.newSource.content)+'\0').update(p.newSource.content).digest('hex');}
       ]) {
         const bad=structuredClone(proof);mutate(bad);
@@ -605,12 +606,21 @@ try {
       const secondPr={...pr,head:{...pr.head,sha:newHead}};
       const secondProof={...proof,observedAt:new Date().toISOString(),pr:secondPr,allPrs:[secondPr],branchRef:{...proof.branchRef,object:{type:'commit',sha:newHead}},
         preview:{...proof.preview,cloudflare:{...proof.preview.cloudflare,deployments:[{...proof.preview.cloudflare.deployments[0],trigger:{branch,commitHash:newHead}}]}},
-        run:{...proof.run,id:4,head_sha:newHead,updated_at:secondAt},artifact:{...proof.artifact,id:5,created_at:secondAt,workflow_run:{...proof.artifact.workflow_run,id:4,head_sha:newHead}},
+        run:{...proof.run,id:4,head_sha:newHead,updated_at:secondAt,pull_requests:[{number:prNumber,head:{ref:branch,sha:newHead,repo:{id:2,url:'https://api.github.com/repos/'+repo}},base:{ref:'main',sha:base,repo:{id:2,url:'https://api.github.com/repos/'+repo}}}]},
+        jobs:{jobs:[{...proof.jobs.jobs[0],run_id:4,head_sha:newHead}]},
+        artifact:{...proof.artifact,id:5,name:'editorial-pages-'+('6'.repeat(40)),digest:'sha256:'+('1'.repeat(64)),created_at:secondAt,workflow_run:{...proof.artifact.workflow_run,id:4,head_sha:newHead}},
+        buildMergeCommit:{sha:'6'.repeat(40),parents:[{sha:base},{sha:newHead}]},zipDigest:'1'.repeat(64),
         html:secondHtml,htmlSha:signedPublicSha(secondHtml),rawRequest:secondReq,rawResponse:secondRaw,stashBlob:'8'.repeat(40),
         oldSource:proof.newSource,newSource:source(thirdNote,thirdHead),newCommit:{sha:thirdHead,tree:{sha:'7'.repeat(40)},parents:[{sha:newHead}]},
         incrementalCompare:{...compare(newHead,1),head:thirdHead},cumulativeCompare:{...compare(base,3),head:thirdHead}};
       const args2=prepareDirectDraftRevision({task:revised,claimRunId:runId,newHead:thirdHead,proof:secondProof});
       await assert.rejects(seoTaskUpdate({...args2,directDraftRevision:{...secondProof,rawRequest,rawResponse}}),/HOLD/);
+      for(const mutate of [
+        (p:any)=>{p.zipDigest=zipDigest;p.artifact.digest='sha256:'+zipDigest;},
+        (p:any)=>{p.artifact.id=proof.artifact.id;},(p:any)=>{p.run.id=proof.run.id;p.jobs.jobs[0].run_id=proof.run.id;p.artifact.workflow_run.id=proof.run.id;},
+        (p:any)=>{p.oldSource=source('Synthetic substituted unrelated note.',newHead);},
+        (p:any)=>{p.newSource=source(oldNote,thirdHead);},(p:any)=>{p.run.pull_requests[0].base.sha='d'.repeat(40);},
+      ]){const bad=structuredClone(secondProof);mutate(bad);await assert.rejects(seoTaskUpdate({...args2,directDraftRevision:bad}),/HOLD/);}
       const revised2=await seoTaskUpdate(args2);assert.equal(revised2.gitOperationCheckpoint?.headSha,thirdHead);
       assert.equal(revised2.history.filter(e=>e.event===DIRECT_DRAFT_REVISION_EVENT).length,2);
       assert.deepEqual(JSON.parse(revised2.history.at(-1)!.detail).previous,revised.gitOperationCheckpoint);
@@ -618,7 +628,23 @@ try {
       assert.equal(directDraftRevisionSample(revised2,secondHtml,{fullShas:[sample.fullSha],providerRequestShas:[]}),null);
       assert.ok(directDraftRevisionSample(revised2,html.replace(oldNote,thirdNote),{fullShas:[sample.fullSha],providerRequestShas:[]}));
       const mergedSha='e'.repeat(40),observed={note:'Synthetic exact head and release checks.',verifiedDefaultBranch:'main',verifiedBaseBeforeMerge:base,verifiedMainContainsMergeSha:mergedSha,verifiedMergedFileBytes:true,verifiedRequiredChecksAndReleaseConditions:true,pr:{...pr,state:'closed',merged:true,merged_at:new Date().toISOString(),merge_commit_sha:mergedSha,head:{...pr.head,sha:thirdHead}}};
-      const final:any=prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed});
+      const thirdHtml=html.replace(oldNote,thirdNote),thirdSample=finalDraftSample(url,origin,thirdHtml,DRAFT_V3)!,thirdReq=signedOrdinaryRequest(scope,thirdSample,DRAFT_V3)!;
+      const thirdIdentity={...identity,fullSha:thirdSample.fullSha,excerptSha:thirdSample.excerptSha},thirdAt=new Date().toISOString(),thirdStandard={...standard,results:[{valueRisk:.1,claimRisk}]};
+      const thirdPayload={...payload,...thirdIdentity,receiptId:signedPublicSha(signedPublicCanonicalJson(thirdIdentity)),scoredAt:thirdAt,valueRisk:.1,standardRequestSha:signedPublicSha(JSON.stringify({nonSensitive:true,excerpts:[thirdSample.excerpt],samplePolicyVersion:DRAFT_V3})),standardResponseSha:signedPublicSha(JSON.stringify(thirdStandard)),providerRequestSha:signedPublicSha(JSON.stringify(signedProviderPayload([thirdSample.excerpt]))),portalArgumentsSha:signedPublicSha(JSON.stringify(thirdReq))};
+      const thirdRaw={...thirdStandard,publicReceipt:{payload:thirdPayload,keyId,signature:sign(null,Buffer.from(signedPublicCanonicalJson(thirdPayload)),key.privateKey).toString('base64url')}};
+      const finalProof={observedAt:new Date().toISOString(),pr:{...pr,head:{...pr.head,sha:thirdHead}},
+        run:{...secondProof.run,id:7,head_sha:thirdHead,updated_at:thirdAt,pull_requests:[]},jobs:{jobs:[{...proof.jobs.jobs[0],run_id:7,head_sha:thirdHead}]},
+        artifact:{...secondProof.artifact,id:8,name:'editorial-pages-'+('7'.repeat(40)),digest:'sha256:'+('2'.repeat(64)),created_at:thirdAt,workflow_run:{...proof.artifact.workflow_run,id:7,head_sha:thirdHead}},
+        buildMergeCommit:{sha:'7'.repeat(40),parents:[{sha:base},{sha:thirdHead}]},zipDigest:'2'.repeat(64),artifactEntries:['index.html'],html:thirdHtml,htmlSha:signedPublicSha(thirdHtml),
+        rawRequest:thirdReq,rawResponse:thirdRaw,stashBlob:'9'.repeat(40),source:source(thirdNote,thirdHead)};
+      assert.equal(validateDirectDraftCompletion(revised2,finalProof),true);
+      observed.pr.merged_at=new Date().toISOString();
+      const completionProof={...finalProof,pr:observed.pr,observedAt:new Date().toISOString()};
+      const final:any=prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed,proof:completionProof});
+      await assert.rejects(seoTaskUpdate({...final,directDraftCompletion:undefined}),/Direct repository batch/);
+      await assert.rejects(seoTaskUpdate({...final,directDraftCompletion:{...completionProof,rawRequest:secondReq,rawResponse:secondRaw}}),/Direct repository batch/);
+      await assert.rejects(seoTaskUpdate({...final,directDraftCompletion:{...completionProof,source:proof.newSource}}),/Direct repository batch/);
+      assert.throws(()=>prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed}),/exact latest/);
       await assert.rejects(seoTaskUpdate({...final,deliveryHandoff:{...final.deliveryHandoff,prNumber:99,prUrl:'https://github.com/'+repo+'/pull/99'}}),/Direct repository batch/);
       const done=await seoTaskUpdate(final);assert.equal(done.status,'completed');assert.equal(directDraftRevisionPrNumber(done,true),prNumber);
       console.log('Direct draft revision CAS: authenticated synthetic old miss, same PR/ref/path, prior immutable intent, no raw persistence, no same-body review and no alternate PR; negative controls passed.');
