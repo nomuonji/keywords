@@ -1,5 +1,5 @@
 import { witnessedDescendantPublication,witnessedJobWorldNoEdit,JOBWORLD_NO_EDIT_ID } from './seo-descendant-publication.js';
-import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionPrNumber } from './seo-direct-draft-revision.js';
+import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionPrNumber, witnessedDirectDraftRetirement } from './seo-direct-draft-revision.js';
 import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
@@ -1302,11 +1302,13 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     const noEdit=!Object.hasOwn(rawFields,'id')&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
       checkpoint.state==='none'&&claimState==='none'&&handoffState==='none'
       ?witnessedJobWorldNoEdit({...t,id:taskId},now):null;
-    const priorOperationUnresolved=!!boundLegacyTargets||!completedReceipt&&!noEdit&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
+    const retiredDraft=typedHistory&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
+      checkpoint.state==='recorded'&&claimState==='none'&&handoffState==='none'&&witnessedDirectDraftRetirement({...t,id:taskId});
+    const priorOperationUnresolved=!!boundLegacyTargets||!completedReceipt&&!noEdit&&!retiredDraft&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
       checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||
       !present('resultCommitSha')||t.resultCommitSha!==null||!present('completedAt')||t.completedAt!==null);
     const protectedScope=targetScope!=='same_origin'||active.has(t.status)||priorDenialOrReview||priorOperationUnresolved||heldTargets||
-      checkpoint.state==='unknown'||checkpoint.state==='recorded'&&checkpoint.phase!=='handed_off'||
+      checkpoint.state==='unknown'||checkpoint.state==='recorded'&&checkpoint.phase!=='handed_off'&&!retiredDraft||
       claimState!=='none'||!['none','merged'].includes(handoffState);
     rows.push({taskId,status:t.status,targetUrls:boundLegacyTargets??[...t.targetUrls],articleIds:[...t.articleIds],targetScope,...(boundLegacyTargets?{legacySourceTargets:[...t.targetUrls]}:{}),recordedRefusal,priorDenialOrReview,priorOperationUnresolved,
       checkpoint,claimState,handoffState,heldTargets,protectedScope,requiresPathProof:priorOperationUnresolved||protectedScope&&checkpoint.state!=='recorded',

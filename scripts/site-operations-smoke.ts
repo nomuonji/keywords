@@ -2,7 +2,7 @@ import {prepareDirectReceipt,prepareDirectDraftRevision,prepareDirectDraftRevisi
 import assert from 'node:assert/strict';
 import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { directDraftRevisionPrNumber,directDraftRevisionSample,validateDirectDraftCompletion,DIRECT_DRAFT_REVISION_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
+import { directDraftRevisionPrNumber,directDraftRevisionSample,validateDirectDraftCompletion,DIRECT_DRAFT_REVISION_EVENT,validateDirectDraftRetirement,witnessedDirectDraftRetirement,DIRECT_DRAFT_RETIREMENT_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
 import { finalDraftSample,canonicalKey,type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
 import { siteEditorialWorklist } from '../packages/commands/src/editorial-site-worklist.js';
 import { CLEF_REPAIR_RUBRIC } from '../packages/commands/src/editorial-repair-queue.js';
@@ -648,6 +648,7 @@ try {
       await assert.rejects(seoTaskUpdate({...final,directDraftCompletion:{...completionProof,source:proof.newSource}}),/Direct repository batch/);
       assert.throws(()=>prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed}),/exact latest/);
       await assert.rejects(seoTaskUpdate({...final,deliveryHandoff:{...final.deliveryHandoff,prNumber:99,prUrl:'https://github.com/'+repo+'/pull/99'}}),/Direct repository batch/);
+      const beforeCompletionFixture=structuredClone(docs.get(root+'seoTasks/'+id)!);
       const done=await seoTaskUpdate(final);assert.equal(done.status,'completed');assert.equal(directDraftRevisionPrNumber(done,true),prNumber);
       // Settled ownership projection omits taskType but must preserve exact scope.
       const projected={...done,taskType:undefined};assert.equal(directDraftRevisionPrNumber(projected as any,true),prNumber);
@@ -687,6 +688,58 @@ try {
         const row=(await readScoped(disallowed) as any).taskOwnershipSnapshot?.rows[0];
         assert.ok(!row||row.priorOperationUnresolved&&row.protectedScope);
       }
+      // Independent alternative in the in-memory fixture: the exact latest
+      // head genuinely misses instead of passing. Release only the claim,
+      // then retire the actually closed-unmerged own draft without rewriting CP.
+      docs.set(root+'seoTasks/'+id,beforeCompletionFixture);
+      const failedStandard={...thirdStandard,results:[{valueRisk:.3,claimRisk}]};
+      const failedPayload={...thirdPayload,valueRisk:.3,standardResponseSha:signedPublicSha(JSON.stringify(failedStandard))};
+      const failedRaw={...failedStandard,publicReceipt:{payload:failedPayload,keyId,signature:sign(null,Buffer.from(signedPublicCanonicalJson(failedPayload)),key.privateKey).toString('base64url')}};
+      const held=await seoTaskUpdate({id,expectedRevision:revised2.revision,claimRunId:runId,status:'proposed',appendHistory:{actor,event:'editorial_review_unmet',detail:'Synthetic authenticated distinct latest miss; no more genuine notes-only improvements.'}});
+      assert.equal(held.status,'proposed');assert.equal(held.executionClaim,null);assert.deepEqual(held.gitOperationCheckpoint,revised2.gitOperationCheckpoint);
+      const openPr={...finalProof.pr,closed_at:null};
+      const openRetirement={...finalProof,observedAt:new Date().toISOString(),pr:openPr,rawResponse:failedRaw,
+        repository:proof.repository,allPrs:[openPr],reviews:[],reviewThreads:[],branchRef:{...proof.branchRef,object:{type:'commit',sha:thirdHead}},mainRef:proof.mainRef,
+        preview:{...proof.preview,cloudflare:{...proof.preview.cloudflare,deployments:[{...proof.preview.cloudflare.deployments[0],trigger:{branch,commitHash:thirdHead}}]}},
+        cumulativeCompare:{...compare(base,3),head:thirdHead}};
+      assert.ok(validateDirectDraftRetirement(held,openRetirement,Date.now(),true));
+      const withPriorMisses={...held,history:held.history.flatMap(ev=>ev.event===DIRECT_DRAFT_REVISION_EVENT?[{event:'editorial_review_below_quality_target',actor,at:ev.at,detail:'Synthetic prior miss'},ev]:[ev])};
+      assert.ok(validateDirectDraftRetirement(withPriorMisses,openRetirement,Date.now(),true));
+      const dangling={...held,history:[...held.history.slice(0,-1),{...held.history.at(-1)!,event:'editorial_review_unmet'},held.history.at(-1)!]};
+      assert.equal(validateDirectDraftRetirement(dangling,openRetirement,Date.now(),true),null);
+      assert.equal(validateDirectDraftRetirement(held,openRetirement),null);
+      const closedPr={...openPr,state:'closed',merged:false,merged_at:null,closed_at:new Date().toISOString(),merge_commit_sha:finalProof.buildMergeCommit.sha};
+      const closedRetirement={...openRetirement,observedAt:new Date().toISOString(),pr:closedPr,allPrs:[closedPr]};
+      const retirementArgs={id,expectedRevision:held.revision,status:'superseded',directDraftRetirement:closedRetirement};
+      await assert.rejects(seoTaskUpdate({id,expectedRevision:held.revision,appendHistory:{actor,event:DIRECT_DRAFT_RETIREMENT_EVENT,detail:'forged retirement'}}),/reserved/);
+      await assert.rejects(seoTaskUpdate({...retirementArgs,status:'ready'}),/isolated/);
+      for(const mutate of [
+        (p:any)=>{p.pr.state='open';},(p:any)=>{p.pr.merged=true;},(p:any)=>{p.pr.merged_at=p.pr.closed_at;},
+        (p:any)=>{p.pr.closed_at=null;},(p:any)=>{p.pr.number=99;},(p:any)=>{p.mainRef.object.sha='d'.repeat(40);},
+        (p:any)=>{p.source=proof.newSource;},(p:any)=>{p.rawResponse=thirdRaw;},(p:any)=>{p.rawRequest=secondReq;p.rawResponse=secondRaw;},
+        (p:any)=>{p.zipDigest=zipDigest;p.artifact.digest='sha256:'+zipDigest;},(p:any)=>{p.reviews=[{state:'CHANGES_REQUESTED'}];},
+        (p:any)=>{p.observedAt=new Date(Date.now()-6*60_000).toISOString();}
+      ]){const bad=structuredClone(closedRetirement);mutate(bad);await assert.rejects(seoTaskUpdate({...retirementArgs,directDraftRetirement:bad}),/HOLD|Too big|Array must contain/);}
+      for(const bad of [
+        {...held,executionClaim:revised2.executionClaim},{...held,repo:'nomuonji/another-repo'},
+        {...held,deliveryHandoff:{...held.deliveryHandoff,state:'pr_open'}},
+        {...held,history:[...held.history.slice(0,-1),{...held.history.at(-1),event:'authorization_denied'}]},
+        {...held,history:[...held.history.slice(0,-1),{...held.history.at(-1),actor:'other-owner'}]}
+      ])assert.equal(validateDirectDraftRetirement(bad as any,closedRetirement),null);
+      const retired=await seoTaskUpdate(retirementArgs);assert.equal(retired.status,'superseded');assert.equal(retired.executionClaim,null);
+      assert.deepEqual(retired.gitOperationCheckpoint,held.gitOperationCheckpoint);assert.deepEqual(retired.deliveryHandoff,held.deliveryHandoff);
+      assert.deepEqual(retired.articleIds,held.articleIds);assert.equal(retired.completedAt,null);assert.equal(retired.resultCommitSha,null);
+      assert.deepEqual(retired.history.slice(0,-1),held.history);assert.equal(retired.history.at(-1)?.event,DIRECT_DRAFT_RETIREMENT_EVENT);
+      assert.ok(!JSON.stringify(retired).includes(thirdNote));assert.equal(witnessedDirectDraftRetirement(retired),true);
+      await assert.rejects(seoTaskUpdate({id,expectedRevision:retired.revision,status:'ready'}),/immutable/);
+      const retiredScoped=await readScoped(retired);const retiredRow=(retiredScoped as any).taskOwnershipSnapshot?.rows[0];
+      assert.equal(retiredRow?.priorOperationUnresolved,false);assert.equal(retiredRow?.protectedScope,false);
+      assert.equal((retiredScoped as any).scopedRepairQueue?.counts?.clefPassCurrent,0);
+      for(const bad of [
+        {...retired,history:retired.history.slice(0,-1)}, {...retired,status:'cancelled'},
+        {...retired,history:[...retired.history.slice(0,-1),{...retired.history.at(-1),detail:'{}'}]}
+      ]){const row=(await readScoped(bad) as any).taskOwnershipSnapshot?.rows[0];assert.ok(!row||row.protectedScope&&row.priorOperationUnresolved);}
+      console.log('Direct draft retirement: actual same-run miss proof, closed-unmerged exact own draft, no claim/checkpoint rewrite, scoped ownership released but no pass; unknown/refused/other owner/stale/merged/old raw rejected.');
       console.log('Direct draft revision CAS: authenticated synthetic old miss, same PR/ref/path, prior immutable intent, no raw persistence, no same-body review and no alternate PR; negative controls passed.');
     } finally {
       if(oldKeyring===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=oldKeyring;
