@@ -264,7 +264,7 @@ export function retainUnprovedEditorialNeutralAliases(incomplete:Set<string>,pen
 // completed canonical replacement can no longer poison an entire site's query.
 // This is not alias or release proof. The old record contributes only holds
 // for the already independently verified replacement scope.
-type CorrectedWrongTarget={paths:string[];at:number};
+type CorrectedWrongTarget={paths:string[];at:number;legacyReplan?:{successorId:string;supersededAt:number;path:string}};
 function strictCorrectionPaths(targets:unknown,origin:string,foreign:boolean):string[]|null {
   if(!Array.isArray(targets)||!targets.length)return null;
   try{
@@ -290,11 +290,35 @@ function correctionHistory(t:any,now:number):boolean{
     !hasRecordedSeoTaskRefusal(t);
 }
 function correctedWrongTarget(t:any,rawFields:Record<string,unknown>,site:Scope,now:number):CorrectedWrongTarget|null {
-  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='cancelled'||
-    !correctionHistory(t,now)||t.history.length!==2||t.history[0].event!=='ready'||
-    t.history[1].event!=='target_url_correction'||t.history[0].actor!==t.history[1].actor||
-    Date.parse(t.history[1].at)<=Date.parse(t.history[0].at))return null;
-  const paths=strictCorrectionPaths(t.targetUrls,new URL(site.productionUrl).origin,true);
+  if(t.siteId!==site.id||!site.repository||t.repo!==site.repository||!correctionHistory(t,now))return null;
+  const origin=new URL(site.productionUrl).origin;
+  let paths:string[]|null=null, at:number, legacyReplan:CorrectedWrongTarget['legacyReplan'];
+  if(t.status==='superseded'){
+    // Old proposed Pages URL replaced before any implementation. This is
+    // held foreign scope, not evidence that the old hostname is an alias.
+    const events=new Set(['ready','worker_claimed','skipped_cooldown','cooldown_deferred','allocation_classified','revalidated_and_reopened']);
+    const last=t.history.at(-1),prior=t.history.at(-2);
+    const successor=last?.event==='superseded_by_current_year_canonical_replan'&&
+      /^Replacement ([A-Za-z0-9_-]{1,100}) saved and read back ready\. Old proposed [A-Za-z0-9/ -]+ URL task was never implemented and has no unresolved claim\/checkpoint\/PR\/ref\. /.exec(last.detail);
+    const target=Array.isArray(t.targetUrls)&&t.targetUrls.length===1&&typeof t.targetUrls[0]==='string'&&
+      /^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev\/blog\/([a-z0-9_-]+)\/?$/.exec(t.targetUrls[0]);
+    if(!successor||!target||new URL(target[0]).href!==target[0]||new URL(target[0]).origin===origin||
+      !prior||t.history[0].event!=='ready'||t.history.slice(0,-1).some((ev:any)=>!events.has(ev.event))||
+      t.history.slice(1,-1).some((ev:any)=>ev.event==='ready')||
+      t.history.filter((ev:any)=>ev.event==='worker_claimed').length>1||
+      Date.parse(last.at)<=Date.parse(prior.at)||
+      !Object.hasOwn(rawFields,'articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||t.articleIds.length!==0||
+      Object.keys(rawFields).length!==EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length||
+      EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.some(k=>!Object.hasOwn(rawFields,k)||!validField(rawFields[k])))return null;
+    paths=['/blog/'+target[1]];at=Date.parse(prior.at);
+    legacyReplan={successorId:successor[1],supersededAt:Date.parse(last.at),path:'src/content/blog/'+target[1]+'.mdx'};
+  }else{
+    if(t.status!=='cancelled'||t.history.length!==2||t.history[0].event!=='ready'||
+      t.history[1].event!=='target_url_correction'||t.history[0].actor!==t.history[1].actor||
+      Date.parse(t.history[1].at)<=Date.parse(t.history[0].at))return null;
+    paths=strictCorrectionPaths(t.targetUrls,origin,true);
+    at=Date.parse(t.history[1].at);
+  }
   if(!paths)return null;
   const present=(k:string)=>Object.hasOwn(rawFields,k);
   const defaults=['executionClaim','gitOperationCheckpoint','acceptanceChecks','deliveryHandoff','deploymentVerification'];
@@ -312,12 +336,13 @@ function correctedWrongTarget(t:any,rawFields:Record<string,unknown>,site:Scope,
   if(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
     h.state!=='none'||h.validationSummary!==''||h.lastError!==''||
     ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null))return null;
-  return {paths,at:Date.parse(t.history[1].at)};
+  return {paths,at,...(legacyReplan?{legacyReplan}:{})};
 }
 function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence}[],
   site:Scope,now:number):{name:string;keys:string[]}|null{
   const origin=new URL(site.productionUrl).origin;
-  const matches=records.filter(({task:t})=>t.status==='completed'&&
+  const matches=records.filter(({name,task:t})=>t.status==='completed'&&
+    (!candidate.legacyReplan||name.slice(name.lastIndexOf('/')+1)===candidate.legacyReplan.successorId)&&
     JSON.stringify(strictCorrectionPaths(t.targetUrls,origin,false))===JSON.stringify(candidate.paths));
   if(matches.length!==1)return null;
   const {name,task:t,rawFields,evidence}=matches[0]!;
@@ -332,6 +357,16 @@ function correctionReplacement(candidate:CorrectedWrongTarget,records:{name:stri
     t.deliveryHandoff?.lastError!==''||t.history.at(-1)?.event!=='delivery_merged'||
     t.history.at(-1)?.actor!=='seo_delivery_controller'||t.history.at(-1)?.at!==t.completedAt)return null;
   const cp=t.gitOperationCheckpoint,h=t.deliveryHandoff,branch='seo/'+name.split('/').at(-1);
+  if(candidate.legacyReplan&&(
+    Object.keys(rawFields).length!==EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length||
+    EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.some(k=>!Object.hasOwn(rawFields,k)||!validField(rawFields[k]))||
+    t.executionClaim!==null||Date.parse(t.history[0].at)>=candidate.legacyReplan.supersededAt||
+    !Array.isArray(t.articleIds)||t.articleIds.length!==1||typeof t.articleIds[0]!=='string'||!(/^[A-Za-z0-9_-]{1,100}$/).test(t.articleIds[0])||
+    !Array.isArray(t.acceptanceChecks)||t.acceptanceChecks.length!==0||
+    JSON.stringify(t.history.map((ev:any)=>ev.event))!==JSON.stringify(['ready','worker_claimed','git_checkpoint_started',
+      'git_checkpoint_handoff_intent','delivery_push_pending','delivery_push_reconciled','delivery_pr_opened','central_ci_passed','delivery_merged'])||
+    Date.parse(t.history[1].at)<candidate.legacyReplan.supersededAt||
+    !Array.isArray(cp.paths)||cp.paths.length!==1||cp.paths[0]!==candidate.legacyReplan.path))return null;
   if(!correctionExactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
     cp.branch!==branch||cp.transport!=='prepared'||typeof cp.runId!=='string'||!cp.runId.trim()||
     ![cp.baseSha,cp.headSha].every(x=>typeof x==='string'&&/^[a-f0-9]{40}$/.test(x))||
@@ -811,7 +846,7 @@ type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_rev
 const ownershipSnapshotMaxBytes=96*1024;
 type OwnershipCheckpoint={state:'none'|'unknown'}|{state:'recorded';phase:string;paths:string[]};
 type OwnershipRow={
-  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'verified_live_legacy_alias_hold'|'verified_bound_legacy_alias_hold';legacySourceTargets?:string[];recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
+  taskId:string;status:string;targetUrls:string[];articleIds:string[];targetScope:'same_origin'|'explicit_cancelled_wrong_target'|'explicit_superseded_legacy_target'|'verified_live_legacy_alias_hold'|'verified_bound_legacy_alias_hold';legacySourceTargets?:string[];recordedRefusal:boolean;priorDenialOrReview:boolean;priorOperationUnresolved:boolean;
   checkpoint:OwnershipCheckpoint;claimState:'none'|'present'|'unknown';
   handoffState:string;heldTargets:boolean;protectedScope:boolean;requiresPathProof:boolean;requiresIdentityProof:boolean;
   reviewedNoEditOwnership?:NonNullable<ReturnType<typeof witnessedJobWorldNoEdit>>;
@@ -1112,7 +1147,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         return {...base,targetScopeCause:firstCause(),...(rowIdOmission?{rowIdOmission}:{}),
           ...(fingerprintEligible?{rowTaskFingerprint:createHash('sha256').update('my46-ownership-row-task-v1\0').update(JSON.stringify([site.id,site.repository,taskId])).digest('hex')}:{})};
         }
-      } else targetScope='explicit_cancelled_wrong_target';
+      } else targetScope=correctedForeign&&t.status==='superseded'?'explicit_superseded_legacy_target':'explicit_cancelled_wrong_target';
     } else {
       // Multiple spellings/aliases for one canonical path need a separate
       // existing identity resolution, not a complete-looking optional list.
