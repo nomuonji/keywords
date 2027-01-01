@@ -1,4 +1,5 @@
 import { witnessedDescendantPublication,witnessedJobWorldNoEdit,JOBWORLD_NO_EDIT_ID } from './seo-descendant-publication.js';
+import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionPrNumber } from './seo-direct-draft-revision.js';
 import { createHash } from 'node:crypto';
 import { value,FirestoreError,EDITORIAL_SCOPE_TASK_LIMIT,EDITORIAL_DAILY_COHORT_LIMIT,EDITORIAL_SCOPE_TASK_PROJECTION,EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION } from '../../db/src/firestore.js';
 import { articleRoute, canonicalKey, publicArticleUrl, nativeCohortOrigin, refineEditorialNativeCohort, type EditorialTriage, type ReviewCandidate } from './editorial-public-triage.js';
@@ -1239,7 +1240,11 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     // any new claim permission is exported.
     const h=t.deliveryHandoff,v=t.deploymentVerification;
     const reviewedRecovered=witnessedReviewedRecoveredCompletion({...t,id:taskId});
-    const verifiedCompletion=typedHistory&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event))&&
+    const revisionPr=directDraftRevisionPrNumber({...t,id:taskId},true);
+    // Only the verified same-PR direct revision chain may close the new
+    // reserved event; other legacy completion paths keep their old allowlist.
+    const revisionChainValid=revisionPr!==undefined&&revisionPr!==null&&h?.prNumber===revisionPr;
+    const verifiedCompletion=typedHistory&&(revisionPr===undefined||revisionChainValid)&&t.history.every((ev:any)=>verifiedCompletionEvents.has(ev.event)||(revisionChainValid&&[DIRECT_DRAFT_REVISION_EVENT,'editorial_review_unmet','editorial_review_below_quality_target'].includes(ev.event)))&&
       (!t.history.some((ev:any)=>isReservedMergedRecoveryEvent(ev.event))||reviewedRecovered)&&
       !priorDenialOrReview&&t.status==='completed'&&checkpoint.state==='recorded'&&cp.phase==='handed_off'&&date(cp.updatedAt)&&
       claimState==='none'&&handoffState==='merged'&&h.branch===cp.branch&&h.baseSha===cp.baseSha&&h.headSha===cp.headSha&&
