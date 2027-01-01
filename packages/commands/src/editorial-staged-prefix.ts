@@ -1,5 +1,7 @@
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, packReaderValueV3, readerValueV3ExpandedBytes, editorialNativeRequest, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
+
 // Private integration candidate only; live activation requires complete cohort,
 // mixed-reader/worker and encoded storage proof. No token, I/O or write here.
 export type LegacyV1Receipt={at:string;scoredAt:string;fullSha:string;excerptSha:string;valueRisk:number;claimRisk:number;scoreRubricVersion:string;bodyExtractorVersion?:string};
@@ -128,7 +130,7 @@ export function reserveV2DigestCapacity(fullDecodedDoc:unknown,encodeField:(v:un
     for(const triage of [success,failure]){
       const next={...(fullDecodedDoc as Record<string,unknown>),editorialTriage:triage};
       const fields={fields:Object.fromEntries(Object.entries(next).map(([k,v])=>[k,encodeField(v)]))};
-      if(Math.max(Buffer.byteLength(JSON.stringify(next),'utf8'),Buffer.byteLength(JSON.stringify(fields),'utf8'))+Number(remainingBoundBytes)>500000)return false;
+      if(Math.max(Buffer.byteLength(JSON.stringify(next),'utf8'),Buffer.byteLength(JSON.stringify(fields),'utf8'))+Number(remainingBoundBytes)>MAX_ENCODED_PLANNING_DIGEST_BYTES)return false;
     }
     return true;
   }catch{return false;}

@@ -1,6 +1,6 @@
 import { getDatabase } from '@keywords/db';
 import { field, firestore, value } from '../../db/src/firestore.js';
-import { encodedPlanningDigestBytes, fitEncodedPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
+import { encodedPlanningDigestBytes, fitPreferredPlanningDigestPages, MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
 import type { BingWebmasterDigest } from './bing-webmaster.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from './editorial-source-scan.js';
 import { dateOffset } from './recovery-context.js';
@@ -324,7 +324,7 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
       durableUrlAnalytics: false,
       maxPages: 60,
       maxQueriesPerWindowPerPage: 3,
-      maxSerializedBytes: 500000,
+      maxSerializedBytes: MAX_ENCODED_PLANNING_DIGEST_BYTES,
       absenceIsNotAutomaticDelete: true,
       note: 'Use this digest to choose revise/merge/delete/internal-link/technical/new-article GitHub Issues. Verify repository content and duplicate/open task state before issuing.'
     }
@@ -337,7 +337,7 @@ export async function refreshSeoPlanningDigest(projectId: string, endDate: strin
   (digest.policy as any).serializedBytes = MAX_ENCODED_PLANNING_DIGEST_BYTES;
   const {editorialTriage: _triage, editorialSourceScan: _source, ...analyticsPatch}=digest;
   const patch = { ...analyticsPatch, ...(scanEditorial && editorialSourceScan ? { editorialSourceScan } : {}) };
-  const capacity=fitEncodedPlanningDigestPages({...previousDoc?.fields,...encodeFields(patch)});
+  const capacity=fitPreferredPlanningDigestPages({...previousDoc?.fields,...encodeFields(patch)});
   if(!capacity)throw new Error('SEO planning digest exceeds encoded storage budget after pruning');
   if(capacity.analyticsPatch){
     const selected=Number(value(capacity.analyticsPatch.selectedCount));

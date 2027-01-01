@@ -1,5 +1,5 @@
 import { siteEditorialWorklist } from './editorial-site-worklist.js';
-import { describePlanningDigestCapacity } from './seo-planning-digest-capacity.js';
+import { describePlanningDigestCapacity, MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
 import { createHash } from 'node:crypto';
 import { settleEditorialScope } from './editorial-scope-deadline.js';
 import { z } from 'zod';
@@ -142,7 +142,7 @@ async function readPlanningDigest(siteId:string,editorialWorklist:boolean,scopeS
             const full=Object.fromEntries(Object.entries(doc.fields??{}).map(([k,v])=>[k,value(v)]));
             const reserve=editorialV2StorageReserveBound(entry.origin,64,field);
             const fits=reserve!==null&&Number.isSafeInteger(reserve)&&reserve>0&&
-              Buffer.byteLength(JSON.stringify({fields:doc.fields}),'utf8')+reserve<=500_000&&
+              Buffer.byteLength(JSON.stringify({fields:doc.fields}),'utf8')+reserve<=MAX_ENCODED_PLANNING_DIGEST_BYTES&&
               reserveV2DigestCapacity(full,field,{success:triage,failure:triage},reserve);
             const context=admittedEditorialSamplePolicyContext(entry,triage,triage.samplePolicyAdmission,digest.editorialWorklist,fits,canonicalKey,
               (url,origin)=>publicArticleUrl(url,origin)===url&&articleRoute(url)!=='utility',now);

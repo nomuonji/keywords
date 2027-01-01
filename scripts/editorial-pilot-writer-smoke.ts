@@ -1,3 +1,4 @@
+import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
 import {strict as assert} from 'node:assert';
 import {createHash} from 'node:crypto';
 import {createEditorialTriage,canonicalKey,publicArticleUrl,articleRoute,finalDraftSample,type EditorialTriage} from '../packages/commands/src/editorial-public-triage.js';
@@ -39,8 +40,8 @@ for(const bad of [{...p,url:a+'?x=1'},{...p,utcDay:'2027-02-31'},{...p,authorita
  {...p,priorAssessedExcerptShas:[p.priorExcerptSha,p.priorExcerptSha]},{...p,prospectiveV2EscapedBytes:2500},{...p,priorBodyExtractorVersion:'wrong'}])assert.equal(validateReviewedPilotProof({...entry,pilot:bad},canonicalKey,valid),null);
 for(const bad of [{registeredActive:false},{gscRegistered:false},{inventoryComplete:false},{heldLookupComplete:false},{releaseLookupComplete:false},
  {blockedKeys:new Set([canonicalKey(b)])},{manualHoldKeys:new Set([canonicalKey(b)])},{latestReleaseAt:now.getTime()},{documentVersion:undefined},
- {encodedDocBytes:500000},{rawEncodedFields:undefined},{fullDecodedDoc:{siteId:'wrong',editorialTriage:previous}}])assert.equal(reviewedPilotEvidence(entry,input(previous,now,bad))?.permitFreshNative,false);
-const huge={...input().fullDecodedDoc,editorialReviewFeedback:'x'.repeat(500000)};
+ {encodedDocBytes:MAX_ENCODED_PLANNING_DIGEST_BYTES},{rawEncodedFields:undefined},{fullDecodedDoc:{siteId:'wrong',editorialTriage:previous}}])assert.equal(reviewedPilotEvidence(entry,input(previous,now,bad))?.permitFreshNative,false);
+const huge={...input().fullDecodedDoc,editorialReviewFeedback:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES)};
 assert.equal(reviewedPilotEvidence(entry,input(previous,now,{fullDecodedDoc:huge}))?.permitFreshNative,false);
 assert.equal(reviewedPilotEvidence(entry,input(previous,new Date('2027-03-01T17:24:00.000Z')))?.permitFreshNative,false);
 for(const bad of [{...previous,queue:previous.queue.map(q=>q.url===b?{...q,excerptSha:'f'.repeat(64)}:q)},
@@ -81,7 +82,7 @@ assert.deepEqual(one.result.queue.map(q=>[q.url,q.samplePolicyVersion]).sort(),[
 assert.equal(one.result.visits!.find(v=>v.key===canonicalKey(b))?.legacyV1?.excerptSha,p.priorExcerptSha);
 assert.equal(one.result.scored,3);
 const routing=readEditorialRepairRouting(one.result,canonicalKey,now.getTime());assert.deepEqual(routing.samplePolicyBreakdown,{v1Actionable:0,v1Pass:2,v2Actionable:0,v2Pass:1,migrationPending:2});
-for(const opt of [{wrongSource:true},{wrongCanonical:true},{oldRubric:true},{context:reviewedPilotEvidence(entry,input(previous,now,{encodedDocBytes:500000}))!},{context:reviewedPilotEvidence(entry,input(previous,now,{heldLookupComplete:false}))!}]){
+for(const opt of [{wrongSource:true},{wrongCanonical:true},{oldRubric:true},{context:reviewedPilotEvidence(entry,input(previous,now,{encodedDocBytes:MAX_ENCODED_PLANNING_DIGEST_BYTES}))!},{context:reviewedPilotEvidence(entry,input(previous,now,{heldLookupComplete:false}))!}]){
  const r=await run(opt);assert.ok(r.sent.flat().every(s=>bytes(s)<=2500));assert.equal(r.result.samplePolicyAdmission,undefined);assert.equal(r.result.queue.find(q=>q.url===b)?.observedAt,oldAt);assert.ok(r.gets.includes(a)&&r.gets.includes(c),'other V1 rows continue');
 }
 const changed=await run({wrongSource:true});assert.equal(changed.result.visits!.find(v=>v.key===canonicalKey(b))?.at,oldAt);assert.equal(changed.result.visits!.find(v=>v.key===canonicalKey(b))?.pendingScoreReason,'content_changed');

@@ -1,7 +1,12 @@
 // The existing planner digest is an overwrite-only analytics view. Its
 // low-priority selected-page tail is already disposable (minimum 10 pages).
 // Measure the *encoded* whole document, not the decoded display JSON.
-export const MAX_ENCODED_PLANNING_DIGEST_BYTES=500_000;
+// Internal REST-encoded JSON safety margin, not Firestore's 1 MiB
+// storage-size maximum or a native request/free-tier budget. Book Discovery
+// already stores 538421 encoded bytes; its legal 10-page floor is 531163.
+// Preserve existing editorial evidence rather than lose it below a 500 KB gate.
+export const MAX_ENCODED_PLANNING_DIGEST_BYTES=600_000;
+const PREFERRED_ANALYTICS_DIGEST_BYTES=500_000;
 export const encodedPlanningDigestBytes=(fields:Record<string,unknown>)=>Buffer.byteLength(JSON.stringify({fields}),'utf8');
 export type PlanningPageCompaction={pages:unknown;selectedCount:unknown};
 const obj=(x:unknown):x is Record<string,any>=>!!x&&typeof x==='object'&&!Array.isArray(x);
@@ -53,17 +58,33 @@ function planningPageSelection(fields:Record<string,unknown>){
 }
 const pagePatch=(values:unknown[],n:number):PlanningPageCompaction=>({pages:{arrayValue:{values:values.slice(0,n)}},selectedCount:{integerValue:String(n)}});
 
-export function fitEncodedPlanningDigestPages(fields:Record<string,unknown>):{analyticsPatch?:PlanningPageCompaction}|null{
-  if(encodedPlanningDigestBytes(fields)<=MAX_ENCODED_PLANNING_DIGEST_BYTES)return {};
+export function fitEncodedPlanningDigestPages(fields:Record<string,unknown>,targetBytes=MAX_ENCODED_PLANNING_DIGEST_BYTES):{analyticsPatch?:PlanningPageCompaction}|null{
+  const limit=Math.min(targetBytes,MAX_ENCODED_PLANNING_DIGEST_BYTES);
+  if(encodedPlanningDigestBytes(fields)<=limit)return {};
   // Only the known analytics selection may be shortened. Never normalize,
   // delete or re-encode other fields, including private editorial evidence.
   const {values,knownAnalyticsShape}=planningPageSelection(fields);
   if(!knownAnalyticsShape||!values||values.length<=10)return null;
   for(let n=values.length-1;n>=10;n--){
     const analyticsPatch=pagePatch(values,n);
-    if(encodedPlanningDigestBytes({...fields,...analyticsPatch})<=MAX_ENCODED_PLANNING_DIGEST_BYTES)return {analyticsPatch};
+    if(encodedPlanningDigestBytes({...fields,...analyticsPatch})<=limit)return {analyticsPatch};
   }
   return null;
+}
+
+// Routine analytics refresh continues to prefer its old 500 KB target.
+// If immutable editorial evidence already exceeds it, retain the minimum
+// ordinary analytics selection (rather than growing optional pages to 600 KB).
+export function fitPreferredPlanningDigestPages(fields:Record<string,unknown>):{analyticsPatch?:PlanningPageCompaction}|null{
+  const preferred=fitEncodedPlanningDigestPages(fields,PREFERRED_ANALYTICS_DIGEST_BYTES);
+  if(preferred)return preferred;
+  const {values,knownAnalyticsShape}=planningPageSelection(fields);
+  if(!knownAnalyticsShape||!values)return null;
+  if(values.length>10){
+    const analyticsPatch=pagePatch(values,10);
+    return encodedPlanningDigestBytes({...fields,...analyticsPatch})<=MAX_ENCODED_PLANNING_DIGEST_BYTES?{analyticsPatch}:null;
+  }
+  return fitEncodedPlanningDigestPages(fields);
 }
 
 const entryBytes=(fields:Record<string,unknown>,key:string)=>Object.hasOwn(fields,key)?Buffer.byteLength(JSON.stringify({[key]:fields[key]}),'utf8')-2:0;

@@ -212,7 +212,7 @@ async function main(){
   'scripts/editorial-draft-coordinator.ts','scripts/editorial-draft-worklist-cli.ts','scripts/seo-generated-page-evidence.ts','scripts/seo-anchor-evidence.ts',
   'packages/commands/src/editorial-draft-worklist.ts','packages/commands/src/editorial-resume-evidence.ts','packages/commands/src/editorial-public-triage.ts','packages/commands/src/editorial-repair-queue.ts','packages/commands/src/editorial-recheck-hints.ts','packages/commands/src/editorial-signed-public-observation.ts','packages/commands/src/editorial-signed-public-render.ts','packages/commands/src/editorial-legacy-public-observation.ts',
   'packages/commands/src/editorial-public-canonical.ts','packages/commands/src/editorial-job-profile.ts','packages/commands/src/seo-task-refusal.ts','packages/commands/src/seo-descendant-publication.ts','packages/commands/src/editorial-sample-policy.ts',
-  'packages/commands/src/editorial-staged-prefix.ts','packages/commands/src/editorial-sample-policy-cohort.ts'];
+  'packages/commands/src/editorial-staged-prefix.ts','packages/commands/src/editorial-sample-policy-cohort.ts','packages/commands/src/seo-planning-digest-capacity.ts'];
  const files:Record<string,string>=Object.fromEntries(paths.map(p=>[p,readFileSync(new URL('../'+p,import.meta.url),'utf8')]));
  const cohortPath='packages/commands/src/editorial-sample-policy-cohort.ts',needle='const COHORT:readonly EditorialSampleCohortEntry[]=Object.freeze([]);';
  if(files[cohortPath].split(needle).length!==2)throw Error('Fixture expected dormant reviewed cohort; never patch active configuration');
