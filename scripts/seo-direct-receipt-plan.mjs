@@ -1,4 +1,5 @@
 // Offline argument builder for fresh direct batches. No API, credentials, writes or retries.
+import { validateDirectDraftRevision, directDraftRevisionPrNumber } from '../packages/commands/src/seo-direct-draft-revision.js';
 // It consumes the current worker's ordinary readbacks. The server remains authoritative.
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -195,6 +196,8 @@ function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new 
   }
   insist(stage==='handed_off'&&prev.phase==='handoff_intent'&&full(prev.headSha),'saved intent required; no bare completion');
   const p=o.pr, n=p?.number,canonical='https://github.com/'+t.repo+'/pull/'+n;
+  const revisedPr=directDraftRevisionPrNumber(t);
+  insist(revisedPr===undefined||revisedPr===n,'revision must merge the originally verified draft PR');
   insist(p?.merged===true && p.state==='closed' && Number.isSafeInteger(n)&&n>0 && p.html_url===canonical &&
     p.head?.sha===prev.headSha&&p.head.ref===prev.branch&&p.head.repo?.full_name===t.repo&&
     p.base?.repo?.full_name===t.repo&&p.base.ref===o.verifiedDefaultBranch&&o.verifiedDefaultBranch &&
@@ -208,6 +211,21 @@ function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new 
     appendHistory:{actor:t.executionClaim.actor,event:'direct_repository_batch_merged',detail:o.note}};
 }
 
+
+// Private same-run observation route, not a fresh-task CLI or a claim grant.
+// The server repeats the strict signed miss and source/PR proof validation.
+export function prepareDirectDraftRevision({task,claimRunId,newHead,proof,now=new Date().toISOString()}) {
+  insist(task?.executionClaim?.runId===claimRunId&&task.gitOperationCheckpoint?.phase==='handoff_intent','existing same active draft intent');
+  const cp={...task.gitOperationCheckpoint,headSha:newHead,detail:mark+'Genuine next draft: '+proof.rationale,updatedAt:now};
+  insist(validateDirectDraftRevision(task,cp,proof,Date.parse(now)),'direct draft revision proof incomplete or conflicting');
+  return {id:task.id,expectedRevision:task.revision,claimRunId,gitOperationCheckpoint:cp,directDraftRevision:proof};
+}
+
+export function prepareDirectDraftRevisionCompletion(input) {
+  insist(input?.stage==='handed_off'&&directDraftRevisionPrNumber(input.task)===input.observed?.pr?.number,
+    'existing verified revision chain and same final PR');
+  return prepareDirectReceiptStages(input,mark);
+}
 
 // Explicit trusted in-process route only. The ordinary CLI never exposes
 // this mode, and no prior Task is relabelled as authorizedFreshDirectTask.

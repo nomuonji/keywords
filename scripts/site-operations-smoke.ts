@@ -1,7 +1,11 @@
-import {prepareDirectReceipt} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt,prepareDirectDraftRevision,prepareDirectDraftRevisionCompletion} from './seo-direct-receipt-plan.mjs';
 import assert from 'node:assert/strict';
-import { createHash, createHmac, generateKeyPairSync } from 'node:crypto';
+import { createHash, createHmac, generateKeyPairSync, sign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { directDraftRevisionPrNumber,directDraftRevisionSample,DIRECT_DRAFT_REVISION_EVENT } from '../packages/commands/src/seo-direct-draft-revision.js';
+import { finalDraftSample } from '../packages/commands/src/editorial-public-triage.js';
+import { CLEF_SAMPLE_POLICY_V3 as DRAFT_V3 } from '../packages/commands/src/editorial-sample-policy.js';
+import { PUBLIC_CLEF_RECEIPT_VERSION,PUBLIC_CLEF_RECEIPT_ISSUER,PUBLIC_CLEF_MODEL,PUBLIC_CLEF_RUBRIC,PUBLIC_CLEF_KEYS_ENV,signedPublicCanonicalJson,signedPublicSha,signedProviderPayload,signedOrdinaryRequest } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { field } from '../packages/db/src/firestore.js';
 import {
   metricSnapshotSave,
@@ -522,6 +526,107 @@ try {
   assert.equal(batchCompleted.deploymentVerification.status,'pending');
   // Isolate this synthetic completed Task from the subsequent query-volume fixture.
   docs.delete(`${root}seoTasks/${batchReady.id}`);
+
+
+  // Synthetic same-run unpublished draft revision. Existing public HTML
+  // fixture is local test material; no actual GitHub, Cloudflare or Clef call.
+  {
+    const siteId='wiki-whisky-media-en',repo='nomuonji/whisky-media-en',origin='https://whisky-en.antonbase.com',url=origin+'/whisky/nikka-miyagikyo/';
+    const id='direct-draft-revision-smoke',runId='draft-revision-smoke-01',actor='draft-smoke',path='src/content/whiskies/nikka-miyagikyo.json';
+    const base='a'.repeat(40),oldHead='b'.repeat(40),newHead='c'.repeat(40),branch='seo/'+id,prNumber=42;
+    await siteRegistrySave({id:siteId,expectedRevision:0,name:'Synthetic Whisky EN',repository:repo,productionUrl:origin,deploymentProvider:'cloudflare_pages',status:'active'});
+    const ready=await seoTaskCreate({id,siteId,repo,taskType:'revise',targetUrls:[url],title:'Synthetic bottle note',rationale:'Synthetic isolated scope.',evidence:['Test only.'],dedupeKey:id});
+    const claimed=await seoTaskClaim({id,expectedRevision:ready.revision,runId,actor});
+    const checkpoint={runId,transport:'prepared' as const,branch,baseSha:base,paths:[path],detail:'Direct-Repo-Batch: v1\nSynthetic exact source scope',updatedAt:new Date().toISOString()};
+    const started=await seoTaskUpdate({id,expectedRevision:claimed.revision,claimRunId:runId,gitOperationCheckpoint:{...checkpoint,phase:'started',headSha:null}});
+    const intent=await seoTaskUpdate({id,expectedRevision:started.revision,claimRunId:runId,gitOperationCheckpoint:{...checkpoint,phase:'handoff_intent',headSha:oldHead,updatedAt:new Date().toISOString()}});
+    const oldNote='Synthetic product note. It does not yet explain the relevant label distinction.';
+    const nextNote='Synthetic improved label guide: compare the declared distillation method and bottle identity before comparing equivalent records.';
+    const original=readFileSync(new URL('./fixtures/whisky-en-miyagikyo-main.html',import.meta.url),'utf8');
+    const html=original.replace(/(<h2>Product note<\/h2>\s*<p class="prose">)[\s\S]*?(<\/p>)/,'$1'+oldNote+'$2');
+    assert.notEqual(original,html);
+    const sample=finalDraftSample(url,origin,html,DRAFT_V3)!;assert.ok(sample&&sample.excerpt.includes(oldNote));
+    const scope={siteId,repository:repo,canonicalUrl:url,bodyExtractorVersion:'whisky-en-detail-v1'};
+    const rawRequest=signedOrdinaryRequest(scope,sample,DRAFT_V3)!;
+    const inputTokens=200,estimatedNeurons=inputTokens*3455/1_000_000,valueRisk=.4,claimRisk=.1,scoredAt=new Date().toISOString();
+    const standard={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens,estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',samplePolicyVersion:DRAFT_V3,results:[{valueRisk,claimRisk}]};
+    const standardRequest={nonSensitive:true,excerpts:[sample.excerpt],samplePolicyVersion:DRAFT_V3};
+    const key=generateKeyPairSync('ed25519'),keyBytes=key.publicKey.export({type:'spki',format:'der'}),keyId=signedPublicSha(keyBytes);
+    const oldKeyring=process.env[PUBLIC_CLEF_KEYS_ENV];
+    process.env[PUBLIC_CLEF_KEYS_ENV]=JSON.stringify({[keyId]:keyBytes.toString('base64')});
+    const identity={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,samplePolicyVersion:DRAFT_V3,...scope,fullSha:sample.fullSha,excerptSha:sample.excerptSha};
+    const payload={...identity,receiptId:signedPublicSha(signedPublicCanonicalJson(identity)),scoredAt,cached:false,inputTokens,estimatedNeurons,valueRisk,claimRisk,standardRequestSha:signedPublicSha(JSON.stringify(standardRequest)),standardResponseSha:signedPublicSha(JSON.stringify(standard)),providerRequestSha:signedPublicSha(JSON.stringify(signedProviderPayload([sample.excerpt]))),providerResponseJsonSha:signedPublicSha('synthetic response'),portalArgumentsSha:signedPublicSha(JSON.stringify(rawRequest))};
+    const rawResponse={...standard,publicReceipt:{payload,keyId,signature:sign(null,Buffer.from(signedPublicCanonicalJson(payload)),key.privateKey).toString('base64url')}};
+    const source=(note:string,ref:string)=>{const content=JSON.stringify({name:'Synthetic bottle',notes:note});return {path,ref,content,sha:createHash('sha1').update('blob '+Buffer.byteLength(content)+'\0').update(content).digest('hex')};};
+    const pr={number:prNumber,state:'open',draft:true,merged:false,merged_at:null,html_url:'https://github.com/'+repo+'/pull/'+prNumber,changed_files:1,head:{sha:oldHead,ref:branch,repo:{full_name:repo}},base:{sha:base,ref:'main',repo:{full_name:repo}}};
+    const compare=(from:string,n:number)=>({repository_full_name:repo,base:from,head:newHead,status:'ahead',ahead_by:n,behind_by:0,total_commits:n,base_commit:{sha:from},merge_base_commit:{sha:from},too_large:false,files:[{filename:path,status:'modified',previous_filename:null,changes:2}]});
+    const zipDigest='e'.repeat(64);
+    const proof={observedAt:new Date().toISOString(),repository:{full_name:repo,private:true,visibility:'private',archived:false,default_branch:'main'},pr,allPrs:[pr],reviews:[],reviewThreads:[],
+      branchRef:{ref:'refs/heads/'+branch,object:{type:'commit',sha:oldHead}},mainRef:{ref:'refs/heads/main',object:{type:'commit',sha:base}},
+      preview:{site:{id:siteId,repository:repo,registryDeploymentProvider:'cloudflare_pages'},cloudflare:{project:{name:'whisky-media-en',productionBranch:'main',domains:['whisky-en.antonbase.com'],source:{type:'github',owner:'nomuonji',repoName:'whisky-media-en',previewDeploymentSetting:'custom',previewBranchExcludes:['seo/*']}},deployments:[{environment:'preview',skipped:true,skipReason:'branch_config',aliases:[],stages:[{status:'idle'}],trigger:{branch,commitHash:oldHead}}]}},
+      run:{id:1,repository:{id:2,full_name:repo},head_repository:{full_name:repo},path:'.github/workflows/editorial-check.yml',name:'Editorial checks',event:'pull_request',head_sha:oldHead,head_branch:branch,status:'completed',conclusion:'success',updated_at:scoredAt},
+      jobs:{jobs:[{status:'completed',conclusion:'success',steps:['Run existing content audit','Build static site','Select exact changed public pages','Retain only the changed public editorial pages'].map(name=>({name,conclusion:'success'}))}]},
+      artifact:{id:3,name:'editorial-pages-'+('d'.repeat(40)),expired:false,digest:'sha256:'+zipDigest,workflow_run:{id:1,repository_id:2,head_repository_id:2,head_branch:branch,head_sha:oldHead},created_at:scoredAt},zipDigest,artifactEntries:['index.html'],html,htmlSha:signedPublicSha(html),
+      rawRequest,rawResponse,stashBlob:'f'.repeat(40),oldSource:source(oldNote,oldHead),newSource:source(nextNote,newHead),newCommit:{sha:newHead,tree:{sha:'e'.repeat(40)},parents:[{sha:oldHead}]},
+      incrementalCompare:compare(oldHead,1),cumulativeCompare:compare(base,2),rationale:'Synthetic genuine source note distinction without changing any other field.'};
+    try {
+      const args=prepareDirectDraftRevision({task:intent,claimRunId:runId,newHead,proof});
+      await assert.rejects(seoTaskUpdate({id,expectedRevision:intent.revision,claimRunId:runId,appendHistory:{actor,event:DIRECT_DRAFT_REVISION_EVENT,detail:'caller forged history'}}),/reserved/);
+      await assert.rejects(seoTaskUpdate({...args,directDraftRevision:undefined}),/same-run started/);
+      await assert.rejects(seoTaskUpdate({...args,status:'completed',resultCommitSha:newHead}),/isolated/);
+      for(const mutate of [
+        (p:any)=>{p.pr.state='closed';},(p:any)=>{p.pr.merged=true;},(p:any)=>{p.branchRef.object.sha=newHead;},(p:any)=>{p.mainRef.object.sha='d'.repeat(40);},
+        (p:any)=>{p.reviewThreads=[{resolved:false}];},(p:any)=>{p.preview.cloudflare.project.source.previewBranchExcludes=[];},
+        (p:any)=>{p.rawResponse.publicReceipt.payload.valueRisk=.01;},(p:any)=>{p.rawResponse.cached=true;},
+        (p:any)=>{p.artifact.workflow_run.head_sha='d'.repeat(40);},(p:any)=>{p.newCommit.parents.push({sha:'d'.repeat(40)});},
+        (p:any)=>{p.cumulativeCompare.files.push({filename:'wrong.json',status:'modified',changes:1});},(p:any)=>{p.newSource={...p.oldSource,ref:newHead};},(p:any)=>{p.newSource.content+=' ';p.newSource.sha=createHash('sha1').update('blob '+Buffer.byteLength(p.newSource.content)+'\0').update(p.newSource.content).digest('hex');}
+      ]) {
+        const bad=structuredClone(proof);mutate(bad);
+        await assert.rejects(seoTaskUpdate({...args,directDraftRevision:bad}),/HOLD|Array must contain|Too big|expected array/);
+      }
+      assert.equal((await seoTaskGet({id})).revision,intent.revision);
+      const revised=await seoTaskUpdate(args);
+      assert.equal(revised.revision,intent.revision+1);assert.equal(revised.gitOperationCheckpoint?.headSha,newHead);
+      assert.equal(revised.status,'in_progress');assert.equal(revised.deliveryHandoff.state,'none');assert.equal(revised.executionClaim?.runId,runId);
+      const event=revised.history.at(-1)!;assert.equal(event.event,DIRECT_DRAFT_REVISION_EVENT);
+      assert.deepEqual(JSON.parse(event.detail).previous,intent.gitOperationCheckpoint);
+      assert.equal(JSON.parse(event.detail).receiptId,payload.receiptId);assert.ok(!JSON.stringify(revised).includes(oldNote));
+      assert.equal(directDraftRevisionSample(revised,html,{fullShas:[sample.fullSha],providerRequestShas:[]}),null);
+      assert.ok(directDraftRevisionSample(revised,html.replace(oldNote,nextNote),{fullShas:[sample.fullSha],providerRequestShas:[]}));
+      // The next genuine miss remains the same Task/PR and appends the
+      // preceding intent, rather than replacing prior raw assessment evidence.
+      const secondHtml=html.replace(oldNote,nextNote),secondSample=finalDraftSample(url,origin,secondHtml,DRAFT_V3)!;
+      const secondReq=signedOrdinaryRequest(scope,secondSample,DRAFT_V3)!;
+      const secondStandard={...standard,results:[{valueRisk:.3,claimRisk}]};
+      const secondIdentity={...identity,fullSha:secondSample.fullSha,excerptSha:secondSample.excerptSha};
+      const secondAt=new Date().toISOString(),secondPayload={...payload,...secondIdentity,receiptId:signedPublicSha(signedPublicCanonicalJson(secondIdentity)),scoredAt:secondAt,valueRisk:.3,standardRequestSha:signedPublicSha(JSON.stringify({nonSensitive:true,excerpts:[secondSample.excerpt],samplePolicyVersion:DRAFT_V3})),standardResponseSha:signedPublicSha(JSON.stringify(secondStandard)),providerRequestSha:signedPublicSha(JSON.stringify(signedProviderPayload([secondSample.excerpt]))),portalArgumentsSha:signedPublicSha(JSON.stringify(secondReq))};
+      const secondRaw={...secondStandard,publicReceipt:{payload:secondPayload,keyId,signature:sign(null,Buffer.from(signedPublicCanonicalJson(secondPayload)),key.privateKey).toString('base64url')}};
+      const thirdHead='9'.repeat(40),thirdNote='Synthetic next substantive explanation: the distinct labels identify a production method and origin; use the stated bottle facts for comparisons.';
+      const secondPr={...pr,head:{...pr.head,sha:newHead}};
+      const secondProof={...proof,observedAt:new Date().toISOString(),pr:secondPr,allPrs:[secondPr],branchRef:{...proof.branchRef,object:{type:'commit',sha:newHead}},
+        preview:{...proof.preview,cloudflare:{...proof.preview.cloudflare,deployments:[{...proof.preview.cloudflare.deployments[0],trigger:{branch,commitHash:newHead}}]}},
+        run:{...proof.run,id:4,head_sha:newHead,updated_at:secondAt},artifact:{...proof.artifact,id:5,created_at:secondAt,workflow_run:{...proof.artifact.workflow_run,id:4,head_sha:newHead}},
+        html:secondHtml,htmlSha:signedPublicSha(secondHtml),rawRequest:secondReq,rawResponse:secondRaw,stashBlob:'8'.repeat(40),
+        oldSource:proof.newSource,newSource:source(thirdNote,thirdHead),newCommit:{sha:thirdHead,tree:{sha:'7'.repeat(40)},parents:[{sha:newHead}]},
+        incrementalCompare:{...compare(newHead,1),head:thirdHead},cumulativeCompare:{...compare(base,3),head:thirdHead}};
+      const args2=prepareDirectDraftRevision({task:revised,claimRunId:runId,newHead:thirdHead,proof:secondProof});
+      await assert.rejects(seoTaskUpdate({...args2,directDraftRevision:{...secondProof,rawRequest,rawResponse}}),/HOLD/);
+      const revised2=await seoTaskUpdate(args2);assert.equal(revised2.gitOperationCheckpoint?.headSha,thirdHead);
+      assert.equal(revised2.history.filter(e=>e.event===DIRECT_DRAFT_REVISION_EVENT).length,2);
+      assert.deepEqual(JSON.parse(revised2.history.at(-1)!.detail).previous,revised.gitOperationCheckpoint);
+      assert.equal(directDraftRevisionSample(revised2,html,{fullShas:[sample.fullSha],providerRequestShas:[]}),null);
+      assert.equal(directDraftRevisionSample(revised2,secondHtml,{fullShas:[sample.fullSha],providerRequestShas:[]}),null);
+      assert.ok(directDraftRevisionSample(revised2,html.replace(oldNote,thirdNote),{fullShas:[sample.fullSha],providerRequestShas:[]}));
+      const mergedSha='e'.repeat(40),observed={note:'Synthetic exact head and release checks.',verifiedDefaultBranch:'main',verifiedBaseBeforeMerge:base,verifiedMainContainsMergeSha:mergedSha,verifiedMergedFileBytes:true,verifiedRequiredChecksAndReleaseConditions:true,pr:{...pr,state:'closed',merged:true,merged_at:new Date().toISOString(),merge_commit_sha:mergedSha,head:{...pr.head,sha:thirdHead}}};
+      const final:any=prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed});
+      await assert.rejects(seoTaskUpdate({...final,deliveryHandoff:{...final.deliveryHandoff,prNumber:99,prUrl:'https://github.com/'+repo+'/pull/99'}}),/Direct repository batch/);
+      const done=await seoTaskUpdate(final);assert.equal(done.status,'completed');assert.equal(directDraftRevisionPrNumber(done,true),prNumber);
+      console.log('Direct draft revision CAS: authenticated synthetic old miss, same PR/ref/path, prior immutable intent, no raw persistence, no same-body review and no alternate PR; negative controls passed.');
+    } finally {
+      if(oldKeyring===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=oldKeyring;
+      docs.delete(`${root}seoTasks/${id}`);docs.delete(`${root}sites/${siteId}`);
+    }
+  }
 
   const interruptedReady = await seoTaskCreate({
     id: 'seo-unresolved-write-test', siteId: 'site-a',

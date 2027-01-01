@@ -5,6 +5,7 @@ import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedReco
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber } from './seo-direct-draft-revision.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
 import { field, value, firestore, firestoreDocumentName, FirestoreError, firestoreRoutingStatus, firestoreTargetConfiguration } from '../../db/src/firestore.js';
@@ -272,6 +273,7 @@ export const seoTaskUpdateShape = {
   deliveryHandoff: seoTaskDeliveryHandoffShape.optional(),
   claimRunId: seoTaskRunId.optional(),
   gitOperationCheckpoint: seoGitOperationCheckpoint.optional(),
+  directDraftRevision: directDraftRevisionEvidenceShape.optional().describe('Exact current same-run witnessed unpublished single-record draft revision proof. Transient only; never stored as Task body. No new release or ownership.'),
   appendHistory: historyEntry.optional()
 };
 const seoTaskUpdateSchema = z.object(seoTaskUpdateShape).strict();
@@ -1498,6 +1500,8 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const args = seoTaskUpdateSchema.parse(input);
   if(isReservedMergedRecoveryEvent(args.appendHistory?.event))
     throw Error('This historical merged recovery receipt is reserved for the internal verified controller');
+  if(args.appendHistory?.event===DIRECT_DRAFT_REVISION_EVENT)
+    throw Error('Direct draft revision history is reserved for the verified transition');
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
   const rawCurrent = decoded(previous) as SeoTaskRecord;
@@ -1533,7 +1537,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
       throw new Error('Allocation effort exceeds active policy cap');
     allocationPolicyRevision = macroPolicy.revision;
   }
-  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, ...patch } = args;
+  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, ...patch } = args;
   const effectiveClaimRunId = checkpointPatch
     ? seoTaskCheckpointClaimRunId(claimRunId, checkpointPatch.runId)
     : claimRunId;
@@ -1564,6 +1568,20 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   }
   const directMarker = 'Direct-Repo-Batch: v1\n';
   const directIntent = previousCheckpoint?.detail.startsWith(directMarker) === true;
+  // A fresh authenticated old native miss and exact same draft/ref/record are
+  // required before replacing the prior head. The proof itself is not stored.
+  let revisionReceipt:ReturnType<typeof validateDirectDraftRevision>=null;
+  if(directDraftRevision!==undefined){
+    if(!checkpointPatch||appendHistory||deliveryPatch||deploymentPatch||!claimRunId||claimRunId!==current.executionClaim?.runId||
+      Object.values(patch).some(value=>value!==undefined))
+      throw Error('Direct draft revision requires an isolated same-claim checkpoint update');
+    revisionReceipt=validateDirectDraftRevision(current,{...checkpointPatch,headSha:checkpointPatch.headSha??null},directDraftRevision,Date.parse(t));
+    if(!revisionReceipt)throw Error('Direct draft revision evidence incomplete or conflicting; HOLD');
+    const site=await siteRegistryGet({id:current.siteId});
+    if(site.status!=='active'||site.repository!==current.repo||site.productionUrl!=='https://whisky-en.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')
+      throw Error('Direct draft revision current site registry mismatch; HOLD');
+  }
+  const revisedPr=directDraftRevisionPrNumber(current);
   // Direct release is preselected before a Git write. Completion is an
   // observation receipt from the actual runner, not a GitHub attestation.
   const directMerged = directIntent && checkpointPatch?.phase === 'handed_off'
@@ -1576,6 +1594,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
     && patch.status === 'completed' && deliveryPatch?.state === 'merged'
     && !!patch.resultCommitSha && /^[a-f0-9]{40}$/.test(patch.resultCommitSha)
     && !!deliveryPatch.prNumber && deliveryPatch.prUrl === `https://github.com/${current.repo}/pull/${deliveryPatch.prNumber}`
+    && (revisedPr===undefined||revisedPr===deliveryPatch.prNumber)
     && !!deliveryPatch.handedOffAt && !deliveryPatch.lastError
     && deliveryPatch.validationSummary.startsWith(directMarker)
     && appendHistory?.event === 'direct_repository_batch_merged'
@@ -1615,10 +1634,10 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
         || (previousCheckpoint.phase === 'handed_off' && current.deliveryHandoff.state === 'ci_failed')
       )) throw new Error('Unresolved Git checkpoint; do not overwrite an uncertain operation');
     } else if (checkpointPatch.phase === 'handoff_intent') {
-      if (!previousCheckpoint || previousCheckpoint.phase !== 'started'
+      if (!revisionReceipt && (!previousCheckpoint || previousCheckpoint.phase !== 'started'
           || previousCheckpoint.runId !== checkpointPatch.runId || !sameIdentity
           || directIntent !== checkpointPatch.detail.startsWith(directMarker)
-          || !checkpointPatch.headSha || deliveryPatch) {
+          || !checkpointPatch.headSha || deliveryPatch)) {
         throw new Error('Git readback intent requires the same-run started checkpoint');
       }
     } else if (checkpointPatch.phase === 'handed_off') {
@@ -1676,7 +1695,8 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   }
 
   const history = [...(current.history ?? [])];
-  if (appendHistory) history.push({ ...appendHistory, at: appendHistory.at ?? t });
+  if(revisionReceipt)history.push({actor:current.executionClaim!.actor,event:DIRECT_DRAFT_REVISION_EVENT,detail:revisionReceipt.detail,at:t});
+  else if (appendHistory) history.push({ ...appendHistory, at: appendHistory.at ?? t });
   const status = patch.status ?? current.status;
   const deploymentVerification: SeoTaskRecord['deploymentVerification'] = deploymentPatch === undefined
     ? { ...current.deploymentVerification }
