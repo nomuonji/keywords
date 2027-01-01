@@ -13,7 +13,7 @@ import { readEditorialRepairRouting, prepareEditorialQueueEvidence } from '../pa
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence, editorialMixedNeutralTaskWitness, retainUnprovedEditorialNeutralAliases } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence, editorialMixedNeutralTaskWitness, retainUnprovedEditorialNeutralAliases, canUseFreshFailResidualScope } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -295,10 +295,13 @@ for(const site of editorialProcessingSites){
       const freshFailKeys=publicScoreObservation.freshFailKeys();
       const knownHolds=new Set([...(blocked.get(site.id)??[]),...(manualHolds.get(site.id)??[])]);
       const budgetState=cohortReadBudget.state();
-      if(result.scored>0&&freshFailKeys.some(key=>!knownHolds.has(key))&&
-        taskLookup==='complete'&&mixedLookupSucceeded&&!aliasIncomplete.has(site.id)&&
-        !pendingNeutralAliases.some(([id])=>id===site.id)&&!completeSites.has(site.id)&&
-        budgetState.calls===2&&budgetState.remaining>=2){
+      if(canUseFreshFailResidualScope({
+        firstStatus:cohortStatus,secondStatus:secondaryCohortStatus,calls:budgetState.calls,remaining:budgetState.remaining,
+        freshFail:result.scored>0&&freshFailKeys.some(key=>!knownHolds.has(key)),
+        taskLookupComplete:taskLookup==='complete',globalHoldLookupComplete:mixedLookupSucceeded,
+        aliasesComplete:!aliasIncomplete.has(site.id)&&!pendingNeutralAliases.some(([id])=>id===site.id),
+        scopeIncomplete:!completeSites.has(site.id),
+      })){
         const residual=await cohortReadBudget.read([site],undefined,undefined,true);
         const proof=residual?.evidence.bySite.get(site.id);
         if(residual?.evidence.status==='sampled'&&residual.evidence.completeSiteIds.includes(site.id)&&proof?.valid===true){
