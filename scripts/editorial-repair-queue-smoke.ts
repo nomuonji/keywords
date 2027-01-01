@@ -763,6 +763,77 @@ for(const bad of [
     assert.equal(rejected.sameTaskReclaimHints,undefined);
   }
   console.log('Strict corrected wrong-target ownership: foreign row and replacement remain held; refused owner unchanged, independent routing unchanged, incomplete proof rejected.');
+  // Historical pre-implementation replan of a Pages URL. The old URL stays
+  // foreign and protected; only the separately completed canonical successor
+  // contributes the known target hold. No Cloudflare lookup or alias proof.
+  const oldReplanURL='https://books-old.pages.dev/blog/b';
+  const canonicalReplanURL=siteOrigin+'/blog/b/',independentReplanURL=siteOrigin+'/blog/a/';
+  const blogQueue=[mk(independentReplanURL,.25),mk(canonicalReplanURL,.35)];
+  const blogRaw:EditorialTriage={...raw,inventoryCount:2,attempted:2,scored:2,queue:blogQueue,
+    visits:blogQueue.map(q=>({key:canonicalKey(q.url),at:capturedAt,scoredAt:capturedAt,fullSha:sha,excerptSha:sha,valueRisk:q.valueRisk,claimRisk:q.claimRisk,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}})),
+    queueRouting:{...raw.queueRouting!,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[]}};
+  const replanOld={...strictWrong,status:'superseded',targetUrls:[oldReplanURL],
+    history:['ready','worker_claimed','skipped_cooldown','skipped_cooldown','cooldown_deferred','allocation_classified','revalidated_and_reopened','cooldown_deferred','superseded_by_current_year_canonical_replan'].map((event,i)=>({event,at:stamp([-2000,-1950,-1900,-1850,-1800,-1700,-1600,-1500,-900][i]),actor:'fixture',
+      detail:i===8?'Replacement canonical-replan saved and read back ready. Old proposed 2026/Pages URL task was never implemented and has no unresolved claim/checkpoint/PR/ref. Exact canonical post-update crawl 2026-11-08, changeAllowed true, 2027 official SKU and planner guide confirmed. Preserve old evidence; this is not completed delivery.':'ordinary no-write history'})),
+    deploymentVerification:{...legacy.deploymentVerification,productionUrl:oldReplanURL}};
+  const replanBranch='seo/canonical-replan';
+  const replanSuccessor={...strictSuccessor,targetUrls:[canonicalReplanURL],articleIds:['fixture-article'],
+    history:['ready','worker_claimed','git_checkpoint_started','git_checkpoint_handoff_intent','delivery_push_pending','delivery_push_reconciled','delivery_pr_opened','central_ci_passed','delivery_merged'].map((event,i)=>({event,at:stamp([-950,-850,-800,-750,-700,-650,-550,-450,-400][i]),actor:i===8?'seo_delivery_controller':'fixture',detail:'ordinary central delivery'})),
+    gitOperationCheckpoint:{...strictSuccessor.gitOperationCheckpoint,branch:replanBranch,paths:['src/content/blog/b.mdx']},
+    deliveryHandoff:{...strictSuccessor.deliveryHandoff,branch:replanBranch}};
+  const replanRows=[row('old-replan',replanOld),row('canonical-replan',replanSuccessor)];
+  const replanLookup=async(rows:ReturnType<typeof row>[],prove=parentProof)=>{
+    const original=JSON.stringify(rows);let reads=0;
+    const result=await siteEditorialWorklist(id,siteOrigin,blogRaw,async q=>{
+      reads++;assert.equal(q.structuredQuery.select.fields.length,13);return rows;
+    },time+500,repository,correctionResolver,prove);
+    assert.equal(reads,1);assert.equal(JSON.stringify(rows),original);assert.equal(providerCalls,0);return result;
+  };
+  const replan:any=await replanLookup(replanRows);
+  assert.equal(replan.status,'site_tasks_verified');
+  assert.deepEqual(replan.activeReviewQueue.map((q:any)=>q.url),[independentReplanURL]);
+  assert.equal(replan.taskOwnershipSnapshot.taskCount,2);
+  assert.equal(replan.sameTaskReclaimHints,undefined);assert.equal(replan.claimLeaseDiagnostic,undefined);
+  const originalReplan=replan.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='old-replan');
+  const canonicalSuccessor=replan.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='canonical-replan');
+  assert.equal(originalReplan.targetScope,'explicit_superseded_legacy_target');
+  assert.deepEqual(originalReplan.targetUrls,[oldReplanURL]);assert.equal(originalReplan.legacySourceTargets,undefined);
+  assert.equal(canonicalSuccessor.targetScope,'same_origin');assert.deepEqual(canonicalSuccessor.targetUrls,[canonicalReplanURL]);
+  for(const r of [originalReplan,canonicalSuccessor]){
+    assert.equal(r.protectedScope,true);assert.equal(r.heldTargets,true);assert.equal(r.requiresPathProof,true);
+  }
+  const independentOwner={...strictWrong,status:'ready',targetUrls:[canonicalReplanURL],history:[{event:'ready',at:stamp(-100),actor:'fixture',detail:'ready'}],
+    deploymentVerification:{...legacy.deploymentVerification,productionUrl:canonicalReplanURL}};
+  const alongside:any=await replanLookup([...replanRows,row('other-existing-owner',independentOwner)]);
+  assert.equal(alongside.taskOwnershipSnapshot.taskCount,3);assert.deepEqual(alongside.activeReviewQueue,replan.activeReviewQueue);
+  assert.equal(alongside.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='other-existing-owner').protectedScope,true);
+  for(const rows of [
+    [row('old-replan',replanOld)],
+    [row('old-replan',replanOld),row('wrong-successor',replanSuccessor)],
+    [...replanRows,row('second-old-replan',replanOld)],
+    [row('old-replan',{...replanOld,status:'ready'}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,repo:'other/repo'}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,targetUrls:[oldReplanURL,independentReplanURL]}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,executionClaim:{runId:'active'}}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,gitOperationCheckpoint:{phase:'started'}}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===2?{...e,event:'worker_operation_refused'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===2?{...e,event:'unknown_git_write'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.filter((_,i)=>i!==3)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===4?{...e,event:'allocation_classified'}:i===5?{...e,event:'cooldown_deferred'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===8?{...e,detail:e.detail+' Earlier work published separately.'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',Object.fromEntries(Object.entries(replanOld).filter(([k])=>k!=='executionClaim'))),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,targetUrls:[independentReplanURL]})],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,status:'in_progress'})],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,gitOperationCheckpoint:{...replanSuccessor.gitOperationCheckpoint,paths:['src/shared.mdx']}})],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,deploymentVerification:{...replanSuccessor.deploymentVerification,status:'pending'}})],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,history:replanSuccessor.history.map((e,i)=>i===1?{...e,at:stamp(-940)}:e)})],
+    [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,history:replanSuccessor.history.map((e,i)=>i===4?{...e,event:'worker_operation_refused'}:e)})],
+    [...replanRows,row('foreign-other',{...independentOwner,repo:'foreign/repo'})],
+  ]){
+    const invalid=await replanLookup(rows);assert.equal(invalid.status,'unavailable');assert.deepEqual(invalid.activeReviewQueue,[]);
+  }
+  assert.equal((await replanLookup(replanRows,()=>false)).status,'unavailable');
+
   // Canonical correction never releases another owner, nor does the existence
   // of one earlier verified release authorize a different or ambiguous row.
   const other=await correctedLookup([...correctionRows,row('other-owner',{...task,targetUrls:[urls[0]]})],parentProof);
