@@ -647,6 +647,13 @@ try {
       assert.throws(()=>prepareDirectDraftRevisionCompletion({task:revised2,claimRunId:runId,stage:'handed_off',observed}),/exact latest/);
       await assert.rejects(seoTaskUpdate({...final,deliveryHandoff:{...final.deliveryHandoff,prNumber:99,prUrl:'https://github.com/'+repo+'/pull/99'}}),/Direct repository batch/);
       const done=await seoTaskUpdate(final);assert.equal(done.status,'completed');assert.equal(directDraftRevisionPrNumber(done,true),prNumber);
+      // Settled ownership projection omits taskType but must preserve exact scope.
+      const projected={...done,taskType:undefined};assert.equal(directDraftRevisionPrNumber(projected as any,true),prNumber);
+      for(const foreign of [
+        {...projected,siteId:'another-site'}, {...projected,repo:'nomuonji/another-repo'},
+        {...projected,targetUrls:['https://whisky-en.antonbase.com/whisky/another-product/']},
+        {...projected,gitOperationCheckpoint:{...projected.gitOperationCheckpoint,paths:['src/content/whiskies/another-product.json']}}
+      ])assert.equal(directDraftRevisionPrNumber(foreign as any,true),null);
       console.log('Direct draft revision CAS: authenticated synthetic old miss, same PR/ref/path, prior immutable intent, no raw persistence, no same-body review and no alternate PR; negative controls passed.');
     } finally {
       if(oldKeyring===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=oldKeyring;

@@ -47,8 +47,8 @@ type RevisionHistory={
   htmlSha:string;artifactDigest:string;runId:number;artifactId:number;stashBlob:string;oldSourceBlob:string;newSourceBlob:string;rationale:string;
 };
 const previousEvents=new Set(['ready','worker_claimed','git_operation_started','git_checkpoint_started','worker_git_handoff_intent','git_checkpoint_handoff_intent','direct_repository_batch_pr_open','editorial_review_unmet','editorial_review_below_quality_target']);
-function safePath(t:SeoTaskRecord,cp:CP):string|null{
-  if(t.siteId!==SITE||t.repo!==REPO||t.taskType!=='revise'||t.targetUrls?.length!==1||cp.paths.length!==1)return null;
+function safePath(t:SeoTaskRecord,cp:CP,requireTaskType=true):string|null{
+  if(t.siteId!==SITE||t.repo!==REPO||requireTaskType&&t.taskType!=='revise'||t.targetUrls?.length!==1||!arr(cp.paths)||cp.paths.length!==1)return null;
   const m=/^src\/content\/(whiskies|distilleries)\/([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/.exec(cp.paths[0]);
   if(!m)return null;
   const route=ORIGIN+'/'+(m[1]==='whiskies'?'whisky':'distillery')+'/'+m[2]+'/';
@@ -203,7 +203,7 @@ export function validateDirectDraftCompletion(t:SeoTaskRecord,raw:unknown,merged
 // only complete its original independently verified draft PR.
 export function directDraftRevisionPrNumber(t:SeoTaskRecord,settled=false):number|null|undefined{
   if(!t.history.some(h=>h.event===DIRECT_DRAFT_REVISION_EVENT))return undefined;
-  if(!t.gitOperationCheckpoint||settled&&(t.status!=='completed'||t.gitOperationCheckpoint.phase!=='handed_off'||t.deliveryHandoff.state!=='merged'))return null;
+  if(!t.gitOperationCheckpoint||!safePath(t,t.gitOperationCheckpoint,!settled)||settled&&(t.status!=='completed'||t.gitOperationCheckpoint.phase!=='handed_off'||t.deliveryHandoff.state!=='merged'))return null;
   const chain=readHistory(t,t.gitOperationCheckpoint,settled);
   return chain?.[0]?.prNumber??null;
 }
