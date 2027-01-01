@@ -699,7 +699,7 @@ export function createEditorialCohortReadBudget(
 // Admission gate for the post-score residual slot. Calls alone do not prove
 // two prior successful reads: an unavailable second read must not be retried as call 3.
 export function canUseFreshFailResidualScope(input:{
-  firstStatus:CohortStatus;secondStatus:CohortStatus;calls:number;remaining:number;
+  firstStatus:'sampled'|'capped'|'unavailable';secondStatus:'sampled'|'capped'|'unavailable';calls:number;remaining:number;
   freshFail:boolean;taskLookupComplete:boolean;globalHoldLookupComplete:boolean;
   aliasesComplete:boolean;scopeIncomplete:boolean;
 }):boolean{
