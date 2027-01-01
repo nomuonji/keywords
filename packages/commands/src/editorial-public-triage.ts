@@ -860,10 +860,39 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
   // The additional exact legal-document route emits the same QuickFacts
   // structure with its own witnessed category band and compare link.
   const legalQuickFacts=canonical==='https://shikaku.antonbase.com/docs/legal-accounting/Legal/shigyou/shihou-shoshi/';
-  const category=legalQuickFacts?'legal-accounting':'business';
-  const categoryLabel=legalQuickFacts?'法律・会計':'ビジネス';
-  const categoryCode=legalQuickFacts?'LAW':'BIZ';
-  const categoryEnglish=legalQuickFacts?'Legal & Accounting':'Business';
+  const creativeQuickFacts=canonical==='https://shikaku.antonbase.com/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/';
+  const category=creativeQuickFacts?'creative':legalQuickFacts?'legal-accounting':'business';
+  const categoryLabel=creativeQuickFacts?'クリエイティブ':legalQuickFacts?'法律・会計':'ビジネス';
+  const categoryCode=creativeQuickFacts?'CREATE':legalQuickFacts?'LAW':'BIZ';
+  const categoryEnglish=creativeQuickFacts?'Creative':legalQuickFacts?'Legal & Accounting':'Business';
+  // The actual Illustrator nested lists contain the React server-rendered
+  // empty text separator immediately between ordinary label text and its
+  // nested list. Permit that exact source token only on this witnessed route.
+  // No arbitrary comments, attributes, hidden text or other renderers.
+  const emptyReactListSeparator=(n:any):boolean=>{
+    const p=n?.parentNode,l=n?.sourceCodeLocation,cs=p?.childNodes;
+    return creativeQuickFacts&&n.nodeName==='#comment'&&n.data===' '&&
+      !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
+      html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
+      cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
+      cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
+      is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n';
+  };
+  const creativeVisibleAncestry=(article:any):boolean=>{
+    // Witness the renderer's actual fixed wrappers; do not permit unknown
+    // display classes, inline style, hidden, inert or aria-hidden ancestors.
+    const expected:[string,Record<string,string>][]=[
+      ['article',{}],['div',{class:'docItemContainer_Djhp'}],['div',{class:'col docItemCol_VOVn'}],['div',{class:'row'}],
+      ['div',{class:'container padding-top--md padding-bottom--lg'}],['main',{class:'docMainContainer_TBSr'}],
+      ['div',{class:'docRoot_UBD9'}],['div',{class:'docsWrapper_hBAB'}],
+      ['div',{id:'__docusaurus_skipToContent_fallback',class:'theme-layout-main main-wrapper mainWrapper_z2l0'}],
+      ['div',{id:'__docusaurus'}],['body',{class:'navigation-with-keyboard'}],
+      ['html',{lang:'ja',dir:'ltr',class:'docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard','data-has-hydrated':'false'}],
+    ];
+    let n=article;
+    for(const [name,attributes] of expected){if(!is(n,name,attributes))return false;n=n.parentNode;}
+    return n?.nodeName==='#document';
+  };
   const knownQuickFacts=(n:any)=>{
     if(!is(n,'aside',{class:'panel_axOf','data-category':category,'aria-label':'資格の要点'}))return false;
     const p=direct(n);if(p?.length!==4)return false;
@@ -919,7 +948,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
   const articleDirectAllowed=new Set(['h2','h3','h4','h5','h6','p','ol','ul','table','pre','blockquote','hr']);
   const primarySafe=(n:any)=>{
     for(const child of walk(n)){
-      if(child.nodeName==='#text')continue;
+      if(child.nodeName==='#text'||emptyReactListSeparator(child))continue;
       if(!primaryAllowed.has(tag(child))||child.namespaceURI!=='http://www.w3.org/1999/xhtml')return false;
       // Restrict observed heading/list/anchor classes and disallow unknown
       // widgets, hidden text, executable markup and attribute tag boundaries.
@@ -944,6 +973,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     const articles=nodes.filter(n=>tag(n)==='article'),mains=nodes.filter(n=>tag(n)==='main');
     if(articles.length!==1||mains.length!==1||!walk(mains[0]).includes(articles[0]))return false;
     const article=articles[0],parts=direct(article);if(!is(article,'article',{})||parts?.length!==4||!knownBreadcrumb(parts[0])||!knownFooter(parts[3]))return false;
+    if(creativeQuickFacts&&!creativeVisibleAncestry(article))return false;
     const toc=parts[1],markdown=parts[2],button=direct(toc);
     if(!is(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
       button?.length!==1||!is(button[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||!noElements(button[0])||normalized(button[0])!=='このページの見出し'||
@@ -966,7 +996,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     // boundaries are literal; reject unknown comments/angle syntax instead
     // of making a regex extract potentially displaced attributes as prose.
     for(const n of [...walk(toc),...walk(markdown)]){
-      if(n.nodeName==='#text')continue;
+      if(n.nodeName==='#text'||emptyReactListSeparator(n))continue;
       const st=n.sourceCodeLocation?.startTag;
       if(!st||/[<>]/.test(html.slice(st.startOffset+1,st.endOffset-1)))return false;
     }

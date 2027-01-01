@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { runDraftWorklist } from './editorial-draft-worklist-cli.js';
 import { replayArchivedOrdinaryUnmet, currentEditingSample, draftNativeRequest, editingWorkReceipt } from '../packages/commands/src/editorial-draft-worklist.js';
 import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
 import { canonicalKey, createEditorialTriage, finalDraftSample, type EditorialTriage } from '../packages/commands/src/editorial-public-triage.js';
@@ -9,7 +10,7 @@ import { prepareEditorialQueueEvidence, readEditorialRepairRouting } from '../pa
 import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
- scopeUrl, signedReceiptMatchesCurrentSample, signedObservationReusable, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
+ scopeUrl, signedReceiptMatchesCurrentSample, signedObservationReusable, signedHistoricalIdentity, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,legacyOwnerRecord,legacyOwnerObservations,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
@@ -30,10 +31,10 @@ const text=(u:string,variant:string)=>Array.from({length:14},(_,i)=>'Article '+u
 const html=(u:string,variant:string)=>'<!DOCTYPE html><html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+text(u,variant)+'</p></article></body></html>';
 const unscored=origin+'/blog/unscored/';
 const bodies=new Map([...urls,unscored].map(u=>[u,html(u,'changed')]));
-function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14,scope=site):PublicClefReceiptPayload{
+function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14,scope=site,extractor:string|null=null):PublicClefReceiptPayload{
  const s=finalDraftSample(u,new URL(scope.productionUrl).origin,bodies.get(u)!,policy)!;assert.ok(s);
  const id={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
-  samplePolicyVersion:policy,siteId:scope.id,repository:scope.repository,canonicalUrl:u,fullSha:s.fullSha,excerptSha:s.excerptSha,bodyExtractorVersion:null};
+  samplePolicyVersion:policy,siteId:scope.id,repository:scope.repository,canonicalUrl:u,fullSha:s.fullSha,excerptSha:s.excerptSha,bodyExtractorVersion:extractor};
  const inputTokens=200,estimatedNeurons=inputTokens*3455/1_000_000,claimRisk=.1;
  const req={nonSensitive:true,excerpts:[s.excerpt],...(policy===V3?{samplePolicyVersion:V3}:{})};
  const res={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens,estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(policy===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk,claimRisk}]};
@@ -307,6 +308,55 @@ try{
  nicheDoc=nicheDocFor({...nicheOld,visits:[{...nicheMiss,routingObservation:{inventorySeenAt:capture}}]});
  assert.equal((await saveNiche()).synced,1);
  bodies.delete(nicheUrl);
+
+ // A genuinely new extractor/body identity is delivered on the *existing*
+ // immutable prior q/v writer, not a same-body migration or marker rewrite.
+ const qualFixture=JSON.parse(readFileSync(new URL('./fixtures/qualification-illustrator-public-html.json',import.meta.url),'utf8'));
+ const qualUrl=qualFixture.url,qualHtml=gunzipSync(Buffer.from(qualFixture.htmlGzipBase64,'base64')).toString('utf8'),qualKey=canonicalKey(qualUrl);
+ const qualSite={id:'wiki-shikaku-wiki',repository:'nomuonji/shikaku-wiki',productionUrl:'https://shikaku.antonbase.com/',status:'active'};
+ const qualMarker='qualification-doc-body-v1';bodies.set(qualUrl,qualHtml);
+ const qualReceipt=signed(payload(qualUrl,V3,.14,qualSite,qualMarker));
+ assert.equal(qualReceipt.payload.fullSha,qualFixture.expectedFullSha);
+ const qualQ={url:qualUrl,observedAt:capture,excerptSha:qualFixture.oldExcerptSha,valueRisk:.23,claimRisk:.1};
+ const qualVisit={key:qualKey,at:capture,scoredAt:capture,scoreRubricVersion:PUBLIC_CLEF_RUBRIC,fullSha:qualFixture.oldFullSha,excerptSha:qualFixture.oldExcerptSha,valueRisk:.23,claimRisk:.1};
+ const qualOld=prepareEditorialQueueEvidence({status:'sampled',capturedAt:capture,cursor:null,inventoryCount:1,attempted:1,scored:1,queue:[qualQ],visits:[qualVisit]},new Set([qualKey]),new Set(),undefined,scopeFlags,true,canonicalKey);
+ const qualName='projects/test/databases/(default)/documents/seoPlanningDigests/'+qualSite.id;
+ const qualDocFor=(t:any,updated=capture)=>({name:qualName,updateTime:updated,fields:{siteId:field(qualSite.id),repository:field(qualSite.repository),productionUrl:field(qualSite.productionUrl),editorialTriage:field(t)}});
+ let qualDoc=qualDocFor(qualOld),qualHttp=0,qualWrites=0,qualInventory=0,qualNative=0,qualBody=qualHtml;
+ const qualWriter=createSignedPublicObservationsWriter({keys:()=>keys,site:async()=>qualSite,get:async()=>structuredClone(qualDoc),
+  save:async(_id,t,ut)=>{assert.equal(ut,qualDoc.updateTime);qualWrites++;qualDoc=qualDocFor(t,iso(now+qualWrites));return structuredClone(qualDoc);},
+  expectedName:()=>qualName,clock:()=>now,inventory:async()=>{qualInventory++;return {complete:true,rejectedUrls:0,urls:[qualUrl]};},
+  fetcher:async(u)=>{assert.equal(String(u),qualUrl);qualHttp++;const r=new Response(qualBody,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:qualUrl});return r;}});
+ const saveQual=()=>qualWriter({siteId:qualSite.id,receipts:[qualReceipt]});
+ const oldPrior=signedHistoricalIdentity(qualOld.queue[0],qualOld.visits![0]);assert.ok(oldPrior);
+ assert.equal(readEditorialRepairRouting(qualOld,canonicalKey,now).counts?.clefPassCurrent,0);
+ // No same-body or unknown attempted-row substitution; no score inherited
+ // from an old unmarked record even if its full hash happens to match.
+ qualDoc=qualDocFor({...qualOld,visits:[{...qualOld.visits![0],fullSha:qualReceipt.payload.fullSha}]});
+ assert.equal((await saveQual()).results[0]?.reason,'same_body_policy_not_eligible');
+ qualDoc=qualDocFor({...qualOld,visits:[{...qualOld.visits![0],lastNativeAttempt:{excerptSha:hash('unknown old attempt')}}]});
+ assert.equal((await saveQual()).results[0]?.reason,'historical_row_identity_or_policy_unverified');
+ qualDoc=qualDocFor({...qualOld,queue:[{...qualOld.queue[0],bodyExtractorVersion:qualMarker}]});
+ assert.equal((await saveQual()).results[0]?.reason,'historical_row_identity_or_policy_unverified');
+ assert.equal(qualHttp,0);assert.equal(qualWrites,0);
+ qualDoc=qualDocFor(qualOld);qualBody=qualHtml.replace('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" hidden');
+ assert.equal((await saveQual()).results[0]?.status,'held');assert.equal(qualWrites,0);
+ qualBody=qualHtml;assert.equal((await saveQual()).synced,1);assert.equal(qualWrites,1);assert.equal(qualInventory,0);
+ const qualOverlay=value(qualDoc.fields.editorialTriage) as EditorialTriage;
+ assert.deepEqual(qualOverlay.queue,qualOld.queue);assert.deepEqual(qualOverlay.visits,qualOld.visits);
+ assert.equal(qualOverlay.signedPublicObservations?.[0].priorIdentitySha,oldPrior);
+ assert.equal(qualOverlay.signedPublicObservations?.[0].scopeKind,'existing_queue');
+ assert.equal(readEditorialRepairRouting(qualOverlay,canonicalKey,now).counts?.clefPassCurrent,1);
+ const qualHeld=structuredClone(qualOverlay);qualHeld.queueRouting!.manualHoldKeys=[qualKey];qualHeld.queueRouting!.heldScoreKeys=[qualKey];qualHeld.queueRouting!.heldInScope=1;
+ assert.equal(readEditorialRepairRouting(qualHeld,canonicalKey,now).counts?.clefPassCurrent,0);
+ const qualDaily=await createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{qualNative++;throw Error('unexpected native');},budgetDay:iso(now).slice(0,10),ordinaryFullPolicy:true},async(u)=>{
+  assert.equal(String(u),qualUrl);const r=new Response(qualHtml,{headers:{'content-type':'text/html'}});Object.defineProperty(r,'url',{value:qualUrl});return r;
+ },()=>new Date(now+30000))(new URL(qualSite.productionUrl).origin,[qualUrl],qualOverlay,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:qualSite.id,repository:qualSite.repository}});
+ assert.equal(qualDaily.signedPublicReused,1);assert.equal(qualDaily.scored,0);assert.equal(qualNative,0);
+ assert.equal(qualDaily.visits?.find(v=>v.key===qualKey)?.fullSha,qualFixture.expectedFullSha);
+ assert.equal(qualDaily.visits?.find(v=>v.key===qualKey)?.bodyExtractorVersion,qualMarker);
+ assert.deepEqual(qualOverlay.queue,qualOld.queue);assert.deepEqual(qualOverlay.visits,qualOld.visits);
+ bodies.delete(qualUrl);
 
  // A real failed ordinary render must not deadlock a durable signed receipt.
  const daily=(before:EditorialTriage,u:string,at:number,fetchImpl:typeof fetch)=>createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=>{throw Error('unexpected scorer token');},budgetDay:iso(at).slice(0,10),ordinaryFullPolicy:true},fetchImpl,()=>new Date(at))(origin,[u],before,{limit:2,complete:true,queueRouting:scopeFlags,reserveFullPolicyStorage:()=>true,signedPublicSite:{siteId:site.id,repository:site.repository}});

@@ -1940,6 +1940,56 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   console.log('Qualification doc actual three public renders: exact source bytes, complete QuickFacts and primary body, only related shelf excluded; raw DOM/canonical/unknown display/privacy fail closed');
 }
 
+// A separate witnessed route, not a blanket mixed-case category admission.
+// The captured bytes and each expected hash are independently established
+// from the old generic sample and displayed QuickFacts + complete article.
+{
+ const c=JSON.parse(readFileSync(new URL('./fixtures/qualification-illustrator-public-html.json',import.meta.url),'utf8'));
+ const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(c.url).origin;
+ const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
+ const v2='full-if-fits-balanced-v2',v3='full-article-if-fits-v3',marker='qualification-doc-body-v1';
+ assert.equal(sha(bytes),c.rawSha256);
+ const legacy=finalDraftSample(site+'/docs/legacy-fixture/',site,html)!;
+ const legacyV2=finalDraftSample(site+'/docs/legacy-fixture/',site,html,v2)!;
+ assert.equal(legacy.fullSha,c.oldFullSha);assert.equal(legacy.excerptSha,c.oldExcerptSha);
+ assert.equal(legacyV2.fullSha,c.oldFullSha);assert.equal(sha(publicExcerpt(html,site)!),c.oldExcerptSha);
+ assert.equal(requiredPublicExtractorVersion(c.url),marker);
+ assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
+ for(const u of [c.url.replace('/Design/','/design/'),c.url.replace('/Design/','/%44esign/'),c.url+'?q=1',c.url+'#x',
+    c.url.replace(site,'https://other.antonbase.com'),site+'/docs/creative/Design/dtp/unwitnessed/',site+'/docs/technology/General/linuc-level2/'])
+   assert.equal(requiredPublicExtractorVersion(u),undefined);
+ const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
+ assert.ok(a&&b&&whole);assert.equal(a.fullSha,c.expectedFullSha);assert.equal(a.excerptSha,c.expectedExcerptSha);
+ assert.equal(b.fullSha,a.fullSha);assert.equal(whole.fullSha,a.fullSha);assert.equal(whole.excerptSha,whole.fullSha);
+ assert.equal(Buffer.byteLength(whole.excerpt),c.expectedFullBytes);assert.notEqual(a.fullSha,legacy.fullSha);
+ assert.match(whole.excerpt,/CREATE Creative クリエイティブ/);assert.match(whole.excerpt,/資格の要点/);
+ assert.match(whole.excerpt,/制度確認 2026-09-24/);assert.doesNotMatch(whole.excerpt,/NEXT OPTIONS|この資格とあわせて見る/);
+ assert.equal(finalDraftSample(c.url.slice(0,-1),site,html,v3),null);
+ const alias=c.url.replace('/Design/','/design/');
+ assert.equal(finalDraftSample(alias,site,html.replaceAll(c.url,alias),v3),null);
+ const change=(from:string,to:string)=>{assert.ok(html.includes(from),from);return html.replace(from,to);};
+ const bad=[change('<!-- -->\n<ul>','<!-- unsafe comment -->\n<ul>'),change('<!-- -->\n<ul>','<!-- --><!-- -->\n<ul>'),
+  change('<!-- -->\n<ul>','<!-- -->\n<ul hidden>'),change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp hidden"'),
+  change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" hidden'),change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" aria-hidden="true"'),
+  change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" inert'),change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" style="display:none"'),
+  change('</head>','<meta name="robots" content="no&#105;ndex"></head>'),change('</h1>',' reader@example.com</h1>'),
+  change('data-category="creative"','data-category="business"'),change('CREATE','OTHER'),
+  change('</h1>',' <span hidden>unseen</span></h1>'),change('rel="canonical" href="'+c.url+'"','rel="canonical" href="'+alias+'"')];
+ for(const h of bad){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
+ // Historical result is neither relabelled nor treated as current; its
+ // original preimage remains immutable until an actual distinct receipt.
+ const at='2026-12-31T00:00:00.000Z',key=canonicalKey(c.url),q={url:c.url,observedAt:at,excerptSha:legacy.excerptSha,valueRisk:.23,claimRisk:.1};
+ const visit={key,at,scoredAt:at,fullSha:legacy.fullSha,excerptSha:legacy.excerptSha,valueRisk:.23,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC};
+ const old={status:'sampled' as const,capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,queue:[q],visits:[visit]};
+ const original=JSON.stringify(old),keys=new Set([key]),flags={heldLookupComplete:true,releaseLookupComplete:true};
+ const pending=prepareEditorialQueueEvidence(old,keys,new Set(),undefined,flags,true,canonicalKey);
+ assert.deepEqual(readEditorialRepairRouting(pending,canonicalKey,Date.parse(at)).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+ assert.equal(JSON.stringify(old),original);assert.equal(pending.queue[0].excerptSha,legacy.excerptSha);assert.equal(pending.visits?.[0].fullSha,legacy.fullSha);
+ const held=prepareEditorialQueueEvidence(old,keys,keys,undefined,{...flags,manuallyHeldKeys:keys},true,canonicalKey);
+ assert.equal(readEditorialRepairRouting(held,canonicalKey,Date.parse(at)).counts?.held,1);
+ console.log('Illustrator actual mixed-case reading route: distinct witnessed revision, legacy preimage preserved, full V1/V2/V3 match and strict negative controls');
+}
+
 // Neet's actual 12/28 Astro raw uses Q&#x26;A in the witnessed article;
 // numeric decode happens once and only inside the exact generic reading body.
 {
