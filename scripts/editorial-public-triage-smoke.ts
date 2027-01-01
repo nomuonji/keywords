@@ -2191,6 +2191,56 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  }
 }
 
+// Two further exact, individually observed qualification reading routes.
+// The raw fixture is a normal Docusaurus build from unchanged public source;
+// live browser canonical and article structure were verified separately.
+{
+ const fixtures=JSON.parse(readFileSync(new URL('./fixtures/qualification-two-public-source-html.json',import.meta.url),'utf8'));
+ for(const c of fixtures){
+  const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(c.url).origin;
+  const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
+  const v2='full-if-fits-balanced-v2',v3='full-article-if-fits-v3',marker='qualification-doc-body-v1';
+  assert.equal(bytes.length,c.rawBytes);assert.equal(sha(bytes),c.rawSha256);
+  assert.equal(requiredPublicExtractorVersion(c.url),marker);
+  assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
+  const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
+  for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://other.antonbase.com'),site+'/docs/technology/Construction/unwitnessed/',site+'/docs/legal-accounting/Legal/chizai/unwitnessed/'])
+   assert.equal(requiredPublicExtractorVersion(u),undefined);
+  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
+  assert.ok(a&&b&&whole);assert.equal(whole.fullSha,c.expectedFullSha);assert.equal(whole.excerptSha,whole.fullSha);assert.equal(a.fullSha,whole.fullSha);assert.equal(b.fullSha,whole.fullSha);
+  assert.equal(Buffer.byteLength(whole.excerpt),c.expectedFullBytes);
+  const walk=(n:any):any[]=>[n,...(n.childNodes??[]).flatMap(walk)],els=(n:any)=>(n.childNodes??[]).filter((x:any)=>x.tagName);
+  const dom=parse(html),article=walk(dom).find(x=>x.tagName==='article'),parts=els(article),body=els(parts[2]);
+  const text=(n:any):string=>n.nodeName==='#text'?n.value:(n.childNodes??[]).map(text).join(' ');
+  const independent=[parts[1],...body.slice(0,-1)].map(text).join(' ').replace(/\s+/g,' ').trim();
+  assert.equal(whole.excerpt,independent);assert.equal(sha(independent),c.expectedFullSha);
+  assert.ok(whole.excerpt.includes(c.code+' '+c.english+' '+c.label));assert.match(whole.excerpt,/資格の要点/);
+  assert.doesNotMatch(whole.excerpt,/NEXT OPTIONS|この資格とあわせて見る/);
+  assert.equal(signedPublicHtmlIdentity(html,c.url,marker),true);
+  assert.equal(finalDraftSample(c.url.slice(0,-1),site,html,v3),null);
+  assert.equal(finalDraftSample(alias,site,html.replaceAll(c.url,alias),v3),null);
+  assert.equal(finalDraftSample(c.url,'https://other.antonbase.com',html,v3),null);
+  const change=(from:string,to:string)=>{assert.ok(html.includes(from),from);return html.replace(from,to);};
+  const bad=[change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp hidden"'),
+    change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" hidden'),
+    change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" aria-hidden="true"'),
+    change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" inert'),
+    change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" style="display:none"'),
+    change('docs-doc-id-'+c.docId,'docs-doc-id-technology/Construction/unknown'),
+    change('</head>','<meta name="robots" content="no&#105;ndex"></head>'),
+    change('</h1>',' reader@example.invalid</h1>'),
+    change('data-category="'+c.category+'"','data-category="business"'),
+    change('>'+c.code+'<','>UNWITNESSED<'),
+    change('</h1>',' <span hidden>unseen</span></h1>'),
+    change('rel="canonical" href="'+c.url+'"','rel="canonical" href="'+alias+'"'),
+    change('</head>','<link rel="canonical" href="'+c.url+'"></head>'),
+    change('<section class="section_SGtX"','<p>'+'reader guidance with additional material. '.repeat(600)+'</p><section class="section_SGtX"')];
+  for(const h of bad.slice(0,-1)){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
+  assert.equal(finalDraftSample(c.url,site,bad.at(-1)!,v3),null);
+  console.log(c.id+' exact current public-source build: full DOM equality and strict negatives');
+ }
+}
+
 // Neet's actual 12/28 Astro raw uses Q&#x26;A in the witnessed article;
 // numeric decode happens once and only inside the exact generic reading body.
 {
