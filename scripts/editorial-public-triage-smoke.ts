@@ -920,6 +920,73 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
  console.log('Bungu stores hub: actual 101 URLs, 87 articles retained, no hub model slot, existing budget/held/visit evidence preserved');
 }
 
+// Kokeniwa JP generated dist/fans/index.html from main (Git blob
+// a74836b13bef22d7fe5712d60ee933e715c0855e), a CollectionPage with hasPart
+// Article metadata and guide links, not an Article body. No new score.
+{
+ const site='https://ja.kokeniwa.net',hub=site+'/fans/',guide=site+'/fans/ita-bag-sizes/';
+ const h=readFileSync(new URL('./fixtures/kokeniwa-ja-fans-index.html',import.meta.url),'utf8');
+ const guideHtml=readFileSync(new URL('./fixtures/kokeniwa-ja-badge-grid-public.html',import.meta.url),'utf8');
+ assert.match(h,/<link rel="canonical" href="https:\/\/ja\.kokeniwa\.net\/fans\/">/);
+ assert.match(h,/"@type":\s*"CollectionPage"/);
+ assert.match(h,/"hasPart":\s*\[\{\s*"@type":\s*"Article"/);
+ assert.doesNotMatch(h,/<article\b/i);
+ assert.equal(articleRoute(hub),'utility');
+ assert.equal(articleRoute(hub.slice(0,-1)),'utility');
+ assert.equal(finalDraftSample(hub,site,h),null);
+ assert.equal(finalDraftSample(hub,site,h,'full-article-if-fits-v3'),null);
+ assert.equal(articleRoute(guide),'unknown');
+ assert.equal(articleRoute(site+'/fans/japanese-preorder-labels/'),'unknown');
+ const guideV1=finalDraftSample(guide,site,guideHtml),guideV3=finalDraftSample(guide,site,guideHtml,'full-article-if-fits-v3');
+ assert.ok(guideV1&&guideV3);
+ assert.equal(guideV1.fullSha,'b6a3adb0ecdf184a1aa0c2f187933e5389906333f21c75772743c010b2a6e220');
+ assert.equal(guideV3.fullSha,guideV1.fullSha);
+ for(const url of [origin+'/fans/','https://en.kokeniwa.net/fans/',site+'/Fans/',
+    site+'/%66ans/',site+'//fans/',hub+'?q=1',hub+'#link',hub+'\n',
+    'http://ja.kokeniwa.net/fans/','https://ja.kokeniwa.net:443/fans/',
+    'https://ja.kokeniwa.net:8443/fans/','https://reader@ja.kokeniwa.net/fans/'])assert.equal(articleRoute(url),'unknown',url);
+ assert.equal(articleRoute(site+'/books/anime-manga-japanese-250/'),'article');
+ assert.equal(articleRoute('https://en.kokeniwa.net/blog/topic/accounting/'),'article');
+ // Synthetic historic receipt for a high-risk legacy hub. It must remain in
+ // the per-URL visit ledger, never be rewritten as a pass, and not take a
+ // new native slot from the independently eligible guide.
+ const now=new Date('2027-01-01T12:00:00Z'),at=now.getTime(),capturedAt=now.toISOString();
+ const hubKey=canonicalKey(hub);
+ const oldVisit={key:hubKey,at:capturedAt,scoredAt:capturedAt,fullSha:'1'.repeat(64),excerptSha:'2'.repeat(64),valueRisk:.7553,claimRisk:.4,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}};
+ const oldQueue=[{url:hub,observedAt:capturedAt,excerptSha:oldVisit.excerptSha,valueRisk:oldVisit.valueRisk,claimRisk:oldVisit.claimRisk}];
+ // Run the exact same historical FAIL both without and with a manual hold.
+ // An empty hold set must not hide a bad route classification.
+ for(const held of [false,true]){
+  const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set<string>(held?[hubKey]:[])};
+  const previous=prepareEditorialQueueEvidence({
+   status:'partial',capturedAt,cursor:null,inventoryCount:2,attempted:0,scored:0,queue:oldQueue,visits:[oldVisit]
+  },new Set([hubKey,canonicalKey(guide)]),flags.manuallyHeldKeys,undefined,flags,true,canonicalKey);
+  assert.deepEqual(selectEligible([hub,guide],null,[],at,4).selected,[guide]);
+  const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(
+   site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+  assert.equal(noNetwork.inventoryCount,2);assert.equal(noNetwork.eligibleCount,1);assert.equal(noNetwork.excludedCount,1);
+  assert.equal(noNetwork.attempted,0);assert.equal(noNetwork.scored,0);
+  assert.deepEqual(noNetwork.queue,[]);assert.deepEqual(noNetwork.visits,[oldVisit]);
+  assert.deepEqual(noNetwork.queueRouting?.manualHoldKeys,held?[hubKey]:[]);
+  assert.equal(noNetwork.queueRouting?.unscoredInInventory,1);
+  // The selected real guide is the sole fetch and inference request.
+  const fetched:string[]=[],requests:number[]=[];
+  const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+   const url=String(input);
+   if(url.startsWith(site)){
+    fetched.push(url);assert.equal(url,guide);assert.equal(init?.redirect,'manual');
+    return new Response(guideHtml,{headers:{'content-type':'text/html'}});
+   }
+   const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
+   return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
+  },()=>now)(site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+  assert.deepEqual(fetched,[guide]);assert.deepEqual(requests,[1]);
+  assert.equal(read.scored,1);assert.equal(read.excludedCount,1);assert.deepEqual(read.visits?.find(v=>v.key===hubKey),oldVisit);
+  assert.deepEqual(read.queue.map(q=>q.url),[guide]);
+ }
+ console.log('Kokeniwa JP fans index: exact collection route, no regrade or pass, historic visit retained, real guide eligible');
+}
+
 // The 2026-12-27 public Qualification Wiki sitemap has 178 distinct URLs.
 // Nine exact /docs/<category>/ routes are MDX CategoryLanding indexes using the
 // same index-ready listing component at source commit 3489aa528e09325f1d1e724a9b64c897745e5897.
