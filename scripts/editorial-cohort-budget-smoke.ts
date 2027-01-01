@@ -3,6 +3,7 @@ import {buildEditorialPortfolioReceipt,editorialCoverageDemand,createPublicScore
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
 import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
+import {canUseFreshFailResidualScope} from '../packages/commands/src/editorial-site-worklist.js';
 import {createEditorialCohortReadBudget,editorialCohortQuery,readEditorialCohort,prioritizeDailyEditorialSites,readDailyEditorialCohorts,editorialCohortSites,editorialCohortOrder,editorialCohortSplitGroup,editorialNeutralTaskWitness,editorialMixedNeutralTaskWitness,retainUnprovedEditorialNeutralAliases} from '../packages/commands/src/editorial-site-worklist.js';
 const at='2026-12-28T12:00:00Z', now=Date.parse(at),parent='projects/fixture-sites/databases/(default)/documents/seoTasks';
 const scope=(id:string)=>({id,repository:'owner/'+id,productionUrl:'https://'+id+'.antonbase.com/'});
@@ -329,6 +330,21 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  foreign.observe(row('https://foreign.test/not-owned',0.9));
  assert.deepEqual(foreign.freshFailKeys(),[]);
  console.log('residual trigger: fresh fail only; pass, duplicate canonical and foreign origin excluded PASS');
+}
+
+{
+ const base={calls:2,remaining:3,freshFail:true,taskLookupComplete:true,globalHoldLookupComplete:true,aliasesComplete:true,scopeIncomplete:true};
+ const admitted=(firstStatus:'sampled'|'unavailable',secondStatus:'sampled'|'unavailable',overrides:Partial<typeof base>={})=>
+   canUseFreshFailResidualScope({firstStatus,secondStatus,...base,...overrides});
+ assert.equal(admitted('sampled','sampled'),true);
+ assert.equal(admitted('sampled','unavailable'),false); // call count is not proof of two successes
+ assert.equal(admitted('unavailable','sampled'),false);
+ assert.equal(admitted('sampled','sampled',{calls:3}),false); // #532 already spent the slot
+ assert.equal(admitted('sampled','sampled',{remaining:1}),false);
+ assert.equal(admitted('sampled','sampled',{freshFail:false}),false);
+ assert.equal(admitted('sampled','sampled',{aliasesComplete:false}),false);
+ assert.equal(admitted('sampled','sampled',{scopeIncomplete:false}),false);
+ console.log('residual admission: two sampled reads + fresh fail + exact headroom only PASS');
 }
 
 // Actual 2026-12-29 cohort identity and capped 200/0 result; the
