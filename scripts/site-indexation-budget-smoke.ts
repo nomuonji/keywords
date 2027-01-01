@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
-import { isTemporaryGoogleInspectionFailure, classifyGoogleInspectionFailures } from './site-indexation-transient.js';
+import { isTemporaryGoogleInspectionFailure, isGoogleInspectionAuthorizationFailure, classifyGoogleInspectionFailures } from './site-indexation-transient.js';
 import { addInspectionObservation, addInspectionResult, emptyInspectionObservationSummary, emptySiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
 
 const workflow = readFileSync('.github/workflows/site-indexation.yml', 'utf8');
@@ -143,6 +143,23 @@ assert.deepEqual(classifyGoogleInspectionFailures(3,[{error:internal},{error:'HT
 assert.deepEqual(classifyGoogleInspectionFailures(3,[{error:internal}]), {transient:1,other:2,unreported:2}, 'truncated error details must not be assumed transient');
 // The job's exit code depends on nontransient (blocking) failures only.
 assert.equal(temporaryOnly.other,0);
+
+const denied = 'HTTP 403 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect: PERMISSION_DENIED';
+assert.equal(isGoogleInspectionAuthorizationFailure(denied), true);
+assert.equal(isGoogleInspectionAuthorizationFailure('HTTP 401 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect'), true);
+assert.equal(isGoogleInspectionAuthorizationFailure('invalid_grant'), true);
+for (const message of [internal, timeout, 'HTTP 503 from https://searchconsole.googleapis.com/v1/urlInspection/index:inspect', 'Firestore 429 RESOURCE_EXHAUSTED', 'HTTP 200 OK', 'schema is invalid']) {
+  assert.equal(isGoogleInspectionAuthorizationFailure(message), false);
+}
+assert.deepEqual(classifyGoogleInspectionFailures(1,[{error:denied}]), {transient:0,other:1,unreported:0}, 'authorization failure remains blocking');
+// The due result or thrown authorization error must set the same property-local
+// flag before the proactive inventory read. No additional API or DB lookup.
+const due = scheduler.slice(scheduler.indexOf('async function sweepProperty'), scheduler.indexOf('// If the normal due queue is sparse'));
+assert.match(due, /let proactiveAuthorizationBlocked = false/);
+assert.match(due, /callFailures\.some\([\s\S]*?isGoogleInspectionAuthorizationFailure\(item\.error\)\)\) proactiveAuthorizationBlocked = true/);
+assert.match(due, /if \(isGoogleInspectionAuthorizationFailure\(message\)\) proactiveAuthorizationBlocked = true/);
+assert.match(scheduler, /if \(remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked\) \{\s*for \(const site of ordered\) \{\s*try \{\s*const rows = await allIndexationRows\(site\.id\)/);
+
 
 console.log(JSON.stringify({
   scheduledRunsPerDay: hours.length,

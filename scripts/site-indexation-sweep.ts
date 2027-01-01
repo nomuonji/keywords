@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { inspectionSlice, isProactiveInspectionCandidate, proactiveInspectionPriority } from './site-indexation-policy.js';
-import { classifyGoogleInspectionFailures, isTemporaryGoogleInspectionFailure } from './site-indexation-transient.js';
+import { classifyGoogleInspectionFailures, isGoogleInspectionAuthorizationFailure, isTemporaryGoogleInspectionFailure } from './site-indexation-transient.js';
 import { siteRegistryList } from '../packages/commands/src/remote-site-operations.js';
 import { siteIndexationInspectWithObservationSummary, readSiteIndexationInventoryForBatch, siteIndexationSnapshotSave, type IndexationUrlRecord } from '../packages/commands/src/site-indexation.js';
 import { addInspectionResult, emptySiteObservationRollup, type SiteObservationRollup } from '../packages/commands/src/site-indexation-observation-summary.js';
@@ -60,6 +60,7 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   let skipped = 0;
   let calls = 0;
   let firestoreQuotaExhausted = false;
+  let proactiveAuthorizationBlocked = false;
   const failures: Array<{ siteId: string; error: string }> = [];
   const siteObservations = new Map<string, SiteObservationRollup>();
   const recordSiteObservation = (siteId: string, result: {
@@ -90,9 +91,9 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
         inspected += Number(result.inspected ?? 0);
         const failedInCall = Number(result.failed ?? 0);
         failed += failedInCall;
-        const classification = classifyGoogleInspectionFailures(
-          failedInCall, (result.failures ?? []).map((item: any) => ({ error: String(item.error ?? 'inspection_failed') }))
-        );
+        const callFailures = (result.failures ?? []).map((item: any) => ({ siteId: site.id, error: String(item.error ?? 'inspection_failed') }));
+        const classification = classifyGoogleInspectionFailures(failedInCall, callFailures);
+        if (callFailures.some((item: { error: string }) => isGoogleInspectionAuthorizationFailure(item.error))) proactiveAuthorizationBlocked = true;
         transientFailed += classification.transient;
         blockingFailed += classification.other;
         unreportedFailures += classification.unreported;
@@ -107,7 +108,7 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
           break;
         }
         if (Number(result.failed ?? 0) > 0) {
-          failures.push(...(result.failures ?? []).map((item: any) => ({ siteId: site.id, error: String(item.error ?? 'inspection_failed') })));
+          failures.push(...callFailures);
         }
       } catch (error) {
         active.delete(site.id);
@@ -116,6 +117,7 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
         failures.push({ siteId: site.id, error: message });
         if (isTemporaryGoogleInspectionFailure(message, 'site-operation')) transientFailed++;
         else blockingFailed++;
+        if (isGoogleInspectionAuthorizationFailure(message)) proactiveAuthorizationBlocked = true;
         // Stop the whole sweep when Firestore is exhausted. Continuing to
         // probe other sites only burns retry attempts and harms SEO operations.
         if (/firestore/i.test(message) && /429|RESOURCE_EXHAUSTED/i.test(message)) {
@@ -136,10 +138,11 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   let proactiveInspected = 0;
   let proactiveReserved = 0;
   let proactiveFailed = 0;
-  let proactiveAuthorizationBlocked = false;
   const proactiveQueues = new Map<string, { rows: IndexationUrlRecord[]; cursor: number }>();
 
-  if (remaining > 0 && !firestoreQuotaExhausted) {
+  // A due inspection already received an authorization failure for this
+  // property: do not read its inventory again or reserve/send proactive calls.
+  if (remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked) {
     for (const site of ordered) {
       try {
         const rows = await allIndexationRows(site.id);
@@ -215,7 +218,7 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
             siteId: site.id, error: String(item.error ?? 'inspection_failed')
           }));
           failures.push(...callFailures);
-          if (callFailures.some(item => /\bHTTP\s+(?:401|403)\b|invalid_grant|unauthorized|forbidden|permission denied/i.test(item.error))) {
+          if (callFailures.some((item: { error: string }) => isGoogleInspectionAuthorizationFailure(item.error))) {
             proactiveAuthorizationBlocked = true;
             break;
           }
@@ -235,7 +238,7 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
             firestoreQuotaExhausted = true;
             break;
           }
-          if (/\bHTTP\s+(?:401|403)\b|invalid_grant|unauthorized|forbidden|permission denied/i.test(message)) {
+          if (isGoogleInspectionAuthorizationFailure(message)) {
             proactiveAuthorizationBlocked = true;
             break;
           }

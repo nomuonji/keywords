@@ -18,6 +18,12 @@ export function isTemporaryGoogleInspectionFailure(
   return source === 'url-inspection-result' && GOOGLE_TRANSPORT_FAILURE.test(error);
 }
 
+// A confirmed authorization failure also makes spare-quota rechecks unsafe
+// for this same property in this sweep. Keep the former proactive rule.
+export function isGoogleInspectionAuthorizationFailure(error: string): boolean {
+  return /\bHTTP\s+(?:401|403)\b|invalid_grant|unauthorized|forbidden|permission denied/i.test(error);
+}
+
 export function classifyGoogleInspectionFailures(
   failed: number,
   reported: readonly { error: string }[]
