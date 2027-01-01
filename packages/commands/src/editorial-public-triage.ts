@@ -131,6 +131,13 @@ const qualificationCategoryHubUrls = new Set([
   'https://shikaku.antonbase.com/docs/'+slug+'/',
   'https://shikaku.antonbase.com/docs/'+slug,
 ]));
+// Exact navigation archives from Kokeniwa English's current site/templates/blog.py.
+const kokeniwaEnglishTopicHubUrls = new Set([
+  'accounting','reading','legal','vocabulary','study',
+].flatMap(slug=>[
+  'https://en.kokeniwa.net/blog/topic/'+slug+'/',
+  'https://en.kokeniwa.net/blog/topic/'+slug,
+]));
 // Exclude utility/index routes before spending a page fetch or model call.
 export function articleRoute(raw:string):'article'|'unknown'|'utility'{
   try{
@@ -141,6 +148,9 @@ export function articleRoute(raw:string):'article'|'unknown'|'utility'{
     // hasPart links, not a reading body. Only this exact canonical index is
     // utility; the child fan-guide articles keep their existing unknown lane.
     if(raw==='https://ja.kokeniwa.net/fans/'||raw==='https://ja.kokeniwa.net/fans')return 'utility';
+    // Kokeniwa English topic archives render taxonomy and child article cards,
+    // not article bodies. Exact current TOPICS identities; no generic prefix.
+    if(kokeniwaEnglishTopicHubUrls.has(raw))return 'utility';
     if(qualificationCategoryHubUrls.has(raw))return 'utility';
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
