@@ -44,9 +44,11 @@ type CandidateDiagnostic =
   |'site_or_repo_mismatch'|'target_shape_or_nonlegacy'|'status_not_proposed'
   |'proof_field_missing'|'proof_field_invalid_encoding'|'ownership_or_completion_unproven'
   |'acceptance_unproven'|'deployment_shape'|'handoff_shape'|'history_or_refusal';
-const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic,candidateDiagnostic?:CandidateDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
+type OtherTaskDiagnostic={cause:'invalid_evidence';taskId:string}|{cause:'repo_mismatch'|'site_mismatch'};
+const unavailable=(reason:SiteWorklistUnavailableReason,scopeDiagnostic?:ScopeDiagnostic,candidateDiagnostic?:CandidateDiagnostic,otherTaskDiagnostic?:OtherTaskDiagnostic)=>({status:'unavailable' as const,activeReviewQueue:[],reason,scopedRepairQueue:null,
   ...(reason==='scope_or_alias'&&scopeDiagnostic?{scopeDiagnostic}:{}),
-  ...(reason==='scope_or_alias'&&scopeDiagnostic==='legacy_candidate_ineligible'&&candidateDiagnostic?{candidateDiagnostic}:{})});
+  ...(reason==='scope_or_alias'&&scopeDiagnostic==='legacy_candidate_ineligible'&&candidateDiagnostic?{candidateDiagnostic}:{}),
+  ...(reason==='scope_or_alias'&&scopeDiagnostic==='other_task_unproven'&&otherTaskDiagnostic?{otherTaskDiagnostic}:{})});
 const countsView=(r:ReturnType<typeof readEditorialRepairRouting>)=>({observation:'tracked_rows_as_of_source_capture_not_live_inventory' as const,policyVersion:r.policyVersion,rubricVersion:r.rubricVersion,valueRiskMax:r.valueRiskMax,capturedAt:r.capturedAt,coverage:r.coverage,counts:r.counts,recheckEvidence:r.recheckEvidence,evidenceCoverage:r.evidenceCoverage,...(r.samplePolicyBreakdown?{samplePolicyBreakdown:r.samplePolicyBreakdown}:{})});
 // Diagnostic only: keep the existing uniform timestamp gate unchanged. A
 // Z-normalized Firestore stream can differ at sub-millisecond precision.
@@ -833,6 +835,35 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
 // Task/revision, checks source/optimization/paths/branch, and may never replay
 // the previous native sample. No historical score is returned by this hint.
 type CheckedTask={name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence};
+// Diagnostic only, called after the existing authenticated exact query,
+// response and routed physical parent witnesses agree. Never expose raw
+// target, field values or a foreign site's/repository's physical Task ID.
+function firstUnprovenTaskDiagnostic(checked:readonly CheckedTask[],site:Scope):OtherTaskDiagnostic|undefined {
+  const row=checked.find(({task:t,evidence})=>!evidence.valid||t.repo!==site.repository||t.siteId!==site.id);
+  if(!row||!site.repository||!asciiSiteId(site.id))return;
+  const {name,task:t,rawFields}=row;
+  const taskId=name.slice(name.lastIndexOf('/')+1);
+  if(!/^[A-Za-z0-9_-]{1,100}$/.test(taskId)||Object.hasOwn(rawFields,'id')||
+    !['siteId','repo','targetUrls'].every(k=>Object.hasOwn(rawFields,k)&&validField(rawFields[k]))||
+    Object.keys(rawFields).some(k=>!(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION as readonly string[]).includes(k)||!validField(rawFields[k]))||
+    typeof t.siteId!=='string'||typeof t.repo!=='string')return;
+  // A mismatch may explain the failure, not authorize a cross-scope lookup.
+  if(t.siteId!==site.id)return {cause:'site_mismatch'};
+  if(t.repo!==site.repository)return {cause:'repo_mismatch'};
+  try{
+    const origin=new URL(site.productionUrl);
+    if(origin.protocol!=='https:'||origin.username||origin.password||origin.port||origin.search||origin.hash||
+      !Array.isArray(t.targetUrls)||!t.targetUrls.length||new Set(t.targetUrls).size!==t.targetUrls.length||
+      !t.targetUrls.every((raw:unknown)=>{
+        if(typeof raw!=='string'||raw.length>2048||/[?#%]/.test(raw))return false;
+        const url=new URL(raw);
+        return url.href===raw&&url.origin===origin.origin&&url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&
+          !url.search&&!url.hash&&!/\/{2,}/.test(url.pathname)&&publicArticleUrl(raw,origin.origin)===raw&&
+          articleRoute(raw)==='article'&&!!scopedKey(raw,origin.origin);
+      })||new Set(t.targetUrls.map((raw:string)=>scopedKey(raw,origin.origin))).size!==t.targetUrls.length)return;
+    return {cause:'invalid_evidence',taskId};
+  }catch{return;}
+}
 type SameTaskReclaimHint={taskId:string;url:string;reason:'expired_editorial_review_unmet';historicalSourceProof:'verified_historical_visit'|'unverified_missing_visit';next:'verify_current_task_and_source'};
 
 // Read-only planning snapshot of the *already verified* site Task query.
@@ -1542,8 +1573,19 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
     }
+    // The existing exact query witness (also used for the zero-task case)
+    // binds nonempty responses too, without another DB call. No new positive
+    // scope proof or hold is created by exposing this bounded lookup pointer.
+    const otherUnproven=()=>{
+      let diagnostic:OtherTaskDiagnostic|undefined;
+      try{
+        if(resolveLiveAlias&&repository&&ids.size===docs.length&&proveTaskParent?.([...ids])===true&&
+          proveEmptyTaskQuery?.(query,response)===true)diagnostic=firstUnprovenTaskDiagnostic(checked,site);
+      }catch{/* keep the former generic unavailable result */}
+      return unavailable(reason,'other_task_unproven',undefined,diagnostic);
+    };
     if(wrongTarget){
-      if(!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
+      if(!repository||unprovenOther)return otherUnproven();
       if(!proveTaskParent?.([...ids]))return unavailable(reason,'task_parent_unproven');
       const replacement=correctionReplacement(wrongTarget,checked,site,evidenceTime);
       if(!replacement)return unavailable(reason,'task_scope_unproven');
@@ -1558,7 +1600,7 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
         correctionOwnership={foreign:wrongTarget.record,replacement};
     }
     if(pendingAlias){
-      if(!resolveLiveAlias||!repository||unprovenOther)return unavailable(reason,'other_task_unproven');
+      if(!resolveLiveAlias||!repository||unprovenOther)return otherUnproven();
       report('task_parent_unproven');
       const target=await resolveLiveAlias(pendingAlias.source,{id:siteId,repository,productionUrl:siteUrl},[...ids],report);
       if(!target)return unavailable(reason,scopeDiagnostic);
