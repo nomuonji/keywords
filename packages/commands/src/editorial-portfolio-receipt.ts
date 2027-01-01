@@ -126,6 +126,9 @@ export function createPublicScoreObservation(canonical:(url:string)=>string,orig
         if(k)rows.set(k,rows.has(k)?null:{...row});
       }catch{/* no evidence */}
     },
+    // Exact, unique rows observed only on this run's accepted native-score path.
+    // A duplicate canonical key is ambiguous and deliberately excluded.
+    freshFailKeys():string[]{return [...rows].filter(([,row])=>row!==null&&row.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK).map(([key])=>key);},
     confirmed(result:EditorialTriage,saved:unknown):ThisRunPublicScores|undefined{return confirmedDetailed(result,saved)?.thisRunPublicScores;},
     confirmedDetailed,
   };
