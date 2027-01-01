@@ -9,11 +9,11 @@ import { createEditorialTriage, createWorkflowTokenProvider, publicArticleUrl, c
 import { editorialSampleCohort, scheduledReviewedEditorialPilot } from '../packages/commands/src/editorial-sample-policy-cohort.js';
 import { reserveV2DigestCapacity, editorialV2StorageReserveBound } from '../packages/commands/src/editorial-staged-prefix.js';
 import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from '../packages/commands/src/seo-planning-digest-capacity.js';
-import { readEditorialRepairRouting } from '../packages/commands/src/editorial-repair-queue.js';
+import { readEditorialRepairRouting, prepareEditorialQueueEvidence } from '../packages/commands/src/editorial-repair-queue.js';
 import { CLEF_SAMPLE_POLICY_V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { verifiedLegacyPagesTargets } from '../packages/commands/src/editorial-legacy-pages-binding.js';
 import { addRecordedSeoTaskHolds } from '../packages/commands/src/editorial-task-holds.js';
-import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence, editorialMixedNeutralTaskWitness, retainUnprovedEditorialNeutralAliases } from '../packages/commands/src/editorial-site-worklist.js';
+import { editorialCohortSites, createEditorialCohortReadBudget, readDailyEditorialCohorts, prioritizeDailyEditorialSites, editorialMixedTaskEvidence, editorialMixedNeutralTaskWitness, retainUnprovedEditorialNeutralAliases, canUseFreshFailResidualScope } from '../packages/commands/src/editorial-site-worklist.js';
 import { createEditorialSourceScanner, type EditorialSourceScan } from '../packages/commands/src/editorial-source-scan.js';
 // Existing daily measurement workflow, independent of GSC enrollment.
 // One automated audit allocation per UTC day, including retries. This nested
@@ -289,6 +289,39 @@ for(const site of editorialProcessingSites){
       }
       const publicScoreObservation=createPublicScoreObservation(canonicalKey,origin,previous);
       result=await triage(origin,urls,previous,{signedPublicSite:{siteId:site.id,repository:site.repository??''},onFreshPublicScore:row=>{publicScoreObservation.observe(row);if(hintUrls.has(row.url))hintFresh.set(row.url,row);},blockedKeys:blocked.get(site.id),complete,recentVerifiedAt:recentVerified.get(site.id),queueRouting:scopeFlags,...(reserveFullPolicyStorage?{reserveFullPolicyStorage}:{}),...(hints?.targets.length&&reserveFullPolicyStorage?{recheckHints:hints,onRecheckHintObservation:(url:string,sha:string|null)=>{if(hintUrls.has(url))hintObservations.set(url,sha);}}:{}),...(pilot?{reviewedPilot:pilot,reviewedPilotDocumentVersion:doc?.updateTime}:{})});
+      // A fresh formal fail is the only event allowed to consume #532's spare
+      // third query. This runs before the ordinary digest CAS and reuses the
+      // one exact singleton scope; no new native score or write is introduced.
+      const freshFailKeys=publicScoreObservation.freshFailKeys();
+      const knownHolds=new Set([...(blocked.get(site.id)??[]),...(manualHolds.get(site.id)??[])]);
+      const budgetState=cohortReadBudget.state();
+      if(canUseFreshFailResidualScope({
+        firstStatus:cohortStatus,secondStatus:secondaryCohortStatus,calls:budgetState.calls,remaining:budgetState.remaining,
+        freshFail:result.scored>0&&freshFailKeys.some(key=>!knownHolds.has(key)),
+        taskLookupComplete:taskLookup==='complete',globalHoldLookupComplete:mixedLookupSucceeded,
+        aliasesComplete:!aliasIncomplete.has(site.id)&&!pendingNeutralAliases.some(([id])=>id===site.id),
+        scopeIncomplete:!completeSites.has(site.id),
+      })){
+        const residual=await cohortReadBudget.read([site],undefined,undefined,true);
+        const proof=residual?.evidence.bySite.get(site.id);
+        if(residual?.evidence.status==='sampled'&&residual.evidence.completeSiteIds.includes(site.id)&&proof?.valid===true){
+          absorbEvidence(site.id,proof);
+          cohortSiteStatus.set(site.id,'sampled');completeSites.add(site.id);
+          scopeFlags.heldLookupComplete=true;scopeFlags.releaseLookupComplete=true;
+          scopeFlags.manuallyHeldKeys=manualHolds.get(site.id);
+          const visibleKeys=new Set(urls.map(url=>publicArticleUrl(url,origin))
+            .filter((url):url is string=>url!==null&&articleRoute(url)!=='utility').map(canonicalKey));
+          result=prepareEditorialQueueEvidence(result,visibleKeys,blocked.get(site.id)??new Set<string>(),
+            recentVerified.get(site.id),scopeFlags,complete,canonicalKey,previous);
+          console.log(JSON.stringify({event:'editorial_triage_residual_scope',siteId:site.id,status:'sampled',
+            documentCount:residual!.evidence.documentCount,remaining:cohortReadBudget.state().remaining,
+            freshFailCount:freshFailKeys.length,complete:true}));
+        }else{
+          console.log(JSON.stringify({event:'editorial_triage_residual_scope',siteId:site.id,
+            status:residual?.evidence.status??'budget_unavailable',documentCount:residual?.evidence.documentCount??null,
+            remaining:cohortReadBudget.state().remaining,freshFailCount:freshFailKeys.length,complete:false}));
+        }
+      }
       if(['sample_policy_writer_incompatible','ambiguous_sample_policy_history','sample_policy_snapshot_unverified'].includes(result.reason??'')){
         // No mutation or source fallback on an ambiguous migrated snapshot.
         if(previous){const repair=readEditorialRepairRouting(previous,canonicalKey);receiptObservations.push({siteId:site.id,status:'partial',capturedAt:repair.capturedAt,coverage:repair.coverage,counts:repair.counts,...(repair.recheckEvidence&&repair.evidenceCoverage?{recheckEvidence:repair.recheckEvidence,evidenceCoverage:repair.evidenceCoverage}:{}),...(repair.samplePolicyBreakdown?{samplePolicyBreakdown:repair.samplePolicyBreakdown}:{})});}
