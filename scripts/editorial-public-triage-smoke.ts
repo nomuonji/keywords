@@ -946,7 +946,7 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
     'http://ja.kokeniwa.net/fans/','https://ja.kokeniwa.net:443/fans/',
     'https://ja.kokeniwa.net:8443/fans/','https://reader@ja.kokeniwa.net/fans/'])assert.equal(articleRoute(url),'unknown',url);
  assert.equal(articleRoute(site+'/books/anime-manga-japanese-250/'),'article');
- assert.equal(articleRoute('https://en.kokeniwa.net/blog/topic/accounting/'),'article');
+ assert.equal(articleRoute('https://en.kokeniwa.net/blog/topic/unknown/'),'article');
  // Synthetic historic receipt for a high-risk legacy hub. It must remain in
  // the per-URL visit ledger, never be rewritten as a pass, and not take a
  // new native slot from the independently eligible guide.
@@ -985,6 +985,84 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
   assert.deepEqual(read.queue.map(q=>q.url),[guide]);
  }
  console.log('Kokeniwa JP fans index: exact collection route, no regrade or pass, historic visit retained, real guide eligible');
+}
+
+
+// Kokeniwa EN's generated /blog/topic/{slug}/ archives are navigation indexes,
+// not educational article bodies. Exact TOPICS identities from site/templates/blog.py.
+// Accounting fixture from public repository Git blob ad9f81a40bb2797bdf1cc31a21d0cd91fd594326;
+// actual child BlogPosting fixture from Git blob e3e68ea46431a26d9d1c41a3cd6d4af80aa64126.
+{
+ const site='https://en.kokeniwa.net';
+ const slugs=['accounting','reading','legal','vocabulary','study'];
+ const hubs=slugs.map(slug=>site+'/blog/topic/'+slug+'/');
+ const hub=hubs[0],guide=site+'/blog/accounting-journal-entries-english/';
+ const h=readFileSync(new URL('./fixtures/kokeniwa-en-accounting-topic.html',import.meta.url),'utf8');
+ const guideHtml=readFileSync(new URL('./fixtures/kokeniwa-en-accounting-article.html',import.meta.url),'utf8');
+ assert.ok(h.includes('<link rel="canonical" href="'+hub+'">'));
+ assert.match(h,/<meta property="og:type" content="website">/);
+ assert.match(h,/"@type":\s*"BreadcrumbList"/);
+ assert.doesNotMatch(h,/"@type":\s*"(?:Article|BlogPosting)"/);
+ const main=h.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1]??'';
+ assert.ok(main);assert.doesNotMatch(main,/<article\b/i);
+ assert.match(main,/class="topic-rail"/);
+ assert.match(main,/class="post-featured/);
+ assert.match(main,/class="post-grid"/);
+ assert.ok(main.includes('href="/blog/accounting-journal-entries-english/"'));
+ for(const u of hubs){
+   assert.equal(articleRoute(u),'utility');
+   assert.equal(articleRoute(u.slice(0,-1)),'utility');
+ }
+ assert.equal(finalDraftSample(hub,site,h),null);
+ assert.equal(finalDraftSample(hub,site,h,'full-article-if-fits-v3'),null);
+ const guides=['accounting-english-basics','eibun-kaishaku-how-to','legal-english-first-steps','how-to-memorize-english-words','how-to-use-this-site'];
+ for(const slug of guides)assert.equal(articleRoute(site+'/blog/'+slug+'/'),'article');
+ for(const url of ['https://ja.kokeniwa.net/blog/topic/accounting/',origin+'/blog/topic/accounting/',
+  site+'/blog/topic/new-subject/',site+'/blog/topic/accounting/details/',site+'/blog/topic/Accounting/',
+  site+'/blog/topic/%61ccounting/',site+'//blog/topic/accounting/',hub+'?q=1',hub+'#link',hub+'\n',
+  'http://en.kokeniwa.net/blog/topic/accounting/','https://en.kokeniwa.net:443/blog/topic/accounting/',
+  'https://en.kokeniwa.net:8443/blog/topic/accounting/','https://reader@en.kokeniwa.net/blog/topic/accounting/'])
+  assert.equal(articleRoute(url),'article',url);
+ assert.match(guideHtml,/<meta property="og:type" content="article">/);
+ assert.match(guideHtml,/"@type":\s*"BlogPosting"/);
+ assert.match(guideHtml,/<article\b/);
+ const guideV1=finalDraftSample(guide,site,guideHtml),guideV3=finalDraftSample(guide,site,guideHtml,'full-article-if-fits-v3');
+ assert.ok(guideV1&&guideV3);
+ const now=new Date('2027-01-01T12:00:00Z'),at=now.getTime(),capturedAt=now.toISOString();
+ const hubKey=canonicalKey(hub);
+ const oldVisit={key:hubKey,at:capturedAt,scoredAt:capturedAt,fullSha:'1'.repeat(64),excerptSha:'2'.repeat(64),valueRisk:.6343,claimRisk:.4,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}};
+ const oldQueue=[{url:hub,observedAt:capturedAt,excerptSha:oldVisit.excerptSha,valueRisk:oldVisit.valueRisk,claimRisk:oldVisit.claimRisk}];
+ const inventory=[...hubs,guide];
+ // No manual hold: classification alone must retire only the article worklist row.
+ // Also prove a real manual-hold marker is preserved if already present.
+ for(const held of [false,true]){
+ const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set<string>(held?[hubKey]:[])};
+ const previous=prepareEditorialQueueEvidence({
+   status:'partial',capturedAt,cursor:null,inventoryCount:6,attempted:0,scored:0,queue:oldQueue,visits:[oldVisit]
+ },new Set(inventory.map(canonicalKey)),flags.manuallyHeldKeys,undefined,flags,true,canonicalKey);
+ assert.deepEqual(selectEligible(inventory,null,[],at,4).selected,[guide]);
+ const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(
+   site,inventory,previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+ assert.equal(noNetwork.inventoryCount,6);assert.equal(noNetwork.eligibleCount,1);assert.equal(noNetwork.excludedCount,5);
+ assert.equal(noNetwork.attempted,0);assert.equal(noNetwork.scored,0);
+ assert.deepEqual(noNetwork.queue,[]);assert.deepEqual(noNetwork.visits,[oldVisit]);
+ assert.deepEqual(noNetwork.queueRouting?.manualHoldKeys,held?[hubKey]:[]);
+ assert.equal(noNetwork.queueRouting?.unscoredInInventory,1);
+ const fetched:string[]=[],requests:number[]=[];
+ const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+   const url=String(input);
+   if(url.startsWith(site)){
+     fetched.push(url);assert.equal(url,guide);assert.equal(init?.redirect,'manual');
+     return new Response(guideHtml,{headers:{'content-type':'text/html'}});
+   }
+   const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
+   return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
+ },()=>now)(site,inventory,previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+ assert.deepEqual(fetched,[guide]);assert.deepEqual(requests,[1]);
+ assert.equal(read.scored,1);assert.equal(read.excludedCount,5);assert.deepEqual(read.visits?.find(v=>v.key===hubKey),oldVisit);
+ assert.deepEqual(read.queue.map(q=>q.url),[guide]);
+ }
+ console.log('Kokeniwa EN topic indexes: exact archive identity, historical fail retained, no model slot, real blog article eligible');
 }
 
 // The 2026-12-27 public Qualification Wiki sitemap has 178 distinct URLs.
