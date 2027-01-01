@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "date": "2026-12-31",
-  "generatedAt": "2026-12-31T00:42:20.440Z",
+  "date": "2027-01-01",
+  "generatedAt": "2027-01-01T00:58:09.541Z",
   "method": {
     "stratified": 6,
     "underobserved": 2,
@@ -14,11 +14,11 @@
   "coverage": {
     "rootGenreCount": 39,
     "sampledToday": 7,
-    "historicObservations": 342
+    "historicObservations": 349
   },
   "warnings": [
     {
-      "genreId": "112919",
+      "genreId": "101115",
       "reason": "unsupported_subgenre"
     },
     {
@@ -26,7 +26,15 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "210908",
+      "genreId": "100002",
+      "reason": "unsupported_subgenre"
+    },
+    {
+      "genreId": "100000",
+      "reason": "Rakuten upstream HTTP 400"
+    },
+    {
+      "genreId": "210900",
       "reason": "unsupported_subgenre"
     },
     {
@@ -34,12 +42,8 @@
       "reason": "Rakuten upstream HTTP 400"
     },
     {
-      "genreId": "100003",
+      "genreId": "101954",
       "reason": "unsupported_subgenre"
-    },
-    {
-      "genreId": "100000",
-      "reason": "Rakuten upstream HTTP 400"
     }
   ],
   "observations": [
@@ -22295,6 +22299,369 @@
         "previousDate": "2026-12-30",
         "sameItemCount": 4,
         "denominator": 4
+      }
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "101381",
+      "rootName": "カタログギフト・チケット",
+      "genreId": "101381",
+      "genreName": "カタログギフト・チケット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 31 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bellevie-harima:10013197",
+          "rank": 1
+        },
+        {
+          "itemCode": "bellevie-harima:10028386",
+          "rank": 2
+        },
+        {
+          "itemCode": "toolandmeal:10026598",
+          "rank": 3
+        },
+        {
+          "itemCode": "bellevie-harima:10013190",
+          "rank": 4
+        },
+        {
+          "itemCode": "rakkenshop:10000003",
+          "rank": 5
+        },
+        {
+          "itemCode": "bellevie-harima:10013199",
+          "rank": 6
+        },
+        {
+          "itemCode": "rakkenshop:10000017",
+          "rank": 7
+        },
+        {
+          "itemCode": "bruno-official:10001596",
+          "rank": 8
+        },
+        {
+          "itemCode": "bellevie-harima:10175609",
+          "rank": 9
+        },
+        {
+          "itemCode": "ringbellshop:10000329",
+          "rank": 10
+        },
+        {
+          "itemCode": "rakkenshop:10000083",
+          "rank": 11
+        },
+        {
+          "itemCode": "ringbellshop:10001515",
+          "rank": 12
+        },
+        {
+          "itemCode": "antina:10005932",
+          "rank": 13
+        },
+        {
+          "itemCode": "bellevie-harima:10013200",
+          "rank": 14
+        },
+        {
+          "itemCode": "antina:10004973",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-27",
+        "sameItemCount": 10,
+        "denominator": 15
+      }
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "101205",
+      "rootName": "テレビゲーム",
+      "genreId": "300955",
+      "genreName": "Xbox360",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 31 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "cotoco:10002726",
+          "rank": 1
+        },
+        {
+          "itemCode": "risemark:10004781",
+          "rank": 2
+        },
+        {
+          "itemCode": "bookoffonline:12311189",
+          "rank": 3
+        },
+        {
+          "itemCode": "vaboo:16576960",
+          "rank": 4
+        },
+        {
+          "itemCode": "canta-bile:10003304",
+          "rank": 5
+        },
+        {
+          "itemCode": "canta-bile:10003305",
+          "rank": 6
+        },
+        {
+          "itemCode": "canta-bile:10003308",
+          "rank": 7
+        },
+        {
+          "itemCode": "canta-bile:10003309",
+          "rank": 8
+        },
+        {
+          "itemCode": "kaitoriheroes-2:10040615",
+          "rank": 9
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "101438",
+      "rootName": "サービス・リフォーム",
+      "genreId": "569509",
+      "genreName": "靴修理",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Tue, 29 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "akakutsu:10000037",
+          "rank": 1
+        },
+        {
+          "itemCode": "akakutsu:10000024",
+          "rank": 2
+        },
+        {
+          "itemCode": "akakutsu:10000033",
+          "rank": 3
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "564500",
+      "rootName": "スマートフォン・タブレット",
+      "genreId": "564278",
+      "genreName": "スマートフォン・タブレット用ケーブル・変換アダプター",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 31 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "tyb-family:10000012",
+          "rank": 1
+        },
+        {
+          "itemCode": "anker:10000963",
+          "rank": 2
+        },
+        {
+          "itemCode": "besthouse:10000067",
+          "rank": 3
+        },
+        {
+          "itemCode": "smartphonecase:10005639",
+          "rank": 4
+        },
+        {
+          "itemCode": "qisi:10000075",
+          "rank": 5
+        },
+        {
+          "itemCode": "odekake:10002322",
+          "rank": 6
+        },
+        {
+          "itemCode": "anker:10002399",
+          "rank": 7
+        },
+        {
+          "itemCode": "cigar-shop:10000171",
+          "rank": 8
+        },
+        {
+          "itemCode": "ugreen-gear:10000557",
+          "rank": 9
+        },
+        {
+          "itemCode": "meisei:10000150",
+          "rank": 10
+        },
+        {
+          "itemCode": "ugreen-gear:10000209",
+          "rank": 11
+        },
+        {
+          "itemCode": "dryershop:10000020",
+          "rank": 12
+        },
+        {
+          "itemCode": "case-by-case:10001580",
+          "rank": 13
+        },
+        {
+          "itemCode": "cio-mate:10000016",
+          "rank": 14
+        },
+        {
+          "itemCode": "oshiri:10000427",
+          "rank": 15
+        }
+      ],
+      "comparison": null
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "565004",
+      "rootName": "光回線・モバイル通信",
+      "genreId": "565006",
+      "genreName": "SIMカード・端末セット",
+      "selection": "stratified",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 24 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "bwi-shop:10000319",
+          "rank": 1
+        },
+        {
+          "itemCode": "bwi-shop:10000384",
+          "rank": 2
+        },
+        {
+          "itemCode": "bwi-shop:10000401",
+          "rank": 3
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-13",
+        "sameItemCount": 1,
+        "denominator": 3
+      }
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "101070",
+      "rootName": "スポーツ・アウトドア",
+      "genreId": "407942",
+      "genreName": "ラクロス",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 17 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "e-shopsmart:10058967",
+          "rank": 1
+        },
+        {
+          "itemCode": "k-uniform-original:10004350",
+          "rank": 2
+        },
+        {
+          "itemCode": "irodori-gift:10000099",
+          "rank": 3
+        },
+        {
+          "itemCode": "tesseractrk:10004472",
+          "rank": 4
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-31",
+        "sameItemCount": 4,
+        "denominator": 4
+      }
+    },
+    {
+      "date": "2027-01-01",
+      "rootGenreId": "211742",
+      "rootName": "TV・オーディオ・カメラ",
+      "genreId": "404237",
+      "genreName": "ポータブルテレビ",
+      "selection": "revisit",
+      "source": "rakuten_ichiba_ranking",
+      "rankingUpdatedAt": "Thu, 31 Dec 2026 00:00:00 +0900",
+      "items": [
+        {
+          "itemCode": "premiumgarage:10000001",
+          "rank": 1
+        },
+        {
+          "itemCode": "farson:10007690",
+          "rank": 2
+        },
+        {
+          "itemCode": "victoryslife02:10000405",
+          "rank": 3
+        },
+        {
+          "itemCode": "denitselect:10004399",
+          "rank": 4
+        },
+        {
+          "itemCode": "victoryslife:10011381",
+          "rank": 5
+        },
+        {
+          "itemCode": "doriem:10881712",
+          "rank": 6
+        },
+        {
+          "itemCode": "arancoron:10003627",
+          "rank": 7
+        },
+        {
+          "itemCode": "pcbox78:10049152",
+          "rank": 8
+        },
+        {
+          "itemCode": "rcmdse:17143142",
+          "rank": 9
+        },
+        {
+          "itemCode": "r-kojima:11473283",
+          "rank": 10
+        },
+        {
+          "itemCode": "kounotorinodvd:10008684",
+          "rank": 11
+        },
+        {
+          "itemCode": "chohou:10000092",
+          "rank": 12
+        },
+        {
+          "itemCode": "brightonshop:10000329",
+          "rank": 13
+        },
+        {
+          "itemCode": "fa-fe:10002772",
+          "rank": 14
+        },
+        {
+          "itemCode": "chohou:10000100",
+          "rank": 15
+        }
+      ],
+      "comparison": {
+        "previousDate": "2026-12-31",
+        "sameItemCount": 4,
+        "denominator": 15
       }
     }
   ]
