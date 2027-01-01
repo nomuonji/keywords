@@ -696,6 +696,17 @@ export function createEditorialCohortReadBudget(
     }
   };
 }
+// Admission gate for the post-score residual slot. Calls alone do not prove
+// two prior successful reads: an unavailable second read must not be retried as call 3.
+export function canUseFreshFailResidualScope(input:{
+  firstStatus:CohortStatus;secondStatus:CohortStatus;calls:number;remaining:number;
+  freshFail:boolean;taskLookupComplete:boolean;globalHoldLookupComplete:boolean;
+  aliasesComplete:boolean;scopeIncomplete:boolean;
+}):boolean{
+  return input.firstStatus==='sampled'&&input.secondStatus==='sampled'&&input.calls===2&&input.remaining>=2&&
+    input.freshFail&&input.taskLookupComplete&&input.globalHoldLookupComplete&&input.aliasesComplete&&input.scopeIncomplete;
+}
+
 // One out of every three complete group cycles, isolate a dense leading
 // site from the other half of the same original group. Full-200 group modes
 // retain both directions over six cycles; all original singleton turns stay.
