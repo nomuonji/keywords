@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {buildEditorialPortfolioReceipt,editorialCoverageDemand,type EditorialPortfolioSiteObservation} from '../packages/commands/src/editorial-portfolio-receipt.js';
+import {buildEditorialPortfolioReceipt,editorialCoverageDemand,createPublicScoreObservation,type EditorialPortfolioSiteObservation} from '../packages/commands/src/editorial-portfolio-receipt.js';
 import {generateKeyPairSync} from 'node:crypto';
 import {field,firestore,firestoreEditorialCohortReadOnce,EDITORIAL_DAILY_COHORT_LIMIT} from '../packages/db/src/firestore.js';
 import {canonicalKey,rotateSites,editorialNativeCohortSites,refineEditorialNativeCohort} from '../packages/commands/src/editorial-public-triage.js';
@@ -309,6 +309,26 @@ console.log('bounded daily cohort budget: 127+73, zero-minimum, exact-cap, dupli
  assert.equal((await meter.read([inkya],undefined,undefined,true))?.evidence.status,'sampled');
  assert.equal(await meter.read([english!],undefined,undefined,true),null);
  console.log('residual cohort: measured 100+97, 3-doc budget, one disjoint singleton, exact scope or fail closed, no fourth query PASS');
+}
+
+// Only unique current accepted-score callbacks can trigger the residual path.
+// A stale/history-only row is never passed to observe; duplicate canonicals fail closed.
+{
+ const observe=createPublicScoreObservation(url=>new URL(url).pathname,'https://scope.test');
+ const row=(url:string,valueRisk:number)=>({url,fullSha:'a'.repeat(64),excerptSha:'b'.repeat(64),valueRisk,claimRisk:0.01});
+ observe.observe(row('https://scope.test/fresh-fail',0.151));
+ assert.deepEqual(observe.freshFailKeys(),['/fresh-fail']);
+ const passOnly=createPublicScoreObservation(url=>new URL(url).pathname,'https://scope.test');
+ passOnly.observe(row('https://scope.test/pass',0.15));
+ assert.deepEqual(passOnly.freshFailKeys(),[]);
+ const ambiguous=createPublicScoreObservation(url=>new URL(url).pathname,'https://scope.test');
+ ambiguous.observe(row('https://scope.test/duplicate',0.2));
+ ambiguous.observe(row('https://scope.test/duplicate?source=second',0.3));
+ assert.deepEqual(ambiguous.freshFailKeys(),[]);
+ const foreign=createPublicScoreObservation(url=>new URL(url).pathname,'https://scope.test');
+ foreign.observe(row('https://foreign.test/not-owned',0.9));
+ assert.deepEqual(foreign.freshFailKeys(),[]);
+ console.log('residual trigger: fresh fail only; pass, duplicate canonical and foreign origin excluded PASS');
 }
 
 // Actual 2026-12-29 cohort identity and capped 200/0 result; the
