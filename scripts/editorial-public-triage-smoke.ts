@@ -2461,3 +2461,33 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(legacyKokeniwaReadingBodySha(fixture.replace(url,nonblog),nonblog),null);
   console.log('Kokeniwa legacy article-body exact historical scope; distinct native V3 and strict ownership guards');
 }
+
+// Actual Kokeniwa JP badge-grid document, including the exact fixed calculator
+// no-JS fallback. The V1 article body excludes form controls; the full V3
+// path has the same reading body and preserves the actual user-facing form.
+{
+ const u='https://ja.kokeniwa.net/fans/ita-bag-sizes/',o=new URL(u).origin;
+ const h=readFileSync(new URL('./fixtures/kokeniwa-ja-badge-grid-public.html',import.meta.url),'utf8');
+ const v1=finalDraftSample(u,o,h),v3=finalDraftSample(u,o,h,'full-article-if-fits-v3');
+ assert.ok(v1&&v3);assert.equal(v1.fullSha,'b6a3adb0ecdf184a1aa0c2f187933e5389906333f21c75772743c010b2a6e220');
+ assert.equal(v1.excerptSha,'4b5db325df283685b0ff666f46035ee091be208413f73d38a31b58514ce71d56');
+ assert.equal(v3.fullSha,v1.fullSha);assert.equal(v3.excerptSha,v3.fullSha);
+ assert.equal(exactScopeCanonical(h,u),true);assert.equal(signedPublicHtmlIdentity(h,u,null),true);
+ for(const bad of [
+  h.replace('interactive calculator requires JavaScript.','interactive calculator needs JavaScript.'),
+  h.replace('<form id="badge-grid"','<form id="unknown-grid"'),
+  h.replace('<section id="calculator">','<section id="other">'),
+  h.replace('<form id="badge-grid" class="fan-tool">','<form id="badge-grid" class="fan-tool" style="display:none">'),
+  h.replace('</form>','</form><form></form>'),
+  h.replace('</article>','</article><article>duplicate</article>'),
+  h.replace('</noscript></form>','</noscript></form><noscript>unknown</noscript>'),
+  h.replace('</head>','<link rel="canonical" href="'+u+'"></head>'),
+ ]) {assert.notEqual(bad,h);assert.equal(exactScopeCanonical(bad,u),false);assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);}
+ for(const wrong of [o+'/fans/ita-bag-inserts/',o+'/fans/other/',o+'/fans/ita-bag-sizes','https://en.kokeniwa.net/fans/ita-bag-sizes/','https://ja.kokeniwa.net.evil.invalid/fans/ita-bag-sizes/']){
+ const foreign=h.replace(u,wrong);assert.equal(exactScopeCanonical(foreign,wrong),false);}
+ const privateBody=h.replace('</section>','<p>private@example.invalid</p></section>');
+ assert.equal(finalDraftSample(u,o,privateBody,'full-article-if-fits-v3'),null);
+ const noindex=h.replace('</head>','<meta name="robots" content="noindex"></head>');
+ assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
+ console.log('Kokeniwa JP exact badge grid: native full body matches V1 identity, no-JS renderer preserved, strict reject cases');
+}
