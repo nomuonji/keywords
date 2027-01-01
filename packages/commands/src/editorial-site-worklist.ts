@@ -296,16 +296,15 @@ function correctedWrongTarget(t:any,rawFields:Record<string,unknown>,site:Scope,
   if(t.status==='superseded'){
     // Old proposed Pages URL replaced before any implementation. This is
     // held foreign scope, not evidence that the old hostname is an alias.
-    const events=new Set(['ready','worker_claimed','skipped_cooldown','cooldown_deferred','allocation_classified','revalidated_and_reopened']);
+    const events=['ready','worker_claimed','skipped_cooldown','skipped_cooldown','cooldown_deferred',
+      'allocation_classified','revalidated_and_reopened','cooldown_deferred','superseded_by_current_year_canonical_replan'];
     const last=t.history.at(-1),prior=t.history.at(-2);
     const successor=last?.event==='superseded_by_current_year_canonical_replan'&&
-      /^Replacement ([A-Za-z0-9_-]{1,100}) saved and read back ready\. Old proposed [A-Za-z0-9/ -]+ URL task was never implemented and has no unresolved claim\/checkpoint\/PR\/ref\. /.exec(last.detail);
+      /^Replacement ([A-Za-z0-9_-]{1,100}) saved and read back ready\. Old proposed \d{4}\/Pages URL task was never implemented and has no unresolved claim\/checkpoint\/PR\/ref\. Exact canonical post-update crawl \d{4}-\d{2}-\d{2}, changeAllowed true, \d{4} official SKU and planner guide confirmed\. Preserve old evidence; this is not completed delivery\.$/.exec(last.detail);
     const target=Array.isArray(t.targetUrls)&&t.targetUrls.length===1&&typeof t.targetUrls[0]==='string'&&
       /^https:\/\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.pages\.dev\/blog\/([a-z0-9_-]+)\/?$/.exec(t.targetUrls[0]);
     if(!successor||!target||new URL(target[0]).href!==target[0]||new URL(target[0]).origin===origin||
-      !prior||t.history[0].event!=='ready'||t.history.slice(0,-1).some((ev:any)=>!events.has(ev.event))||
-      t.history.slice(1,-1).some((ev:any)=>ev.event==='ready')||
-      t.history.filter((ev:any)=>ev.event==='worker_claimed').length>1||
+      !prior||JSON.stringify(t.history.map((ev:any)=>ev.event))!==JSON.stringify(events)||
       Date.parse(last.at)<=Date.parse(prior.at)||
       !Object.hasOwn(rawFields,'articleIds')||!validField(rawFields.articleIds)||!Array.isArray(t.articleIds)||t.articleIds.length!==0||
       Object.keys(rawFields).length!==EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length||

@@ -773,8 +773,8 @@ for(const bad of [
     visits:blogQueue.map(q=>({key:canonicalKey(q.url),at:capturedAt,scoredAt:capturedAt,fullSha:sha,excerptSha:sha,valueRisk:q.valueRisk,claimRisk:q.claimRisk,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}})),
     queueRouting:{...raw.queueRouting!,unscoredInInventory:0,heldInScope:0,heldScoreKeys:[]}};
   const replanOld={...strictWrong,status:'superseded',targetUrls:[oldReplanURL],
-    history:['ready','worker_claimed','skipped_cooldown','cooldown_deferred','allocation_classified','revalidated_and_reopened','cooldown_deferred','superseded_by_current_year_canonical_replan'].map((event,i)=>({event,at:stamp([-2000,-1950,-1900,-1800,-1700,-1600,-1500,-900][i]),actor:'fixture',
-      detail:i===7?'Replacement canonical-replan saved and read back ready. Old proposed 2026/Pages URL task was never implemented and has no unresolved claim/checkpoint/PR/ref. Preserve old evidence.':'ordinary no-write history'})),
+    history:['ready','worker_claimed','skipped_cooldown','skipped_cooldown','cooldown_deferred','allocation_classified','revalidated_and_reopened','cooldown_deferred','superseded_by_current_year_canonical_replan'].map((event,i)=>({event,at:stamp([-2000,-1950,-1900,-1850,-1800,-1700,-1600,-1500,-900][i]),actor:'fixture',
+      detail:i===8?'Replacement canonical-replan saved and read back ready. Old proposed 2026/Pages URL task was never implemented and has no unresolved claim/checkpoint/PR/ref. Exact canonical post-update crawl 2026-11-08, changeAllowed true, 2027 official SKU and planner guide confirmed. Preserve old evidence; this is not completed delivery.':'ordinary no-write history'})),
     deploymentVerification:{...legacy.deploymentVerification,productionUrl:oldReplanURL}};
   const replanBranch='seo/canonical-replan';
   const replanSuccessor={...strictSuccessor,targetUrls:[canonicalReplanURL],articleIds:['fixture-article'],
@@ -818,6 +818,9 @@ for(const bad of [
     [row('old-replan',{...replanOld,gitOperationCheckpoint:{phase:'started'}}),row('canonical-replan',replanSuccessor)],
     [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===2?{...e,event:'worker_operation_refused'}:e)}),row('canonical-replan',replanSuccessor)],
     [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===2?{...e,event:'unknown_git_write'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.filter((_,i)=>i!==3)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===4?{...e,event:'allocation_classified'}:i===5?{...e,event:'cooldown_deferred'}:e)}),row('canonical-replan',replanSuccessor)],
+    [row('old-replan',{...replanOld,history:replanOld.history.map((e,i)=>i===8?{...e,detail:e.detail+' Earlier work published separately.'}:e)}),row('canonical-replan',replanSuccessor)],
     [row('old-replan',Object.fromEntries(Object.entries(replanOld).filter(([k])=>k!=='executionClaim'))),row('canonical-replan',replanSuccessor)],
     [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,targetUrls:[independentReplanURL]})],
     [row('old-replan',replanOld),row('canonical-replan',{...replanSuccessor,status:'in_progress'})],
