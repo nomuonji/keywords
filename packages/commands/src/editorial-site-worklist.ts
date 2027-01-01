@@ -130,7 +130,7 @@ const projectionFields=[...fields,...wrongTargetProofFields];
 const liveAliasProofFields=['completedAt','acceptanceChecks'];
 const ownershipProofFields=['articleIds'];
 type Scope={id:string;repository?:string;productionUrl:string};
-type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean};
+type Evidence={keys:string[];blocked:Set<string>;manual:Set<string>;releases:Map<string,number>;valid:boolean;historicalIssueRefused?:true};
 type LiveAliasResolver=(sourceUrl:string,scope:{id:string;repository:string;productionUrl:string},documentNames:readonly string[],report:ReportScopeDiagnostic)=>Promise<string|null>;
 
 // Only a genuinely unstarted, unbound, single-target old proposal can use
@@ -836,6 +836,43 @@ export function editorialMixedTaskEvidence(t:unknown,site:Scope,now=Date.now(),s
 // Task/revision, checks source/optimization/paths/branch, and may never replay
 // the previous native sample. No historical score is returned by this hint.
 type CheckedTask={name:string;task:any;rawFields:Record<string,unknown>;evidence:Evidence};
+// A historical issue-creation refusal was never an implementation. The
+// ordinary task decoder supplies pending on missing/null verification, but
+// scope may only retain this exact raw no-write shape as a manual hold.
+// This neither verifies the referenced older issue nor releases its target.
+function historicalRefusedIssueHold(row:CheckedTask,site:Scope,now:number):Evidence|null{
+  const {name,task:t,rawFields}=row;
+  if(row.evidence.valid||t.siteId!==site.id||!site.repository||t.repo!==site.repository||t.status!=='superseded'||
+    !/^[A-Za-z0-9_-]{1,100}$/.test(name.slice(name.lastIndexOf('/')+1))||
+    Object.hasOwn(rawFields,'id')||Object.keys(rawFields).some(k=>!(EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION as readonly string[]).includes(k)||!validField(rawFields[k])))return null;
+  const nullable=(k:string)=>!Object.hasOwn(rawFields,k)?t[k]===undefined:
+    !!(rawFields[k]&&typeof rawFields[k]==='object'&&Object.hasOwn(rawFields[k] as object,'nullValue'))&&t[k]===null;
+  const explicitNull=(k:string)=>Object.hasOwn(rawFields,k)&&nullable(k);
+  if(!nullable('deploymentVerification')||!nullable('executionClaim')||!nullable('gitOperationCheckpoint')||
+    !explicitNull('resultCommitSha')||!explicitNull('completedAt')||
+    !Object.hasOwn(rawFields,'articleIds')||!Array.isArray(t.articleIds)||t.articleIds.length!==0||
+    !(nullable('acceptanceChecks')||Array.isArray(t.acceptanceChecks)&&t.acceptanceChecks.length===0))return null;
+  const h=t.deliveryHandoff;
+  if(!nullable('deliveryHandoff')&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    h.state!=='none'||h.validationSummary!==''||h.lastError!==''||['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)))return null;
+  if(!Array.isArray(t.targetUrls)||t.targetUrls.length!==1||typeof t.targetUrls[0]!=='string')return null;
+  const raw=t.targetUrls[0],origin=new URL(site.productionUrl).origin;
+  const url=new URL(raw),slug=/^\/blog\/([a-z0-9]+(?:-[a-z0-9]+)*)\/?$/.exec(url.pathname)?.[1];
+  if(!slug||publicArticleUrl(raw,origin)!==raw||articleRoute(raw)!=='article'||url.href!==raw||/[?#%]/.test(raw))return null;
+  const history=t.history;
+  if(!Array.isArray(history)||history.length!==3||history.some((ev:any,i:number)=>
+    !correctionExactKeys(ev,['event','at','actor','detail'])||!validDate(ev.at)||Date.parse(ev.at)>now||
+    i>0&&Date.parse(ev.at)<=Date.parse(history[i-1].at)))return null;
+  const [proposed,refused,superseded]=history;
+  if(proposed.event!=='proposed'||proposed.actor!=='chatgpt_scheduler'||proposed.detail!=='SEO task record created before GitHub Issue issuance.'||
+    refused.event!=='issue_create_failed'||refused.actor!==proposed.actor||
+    refused.detail!=='GitHub Issue creation was attempted twice after the task record was created, but the connector write was blocked by OpenAI safety checks. Task remains proposed and resumable; no GitHub Issue was created.'||
+    superseded.event!=='superseded_by_existing_completed_issue'||superseded.actor!=='chatgpt_manual_verification'||typeof superseded.detail!=='string')return null;
+  const terminal=/^The scheduled planner proposed an already completed change\. GitHub ([A-Za-z0-9_.-]{1,100}) Issue #([1-9][0-9]{0,8}) is closed\/completed; current (src\/content\/blog\/[a-z0-9-]+\.mdx?) already has the required title '[^'<>\r\n]{1,200}', exact description, and answer-first lead\. Proposed task superseded, not completed\.$/.exec(superseded.detail);
+  if(!terminal||terminal[1]!==site.repository.split('/')[1]||![`src/content/blog/${slug}.md`,`src/content/blog/${slug}.mdx`].includes(terminal[3]))return null;
+  const key=scopedKey(raw,origin);
+  return {keys:[key],blocked:new Set([key]),manual:new Set([key]),releases:new Map(),valid:true,historicalIssueRefused:true};
+}
 // Diagnostic only, called after the existing authenticated exact query,
 // response and routed physical parent witnesses agree. Never expose raw
 // target, field values or a foreign site's/repository's physical Task ID.
@@ -1216,9 +1253,10 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     let handoffState='unknown';
     if(present('deliveryHandoff')){
       const h=t.deliveryHandoff;
-      if(!h||typeof h!=='object'||Array.isArray(h)||!handoffStates.has(h.state))return invalidOwnershipRow('ordinary_handoff_shape');
+      if(h===null&&evidence.historicalIssueRefused)handoffState='unknown';
+      else if(!h||typeof h!=='object'||Array.isArray(h)||!handoffStates.has(h.state))return invalidOwnershipRow('ordinary_handoff_shape');
       // A legacy/contradictory 'none' cannot prove absence of a handoff.
-      if(h.state==='none'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+      else if(h.state==='none'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
         h.validationSummary!==''||h.lastError!==''||
         ['updatedAt','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'].some(k=>h[k]!==null)))handoffState='unknown';
       else if(h.state==='merged'&&(!correctionExactKeys(h,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
@@ -1228,7 +1266,7 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
         !validDate(h.handedOffAt)||!validDate(h.updatedAt)||typeof h.validationSummary!=='string'||h.lastError!==''))handoffState='unknown';
       else handoffState=h.state;
     }
-    const recordedRefusal=hasRecordedSeoTaskRefusal(t);
+    const recordedRefusal=hasRecordedSeoTaskRefusal(t)||evidence.historicalIssueRefused===true;
     const priorDenialOrReview=recordedRefusal||cp?.phase==='review_required'||t.history.some((h:any)=>/refus|denied|safety_write_rejected|authorization_denied/i.test(h.event));
     const heldTargets=!!boundLegacyTargets||correctedForeign||evidence.blocked.size>0||evidence.manual.size>0;
     const typedHistory=t.history.length>0&&t.history.length<100&&t.history[0]?.event==='ready'&&t.history.every((ev:any,i:number)=>
@@ -1578,6 +1616,18 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       for(const k of evidence.blocked)if(scoredKeys.has(k))holds.add(k);
       for(const [k,at] of evidence.releases)releases.set(k,Math.max(releases.get(k)??0,at));
     }
+    // This hold-only legacy shape is admitted only on the existing exact
+    // authenticated query and parent proof, with all rows already checked.
+    let historicalManualKey:string|undefined;
+    if(unprovenOther&&resolveLiveAlias&&repository&&ids.size===docs.length)try{
+      const candidates=checked.flatMap(row=>{const e=historicalRefusedIssueHold(row,site,evidenceTime);return e?[{row,e}]:[];});
+      if(candidates.length===1&&proveTaskParent?.([...ids])===true&&proveEmptyTaskQuery?.(query,response)===true){
+        const {row,e}=candidates[0]!;
+        row.evidence=e;const key=e.keys[0]!;historicalManualKey=key;
+        if(scoredKeys.has(key))holds.add(key);
+        unprovenOther=checked.some(({task:t,evidence})=>!evidence.valid||t.repo!==repository||t.siteId!==siteId);
+      }
+    }catch{/* previous incomplete result remains */}
     // The existing exact query witness (also used for the zero-task case)
     // binds nonempty responses too, without another DB call. No new positive
     // scope proof or hold is created by exposing this bounded lookup pointer.
@@ -1672,7 +1722,8 @@ export async function siteEditorialWorklist(siteId:string, siteUrl:string, raw:E
       return {...v,routingObservation:{...v.routingObservation,lastKnownReleaseAt:Math.max(at,v.routingObservation.lastKnownReleaseAt??0)}};
     });
     const scoped={...raw,visits,queueRouting:{...e,heldLookupComplete:true,releaseLookupComplete:true,
-      heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length}};
+      heldScoreKeys:[...holds],heldInScope:e.heldInScope+holds.size-e.heldScoreKeys.length,
+      ...(historicalManualKey?{manualHoldKeys:[...new Set([...e.manualHoldKeys,historicalManualKey])]}:{})}};
     const r=readEditorialRepairRouting(scoped,canonicalKey,now);
     if(!r.counts)return unavailable(reason);
     // The scoped routing may combine old/new release times. Only the original

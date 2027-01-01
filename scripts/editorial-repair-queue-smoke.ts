@@ -852,6 +852,51 @@ for(const bad of [
   const repoMismatch:any=await diagnosticLookup([...replanRows,row('other-repo-private-id',{...invalidLocal,repo:'foreign/repo'})]);
   assert.deepEqual(repoMismatch.otherTaskDiagnostic,{cause:'repo_mismatch'});
   assert.equal(JSON.stringify(repoMismatch).includes('other-repo-private-id'),false);
+
+  // A genuinely never-implemented old issue rejection had no verification
+  // record. Only the exact raw missing/null legacy default may isolate that
+  // local target as a manual hold; the other legacy Pages hold stays intact.
+  const issueURL=siteOrigin+'/blog/c/',issueQ=mk(issueURL,.45);
+  const issueRaw:EditorialTriage={...blogRaw,inventoryCount:3,attempted:3,scored:3,
+    queue:[...blogQueue,issueQ],visits:[...blogRaw.visits!,{key:canonicalKey(issueURL),at:capturedAt,scoredAt:capturedAt,fullSha:sha,excerptSha:sha,
+      valueRisk:issueQ.valueRisk,claimRisk:issueQ.claimRisk,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}}]};
+  const rejectedIssue={...strictWrong,status:'superseded',targetUrls:[issueURL],deploymentVerification:null,
+    history:[
+      {event:'proposed',at:stamp(-3000),actor:'chatgpt_scheduler',detail:'SEO task record created before GitHub Issue issuance.'},
+      {event:'issue_create_failed',at:stamp(-2900),actor:'chatgpt_scheduler',detail:'GitHub Issue creation was attempted twice after the task record was created, but the connector write was blocked by OpenAI safety checks. Task remains proposed and resumable; no GitHub Issue was created.'},
+      {event:'superseded_by_existing_completed_issue',at:stamp(-2800),actor:'chatgpt_manual_verification',
+        detail:"The scheduled planner proposed an already completed change. GitHub books Issue #2 is closed/completed; current src/content/blog/c.mdx already has the required title 'Reader guide', exact description, and answer-first lead. Proposed task superseded, not completed."}]};
+  const issueLookup=async(rows:ReturnType<typeof row>[],parent=parentProof,proof=true)=>{
+    let query:unknown,reads=0;const result=await siteEditorialWorklist(id,siteOrigin,issueRaw,async q=>{reads++;query=q;return rows;},
+      time+500,repository,correctionResolver,parent,(q,r)=>proof&&q===query&&r===rows);
+    assert.equal(reads,1);assert.equal(providerCalls,0);return result;
+  };
+  const declinedRows=[...replanRows,row('rejected-issue',rejectedIssue)];
+  for(const old of [rejectedIssue,Object.fromEntries(Object.entries(rejectedIssue).filter(([k])=>k!=='deploymentVerification')),
+    {...rejectedIssue,deliveryHandoff:null}]){
+    const confirmed:any=await issueLookup([...replanRows,row('rejected-issue',old)]);
+    assert.equal(confirmed.status,'site_tasks_verified');
+    assert.deepEqual(confirmed.activeReviewQueue.map((q:any)=>q.url),[independentReplanURL]);
+    assert.equal(confirmed.taskOwnershipSnapshot.taskCount,3);
+    const declined=confirmed.taskOwnershipSnapshot.rows.find((r:any)=>r.taskId==='rejected-issue');
+    assert.equal(declined.targetScope,'same_origin');assert.deepEqual(declined.targetUrls,[issueURL]);
+    assert.equal(declined.protectedScope,true);assert.equal(declined.heldTargets,true);
+    assert.equal(declined.recordedRefusal,true);assert.equal(declined.priorDenialOrReview,true);assert.equal(declined.requiresPathProof,true);
+    assert.equal(confirmed.sameTaskReclaimHints,undefined);
+  }
+  for(const invalid of [
+    await issueLookup(declinedRows,()=>false),await issueLookup(declinedRows,parentProof,false),
+    await issueLookup([...declinedRows,row('other-rejected-issue',rejectedIssue)]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,executionClaim:{actor:'worker'}})]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,gitOperationCheckpoint:{phase:'started'}})]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,deliveryHandoff:{state:'pr_open'}})]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,history:rejectedIssue.history.map((ev,i)=>i===1?{...ev,detail:'Issue failed.'}:ev)})]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,history:rejectedIssue.history.map((ev,i)=>i===2?{...ev,detail:ev.detail+' The task later merged.'}:ev)})]),
+    await issueLookup([...replanRows,row('rejected-issue',{...rejectedIssue,targetUrls:[issueURL,independentReplanURL]})]),
+  ]){
+    assert.equal(invalid.status,'unavailable');assert.deepEqual(invalid.activeReviewQueue,[]);
+  }
+
   for(const result of [
     await diagnosticLookup(invalidRows,()=>false),
     await diagnosticLookup(invalidRows,parentProof,false),
