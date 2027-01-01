@@ -283,6 +283,35 @@ function exactKokeniwaJpQuizFallbacks(html:string,expected:string,body:any,parse
   return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
 }
 
+// Exact fan-guide calculator's fixed user-visible JavaScript-off message.
+// The public renderer emits this single form and fallback in the calculator
+// section. Its complete literal form digest binds the reviewed shape,
+// including ordinary controls, result, diagram and instructions. Nothing
+// permits arbitrary noscript, alternative forms or a different route.
+function exactKokeniwaJpBadgeGridFallback(html:string,expected:string,body:any,parser:ScopeParser):QuizFallback[]{
+  if(expected!=='https://ja.kokeniwa.net/fans/ita-bag-sizes/')return [];
+  const is=(n:any,tag:string,attrs:Record<string,string>)=>n?.tagName===tag&&n.namespaceURI===htmlNamespace&&n.attrs?.length===Object.keys(attrs).length&&n.attrs.every((a:any)=>!a.namespace&&Object.hasOwn(attrs,a.name)&&attrs[a.name]===a.value);
+  const elements=(n:any)=>(n?.childNodes??[]).filter((c:any)=>c.nodeName!=='#text'||!/^\s*$/.test(c.value));
+  const one=(parent:any,tag:string,attrs:Record<string,string>)=>{const found=elements(parent).filter((n:any)=>is(n,tag,attrs));return found.length===1?found[0]:null;};
+  if(!is(body.parentNode,'html',{lang:'en'})||!is(body,'body',{class:'site-inner','data-section':'fans'})||
+    ['main','article','form','h1'].some(tag=>parser.starts.filter(t=>t.name===tag).length!==1))return [];
+  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'}), article=one(main,'article',{class:'fans fan-article'}),
+    section=one(article,'section',{id:'calculator'}), form=one(section,'form',{id:'badge-grid',class:'fan-tool'}),
+    node=one(form,'noscript',{}), floc=form?.sourceCodeLocation, loc=node?.sourceCodeLocation;
+  if(!main||!article||!section||!form||!node||!floc?.startTag||!floc?.endTag||!loc?.startTag||!loc?.endTag||
+    parser.starts.filter(t=>t.attrs.some(a=>a.name==='id'&&a.value==='calculator')).length!==1||
+    parser.starts.filter(t=>t.attrs.some(a=>a.name==='id'&&a.value==='badge-grid')).length!==1||
+    elements(form).at(-1)!==node||
+    createHash('sha256').update(html.slice(floc.startTag.startOffset,floc.endTag.endOffset)).digest('hex')!=='9d84ced581681a3cc17ce86a05354445341aca3984d08e1a6c05b004a62de9ea')return [];
+  const message='<p>JavaScript is off. Use the formula below or the worked example above; the interactive calculator requires JavaScript.</p>';
+  const starts=parser.starts.filter(t=>t.name==='noscript'),ends=parser.ends.filter(t=>t.name==='noscript'),leaf=node.childNodes?.[0], leafLoc=leaf?.sourceCodeLocation;
+  if(starts.length!==2||ends.length!==2||node.childNodes?.length!==1||leaf?.nodeName!=='#text'||leaf.value!==message||
+    leafLoc?.startOffset!==loc.startTag.endOffset||leafLoc?.endOffset!==loc.endTag.startOffset||
+    html.slice(loc.startTag.startOffset,loc.endTag.endOffset)!=='<noscript>'+message+'</noscript>')return [];
+  const token=starts.find(t=>t.start===loc.startTag.startOffset&&t.end===loc.startTag.endOffset),end=ends.find(t=>t.start===loc.endTag.startOffset&&t.end===loc.endTag.endOffset);
+  return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
+}
+
 function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser, quizFallbacks: QuizFallback[] = []): {token: Opening; node: any} | null {
   if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected) &&
       !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected) &&
@@ -358,7 +387,7 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
-    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser), ...exactKokeniwaJpQuizFallbacks(html,expected,body,parser)] : [];
+    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser), ...exactKokeniwaJpQuizFallbacks(html,expected,body,parser), ...exactKokeniwaJpBadgeGridFallback(html,expected,body,parser)] : [];
     const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser, quizFallbacks) : null;
     // The reviewed quiz exception is valid only with the existing exact head pair.
     if (quizFallbacks.length && !kokeniwaFont) return false;
