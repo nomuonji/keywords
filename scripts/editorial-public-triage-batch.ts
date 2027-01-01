@@ -301,8 +301,7 @@ for(const site of editorialProcessingSites){
         budgetState.calls===2&&budgetState.remaining>=2){
         const residual=await cohortReadBudget.read([site],undefined,undefined,true);
         const proof=residual?.evidence.bySite.get(site.id);
-        const exactComplete=residual?.evidence.status==='sampled'&&residual.evidence.completeSiteIds.includes(site.id)&&proof?.valid===true;
-        if(exactComplete){
+        if(residual?.evidence.status==='sampled'&&residual.evidence.completeSiteIds.includes(site.id)&&proof?.valid===true){
           absorbEvidence(site.id,proof);
           cohortSiteStatus.set(site.id,'sampled');completeSites.add(site.id);
           scopeFlags.heldLookupComplete=true;scopeFlags.releaseLookupComplete=true;
