@@ -858,6 +858,10 @@ for(const bad of [
     await diagnosticLookup([...replanRows,row('spoofed-id',{...invalidLocal,id:'unexpected'})]),
     await diagnosticLookup([...replanRows,row('invalid-field',{...invalidLocal,unexpected:'private'})]),
     await diagnosticLookup([...replanRows,row('unknown-target',{...invalidLocal,targetUrls:[independentReplanURL+'?q=private']})]),
+    await diagnosticLookup([...replanRows,row('normalized-duplicate',{...invalidLocal,targetUrls:[independentReplanURL,independentReplanURL.replace(/\/$/,'')]})]),
+    await diagnosticLookup([...replanRows,row('private-path',{...invalidLocal,targetUrls:[siteOrigin+'/private/foo/']})]),
+    await diagnosticLookup([...replanRows,row('admin-path',{...invalidLocal,targetUrls:[siteOrigin+'/admin/foo/']})]),
+    await diagnosticLookup([...replanRows,row('unknown-route',{...invalidLocal,targetUrls:[siteOrigin+'/unknown-route/']})]),
     await diagnosticLookup([...replanRows,row('bad-physical/path',invalidLocal)]),
     await diagnosticLookup([...replanRows,row('foreign-site-id',{...invalidLocal,siteId:'different-site'})]),
   ]){

@@ -858,8 +858,9 @@ function firstUnprovenTaskDiagnostic(checked:readonly CheckedTask[],site:Scope):
         if(typeof raw!=='string'||raw.length>2048||/[?#%]/.test(raw))return false;
         const url=new URL(raw);
         return url.href===raw&&url.origin===origin.origin&&url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&
-          !url.search&&!url.hash&&!/\/{2,}/.test(url.pathname)&&!!scopedKey(raw,origin.origin);
-      }))return;
+          !url.search&&!url.hash&&!/\/{2,}/.test(url.pathname)&&publicArticleUrl(raw,origin.origin)===raw&&
+          articleRoute(raw)==='article'&&!!scopedKey(raw,origin.origin);
+      })||new Set(t.targetUrls.map((raw:string)=>scopedKey(raw,origin.origin))).size!==t.targetUrls.length)return;
     return {cause:'invalid_evidence',taskId};
   }catch{return;}
 }
