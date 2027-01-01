@@ -860,25 +860,33 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
   // The additional exact legal-document route emits the same QuickFacts
   // structure with its own witnessed category band and compare link.
   const legalQuickFacts=canonical==='https://shikaku.antonbase.com/docs/legal-accounting/Legal/shigyou/shihou-shoshi/';
-  const creativeQuickFacts=canonical==='https://shikaku.antonbase.com/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/';
-  const category=creativeQuickFacts?'creative':legalQuickFacts?'legal-accounting':'business';
-  const categoryLabel=creativeQuickFacts?'クリエイティブ':legalQuickFacts?'法律・会計':'ビジネス';
-  const categoryCode=creativeQuickFacts?'CREATE':legalQuickFacts?'LAW':'BIZ';
-  const categoryEnglish=creativeQuickFacts?'Creative':legalQuickFacts?'Legal & Accounting':'Business';
-  // The actual Illustrator nested lists contain the React server-rendered
+  // Only individually witnessed exact routes get this strict ancestry and
+  // their exact category-band values; no category/slug wildcard.
+  const exactReadingVariants:Readonly<Record<string,{category:string;label:string;code:string;english:string;docId:string;reactSeparator:boolean}>>={
+    'https://shikaku.antonbase.com/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/':{category:'creative',label:'クリエイティブ',code:'CREATE',english:'Creative',docId:'creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard',reactSeparator:true},
+    'https://shikaku.antonbase.com/docs/technology/General/linuc-level2/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/linuc-level2',reactSeparator:true},
+    'https://shikaku.antonbase.com/docs/etc/General/iaap-was/':{category:'etc',label:'その他',code:'OTHER',english:'Other',docId:'etc/General/iaap-was',reactSeparator:false},
+    'https://shikaku.antonbase.com/docs/lifestyle/Language/eigo/toeic-l-r-800/':{category:'lifestyle',label:'ライフスタイル',code:'LIFE',english:'Lifestyle',docId:'lifestyle/Language/eigo/toeic-l-r-800',reactSeparator:false},
+  };
+  const variant=exactReadingVariants[canonical];
+  const category=variant?.category??(legalQuickFacts?'legal-accounting':'business');
+  const categoryLabel=variant?.label??(legalQuickFacts?'法律・会計':'ビジネス');
+  const categoryCode=variant?.code??(legalQuickFacts?'LAW':'BIZ');
+  const categoryEnglish=variant?.english??(legalQuickFacts?'Legal & Accounting':'Business');
+  // The actual Illustrator and LinuC nested lists contain the React server-rendered
   // empty text separator immediately between ordinary label text and its
-  // nested list. Permit that exact source token only on this witnessed route.
+  // nested list. Permit that exact source token only on these witnessed routes.
   // No arbitrary comments, attributes, hidden text or other renderers.
   const emptyReactListSeparator=(n:any):boolean=>{
     const p=n?.parentNode,l=n?.sourceCodeLocation,cs=p?.childNodes;
-    return creativeQuickFacts&&n.nodeName==='#comment'&&n.data===' '&&
+    return variant?.reactSeparator===true&&n.nodeName==='#comment'&&n.data===' '&&
       !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
       html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
       cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
       cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
       is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n';
   };
-  const creativeVisibleAncestry=(article:any):boolean=>{
+  const witnessedVisibleAncestry=(article:any):boolean=>{
     // Witness the renderer's actual fixed wrappers; do not permit unknown
     // display classes, inline style, hidden, inert or aria-hidden ancestors.
     const expected:[string,Record<string,string>][]=[
@@ -887,7 +895,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       ['div',{class:'docRoot_UBD9'}],['div',{class:'docsWrapper_hBAB'}],
       ['div',{id:'__docusaurus_skipToContent_fallback',class:'theme-layout-main main-wrapper mainWrapper_z2l0'}],
       ['div',{id:'__docusaurus'}],['body',{class:'navigation-with-keyboard'}],
-      ['html',{lang:'ja',dir:'ltr',class:'docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard','data-has-hydrated':'false'}],
+      ['html',{lang:'ja',dir:'ltr',class:'docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-'+variant?.docId,'data-has-hydrated':'false'}],
     ];
     let n=article;
     for(const [name,attributes] of expected){if(!is(n,name,attributes))return false;n=n.parentNode;}
@@ -953,9 +961,9 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       // Restrict observed heading/list/anchor classes and disallow unknown
       // widgets, hidden text, executable markup and attribute tag boundaries.
       for(const a of attrs(child)){
-        // The exact legal page's score table uses right-aligned numeric
-        // cells. Preserve their reading text, never allow other inline CSS.
-        if(legalQuickFacts&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
+        // The exact legal and TOEIC pages' score tables use right-aligned
+        // numeric cells. Preserve reading text; never allow other inline CSS.
+        if((legalQuickFacts||variant?.docId==='lifestyle/Language/eigo/toeic-l-r-800')&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
         if(a.namespace||!['class','id','href','target','rel','aria-label','title','translate','colspan','rowspan'].includes(a.name))return false;
         if(a.name==='class'&&a.value!==''&&!(is(child,'a')&&a.value==='hash-link')&&
           !(/^h[2-6]$/.test(tag(child))&&a.value==='anchor anchorTargetStickyNavbar_Vzrq'))return false;
@@ -973,7 +981,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     const articles=nodes.filter(n=>tag(n)==='article'),mains=nodes.filter(n=>tag(n)==='main');
     if(articles.length!==1||mains.length!==1||!walk(mains[0]).includes(articles[0]))return false;
     const article=articles[0],parts=direct(article);if(!is(article,'article',{})||parts?.length!==4||!knownBreadcrumb(parts[0])||!knownFooter(parts[3]))return false;
-    if(creativeQuickFacts&&!creativeVisibleAncestry(article))return false;
+    if(variant&&!witnessedVisibleAncestry(article))return false;
     const toc=parts[1],markdown=parts[2],button=direct(toc);
     if(!is(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
       button?.length!==1||!is(button[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||!noElements(button[0])||normalized(button[0])!=='このページの見出し'||

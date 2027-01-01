@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
+import { parse } from 'parse5';
 import { exactScopeCanonical, legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { signedPublicHtmlIdentity } from '../packages/commands/src/editorial-signed-public-render.js';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,samplePlainBody,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
@@ -1956,7 +1957,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  assert.equal(requiredPublicExtractorVersion(c.url),marker);
  assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
  for(const u of [c.url.replace('/Design/','/design/'),c.url.replace('/Design/','/%44esign/'),c.url+'?q=1',c.url+'#x',
-    c.url.replace(site,'https://other.antonbase.com'),site+'/docs/creative/Design/dtp/unwitnessed/',site+'/docs/technology/General/linuc-level2/'])
+    c.url.replace(site,'https://other.antonbase.com'),site+'/docs/creative/Design/dtp/unwitnessed/',site+'/docs/technology/General/unwitnessed/'])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
  assert.ok(a&&b&&whole);assert.equal(a.fullSha,c.expectedFullSha);assert.equal(a.excerptSha,c.expectedExcerptSha);
@@ -1988,6 +1989,61 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  const held=prepareEditorialQueueEvidence(old,keys,keys,undefined,{...flags,manuallyHeldKeys:keys},true,canonicalKey);
  assert.equal(readEditorialRepairRouting(held,canonicalKey,Date.parse(at)).counts?.held,1);
  console.log('Illustrator actual mixed-case reading route: distinct witnessed revision, legacy preimage preserved, full V1/V2/V3 match and strict negative controls');
+}
+
+// Three individually witnessed normal public-source builds use the same
+// strict reader renderer and their exact category bands. Only LinuC's
+// literal React separators and TOEIC's existing right-aligned cells are admitted.
+// This fixture is normal build evidence, not a live HTTP or score receipt.
+{
+ const fixtures=JSON.parse(readFileSync(new URL('./fixtures/qualification-three-normal-html.json',import.meta.url),'utf8'));
+ for(const c of fixtures){
+ const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(c.url).origin;
+ const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
+ const v2='full-if-fits-balanced-v2',v3='full-article-if-fits-v3',marker='qualification-doc-body-v1';
+ assert.equal(bytes.length,c.rawBytes);assert.equal(sha(bytes),c.rawSha256);
+ const oldV1=finalDraftSample(site+'/docs/legacy-fixture/',site,html)!,oldV2=finalDraftSample(site+'/docs/legacy-fixture/',site,html,v2)!;
+ assert.equal(oldV1.fullSha,c.oldFullSha);assert.equal(oldV1.excerptSha,c.oldExcerptSha);assert.equal(oldV2.fullSha,oldV1.fullSha);
+ assert.equal(requiredPublicExtractorVersion(c.url),marker);assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
+ const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
+ for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://outside.invalid'),site+'/docs/technology/General/unwitnessed/',site+'/docs/etc/General/unwitnessed/',site+'/docs/lifestyle/Language/eigo/unwitnessed/'])
+   assert.equal(requiredPublicExtractorVersion(u),undefined);
+ const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
+ assert.ok(a&&b&&whole);assert.equal(a.fullSha,c.expectedFullSha);assert.equal(a.excerptSha,c.expectedExcerptSha);assert.equal(b.fullSha,a.fullSha);assert.equal(whole.fullSha,a.fullSha);assert.equal(whole.excerptSha,whole.fullSha);assert.equal(Buffer.byteLength(whole.excerpt),c.expectedFullBytes);assert.notEqual(a.fullSha,oldV1.fullSha);
+ // Independent parsed DOM projection, not the production raw-token/regex
+ // extractor: all actual QuickFacts and body nodes before the related shelf.
+ const walk=(n:any):any[]=>[n,...(n.childNodes??[]).flatMap(walk)],els=(n:any)=>(n.childNodes??[]).filter((x:any)=>x.tagName);
+ const dom=parse(html),article=walk(dom).find(x=>x.tagName==='article'),parts=els(article),body=els(parts[2]);
+ const text=(n:any):string=>n.nodeName==='#text'?n.value:(n.childNodes??[]).map(text).join(' ');
+ const independent=[parts[1],...body.slice(0,-1)].map(text).join(' ').replace(/\s+/g,' ').trim();
+ assert.equal(whole.excerpt,independent);assert.equal(sha(independent),c.expectedFullSha);assert.ok(whole.excerpt.includes(c.code+' '+c.english+' '+c.label));assert.match(whole.excerpt,/資格の要点/);assert.doesNotMatch(whole.excerpt,/NEXT OPTIONS|この資格とあわせて見る/);
+ assert.equal(signedPublicHtmlIdentity(html,c.url,marker),true);assert.equal(finalDraftSample(c.url.slice(0,-1),site,html,v3),null);
+ assert.equal(finalDraftSample(alias,site,html.replaceAll(c.url,alias),v3),null);
+ const change=(from:string,to:string)=>{assert.ok(html.includes(from),from);return html.replace(from,to);};
+ const bad=[change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp hidden"'),
+  change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" hidden'),change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" aria-hidden="true"'),
+  change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" inert'),change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" style="display:none"'),
+  change('docs-doc-id-'+c.docId,'docs-doc-id-technology/General/unknown'),
+  change('</head>','<meta name="robots" content="no&#105;ndex"></head>'),change('</h1>',' reader@example.invalid</h1>'),
+  change('data-category="'+c.category+'"','data-category="business"'),change('>'+c.code+'<','>UNWITNESSED<'),
+  change('</h1>',' <span hidden>unseen</span></h1>'),change('rel="canonical" href="'+c.url+'"','rel="canonical" href="'+alias+'"'),
+  change('</head>','<link rel="canonical" href="'+c.url+'"></head>')];
+ if(c.reactSeparator)bad.push(change('<!-- -->\n<ul>','<!-- unsafe comment -->\n<ul>'),change('<!-- -->\n<ul>','<!-- --><!-- -->\n<ul>'),change('<!-- -->\n<ul>','<!-- -->\n<ul hidden>'));
+ else bad.push(change('<section class="section_SGtX"','<ul><li class=""><strong>Extra</strong>: text<!-- -->\n<ul><li>Nested</li></ul>\n</li></ul><section class="section_SGtX"'));
+ if(c.rightAlign)bad.push(change('style="text-align:right"','style="display:none"'),change('style="text-align:right"','style="text-align:left"'),change('style="text-align:right"','style="text-align:right;display:none"'));
+ for(const h of bad){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
+ // Synthetic old-policy queue/visit fixture only; no real historic
+ // assessment preimage is asserted to match this normal build.
+ const at='2026-12-31T00:00:00.000Z',key=canonicalKey(c.url),q={url:c.url,observedAt:at,excerptSha:oldV1.excerptSha,valueRisk:.23,claimRisk:.1};
+ const visit={key,at,scoredAt:at,fullSha:oldV1.fullSha,excerptSha:oldV1.excerptSha,valueRisk:.23,claimRisk:.1,scoreRubricVersion:CLEF_REPAIR_RUBRIC};
+ const past={status:'sampled' as const,capturedAt:at,cursor:null,inventoryCount:1,attempted:1,scored:1,queue:[q],visits:[visit]};
+ const original=JSON.stringify(past),keys=new Set([key]),flags={heldLookupComplete:true,releaseLookupComplete:true};
+ const pending=prepareEditorialQueueEvidence(past,keys,new Set(),undefined,flags,true,canonicalKey);
+ assert.deepEqual(readEditorialRepairRouting(pending,canonicalKey,Date.parse(at)).counts,{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+ assert.equal(JSON.stringify(past),original);assert.equal(pending.queue[0].excerptSha,oldV1.excerptSha);assert.equal(pending.visits?.[0].fullSha,oldV1.fullSha);
+ const held=prepareEditorialQueueEvidence(past,keys,keys,undefined,{...flags,manuallyHeldKeys:keys},true,canonicalKey);assert.equal(readEditorialRepairRouting(held,canonicalKey,Date.parse(at)).counts?.held,1);
+ console.log(c.id+' exact normal build: independent complete DOM equality, historical preimage/hold preservation, mixed-case scope and strict negatives');
+ }
 }
 
 // Neet's actual 12/28 Astro raw uses Q&#x26;A in the witnessed article;
