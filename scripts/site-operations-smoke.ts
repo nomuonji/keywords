@@ -668,9 +668,9 @@ try {
         return [{event:ev===done.history.find(h=>h.event===DIRECT_DRAFT_REVISION_EVENT)?'editorial_review_unmet':'editorial_review_below_quality_target',at:ev.at,actor,detail:'Synthetic known prior miss'},ev];
       })};
       const ownershipParent='projects/fixture/databases/(default)/documents/seoTasks/';
-      const readScoped=(task:any)=>siteEditorialWorklist(siteId,origin,oldQueue,async q=>{
+      const readScoped=(task:any,extraFields:Record<string,any>={})=>siteEditorialWorklist(siteId,origin,oldQueue,async q=>{
         const key=q.structuredQuery.select.fields.map((f:any)=>f.fieldPath);
-        return [{document:{name:ownershipParent+id,fields:Object.fromEntries(key.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])]))},readTime:new Date().toISOString()}];
+        return [{document:{name:ownershipParent+id,fields:{...Object.fromEntries(key.filter(k=>Object.hasOwn(task,k)).map(k=>[k,field(task[k])])),...extraFields}},readTime:new Date().toISOString()}];
       },worklistNow,repo,async()=>null,names=>names.length===1&&names[0]===ownershipParent+id);
       const scoped=await readScoped(settled);
       const completedRow=(scoped as any).taskOwnershipSnapshot?.rows[0];
@@ -726,6 +726,26 @@ try {
         {...held,history:[...held.history.slice(0,-1),{...held.history.at(-1),event:'authorization_denied'}]},
         {...held,history:[...held.history.slice(0,-1),{...held.history.at(-1),actor:'other-owner'}]}
       ])assert.equal(validateDirectDraftRetirement(bad as any,closedRetirement),null);
+      // Verify the actual decoded Firestore record is required; ordinary
+      // normalization must never turn missing/null delivery or claim data
+      // into positive terminal ownership evidence. Physical alias also fails.
+      const heldDoc=structuredClone(docs.get(root+'seoTasks/'+id)!);
+      for(const mutate of [
+        (d:any)=>{delete d.fields.executionClaim;},(d:any)=>{d.fields.executionClaim={unknownValue:true};},(d:any)=>{d.fields.executionClaim={nullValue:'not-null'};},(d:any)=>{delete d.fields.deliveryHandoff;},(d:any)=>{d.fields.deliveryHandoff=field(null);},
+        (d:any)=>{delete d.fields.deploymentVerification;},(d:any)=>{d.fields.deploymentVerification=field(null);},
+        (d:any)=>{d.fields.deliveryHandoff=field({...held.deliveryHandoff,unexpected:true});},
+        (d:any)=>{d.fields.deploymentVerification=field({...held.deploymentVerification,detail:null});},
+        (d:any)=>{delete d.fields.gitOperationCheckpoint;},(d:any)=>{d.fields.gitOperationCheckpoint=field(null);},
+        (d:any)=>{d.fields.gitOperationCheckpoint=field({...held.gitOperationCheckpoint,unexpected:true});},
+        (d:any)=>{delete d.fields.articleIds;},(d:any)=>{d.fields.articleIds=field(['duplicate','duplicate']);},
+        (d:any)=>{delete d.fields.id;},(d:any)=>{d.fields.id=field('foreign-id');},
+        (d:any)=>{d.name=root+'seoTasks/foreign-id';},(d:any)=>{delete d.updateTime;},(d:any)=>{d.updateTime='';}
+      ]){
+        const bad=structuredClone(heldDoc);mutate(bad);docs.set(root+'seoTasks/'+id,bad);
+        await assert.rejects(seoTaskUpdate(retirementArgs),/HOLD/);
+        assert.deepEqual(docs.get(root+'seoTasks/'+id),bad);
+      }
+      docs.set(root+'seoTasks/'+id,heldDoc);
       const retired=await seoTaskUpdate(retirementArgs);assert.equal(retired.status,'superseded');assert.equal(retired.executionClaim,null);
       assert.deepEqual(retired.gitOperationCheckpoint,held.gitOperationCheckpoint);assert.deepEqual(retired.deliveryHandoff,held.deliveryHandoff);
       assert.deepEqual(retired.articleIds,held.articleIds);assert.equal(retired.completedAt,null);assert.equal(retired.resultCommitSha,null);
@@ -735,6 +755,10 @@ try {
       const retiredScoped=await readScoped(retired);const retiredRow=(retiredScoped as any).taskOwnershipSnapshot?.rows[0];
       assert.equal(retiredRow?.priorOperationUnresolved,false);assert.equal(retiredRow?.protectedScope,false);
       assert.equal((retiredScoped as any).scopedRepairQueue?.counts?.clefPassCurrent,0);
+      for(const extra of [{id:field(id)},{id:field('foreign-id')},{unexpected:field(true)}]){
+        const row=(await readScoped(retired,extra) as any).taskOwnershipSnapshot?.rows[0];
+        assert.ok(!row||row.protectedScope&&row.priorOperationUnresolved);
+      }
       for(const bad of [
         {...retired,history:retired.history.slice(0,-1)}, {...retired,status:'cancelled'},
         {...retired,history:[...retired.history.slice(0,-1),{...retired.history.at(-1),detail:'{}'}]}

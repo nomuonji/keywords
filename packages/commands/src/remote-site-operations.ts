@@ -13,6 +13,7 @@ import type { MetricSnapshot, OptimizationEvent, SeoRecoveryPortfolioRecord, Seo
 import { themeCandidateForTask } from './theme-research.js';
 import { assertSeoTaskEvaluation, seoTaskEvaluationShape } from './seo-evaluation-registry.js';
 import { seoPlanningDigestGet } from './seo-planning-digest.js';
+import { validField as validEditorialTaskField } from './editorial-site-worklist.js';
 import { verifiedLegacyPagesTargets, type LegacyPagesAliasBinding } from './editorial-legacy-pages-binding.js';
 import { createVerifiedReleaseLookup, extractVerifiedReleaseDocuments } from './editorial-release-lookup.js';
 import { seoPortfolioPolicyDefinition, defaultSeoPortfolioPolicyRecord, growthIntakeDecision, allocationSnapshot } from './seo-portfolio-policy.js';
@@ -1588,7 +1589,15 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   if(directDraftRetirement!==undefined){
     if(Object.keys(args).some(k=>!['id','expectedRevision','status','directDraftRetirement'].includes(k))||patch.status!=='superseded')
       throw Error('Direct draft retirement requires an isolated terminal superseded transition; HOLD');
-    retirementReceipt=validateDirectDraftRetirement(current,directDraftRetirement,Date.parse(t));
+    // Legacy normalization is for ordinary reads, never positive retirement
+    // evidence. Bind the actual physical Task and require the raw fields.
+    const fields=['id','revision','siteId','repo','taskType','status','targetUrls','articleIds','history','executionClaim','deliveryHandoff','deploymentVerification',
+      'gitOperationCheckpointRequired','gitOperationCheckpoint','completedAt','resultCommitSha','updatedAt'];
+    if(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||!previous.updateTime.trim()||
+      !previous.fields||!fields.every(k=>Object.hasOwn(previous.fields,k)&&validEditorialTaskField(previous.fields[k]))||
+      rawCurrent.id!==args.id||rawCurrent.revision!==args.expectedRevision)
+      throw Error('Direct draft retirement requires exact routed current Task; HOLD');
+    retirementReceipt=validateDirectDraftRetirement(rawCurrent,directDraftRetirement,Date.parse(t));
     if(!retirementReceipt)throw Error('Direct draft retirement evidence incomplete or conflicting; HOLD');
     const site=await siteRegistryGet({id:current.siteId});
     if(site.status!=='active'||site.repository!==current.repo||site.productionUrl!=='https://whisky-en.antonbase.com/'||site.deploymentProvider!=='cloudflare_pages')

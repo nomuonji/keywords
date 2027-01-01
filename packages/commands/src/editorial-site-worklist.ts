@@ -16,7 +16,7 @@ const states=new Set([...active,'completed','cancelled','superseded']);
 const phases=new Set(['started','handoff_intent','handed_off','refused','review_required']);
 const verification=new Set(['pending','verified','failed','not_required']);
 // Refuse malformed encodings rather than allowing a permissive decoder to turn an unknown history into an empty one.
-function validField(x:any):boolean {
+export function validField(x:any):boolean {
   if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).length!==1)return false;
   if('nullValue' in x)return x.nullValue===null || x.nullValue==='NULL_VALUE';
   if('stringValue' in x)return typeof x.stringValue==='string';
@@ -1302,7 +1302,9 @@ function taskOwnershipSnapshot(checked:readonly CheckedTask[],site:Scope,sourceC
     const noEdit=!Object.hasOwn(rawFields,'id')&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
       checkpoint.state==='none'&&claimState==='none'&&handoffState==='none'
       ?witnessedJobWorldNoEdit({...t,id:taskId},now):null;
-    const retiredDraft=typedHistory&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
+    const retiredDraft=!present('id')&&Object.keys(rawFields).length===EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.length&&
+      EDITORIAL_OWNERSHIP_SCOPE_TASK_PROJECTION.every(k=>present(k)&&validField(rawFields[k]))&&
+      typedHistory&&targetScope==='same_origin'&&!priorDenialOrReview&&!heldTargets&&
       checkpoint.state==='recorded'&&claimState==='none'&&handoffState==='none'&&witnessedDirectDraftRetirement({...t,id:taskId});
     const priorOperationUnresolved=!!boundLegacyTargets||!completedReceipt&&!noEdit&&!retiredDraft&&(!typedHistory||t.history.some((ev:any)=>!noWriteEvents.has(ev.event))||
       checkpoint.state!=='none'||claimState!=='none'||handoffState!=='none'||

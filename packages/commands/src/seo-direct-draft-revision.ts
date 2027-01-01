@@ -209,7 +209,11 @@ export function validateDirectDraftCompletion(t:SeoTaskRecord,raw:unknown,merged
 // final unmet event are the only accepted unpublished retirement history.
 function retirementChain(t:SeoTaskRecord,retired=false){
   const cp=t.gitOperationCheckpoint,d=t.deliveryHandoff,v=t.deploymentVerification;
-  if(!cp||!d||!v||!safePath(t,cp,!retired)||cp.phase!=='handoff_intent'||cp.transport!=='prepared'||!cp.detail.startsWith(MARK)||
+  if(!exactKeys(cp,['phase','runId','transport','branch','baseSha','headSha','paths','detail','updatedAt'])||
+    !exactKeys(d,['state','validationSummary','updatedAt','lastError','handedOffAt','baseSha','headSha','branch','prUrl','prNumber'])||
+    !exactKeys(v,['status','productionUrl','deployedCommitSha','checkedAt','detail'])||
+    !arr(t.targetUrls)||!arr(t.articleIds)||!t.articleIds.every(x=>str(x)&&/^[A-Za-z0-9_-]{1,100}$/.test(x))||new Set(t.articleIds).size!==t.articleIds.length||
+    !cp||!d||!v||!str(cp.detail)||!str(v.detail)||!safePath(t,cp,!retired)||cp.phase!=='handoff_intent'||cp.transport!=='prepared'||!cp.detail.startsWith(MARK)||
     cp.branch!=='seo/'+t.id||!hex(cp.baseSha)||!hex(cp.headSha)||t.status!==(retired?'superseded':'proposed')||
     t.executionClaim!==null||t.completedAt!==null||t.resultCommitSha!==null||v.status!=='pending'||v.productionUrl!==t.targetUrls[0]||v.checkedAt!==null||v.deployedCommitSha!==null||
     d.state!=='none'||d.validationSummary!==''||d.lastError!==''||[d.branch,d.headSha,d.baseSha,d.handedOffAt,d.prNumber,d.prUrl,d.updatedAt].some(x=>x!==null)||
@@ -250,7 +254,7 @@ function distinctFinal(chain:RevisionHistory[],v:any){
 // accepts only the later actually closed-unmerged state.
 export function validateDirectDraftRetirement(t:SeoTaskRecord,raw:unknown,now=Date.now(),beforeClose=false):{detail:string;actor:string}|null{
  try{
-  if(!t.gitOperationCheckpointRequired||Buffer.byteLength(JSON.stringify(raw),'utf8')>256_000)return null;
+  if(t.gitOperationCheckpointRequired!==true||Buffer.byteLength(JSON.stringify(raw),'utf8')>256_000)return null;
   const p=directDraftRetirementEvidenceShape.parse(raw),base=retirementChain(t);
   if(!base)return null;
   const {cp,chain,actor,from,to,unmetAt}=base,pr=p.pr,one=p.allPrs[0];
