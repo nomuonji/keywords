@@ -2310,8 +2310,8 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  const fixtures=JSON.parse(readFileSync(new URL('./fixtures/kokeniwa-ja-quiz-public.json',import.meta.url),'utf8')) as {id:number;sha:string;source:string;body:string}[];
  for(const f of fixtures){
    const u=o+'/quiz/'+f.id+'/', panel='answer-'+f.id;
-   const make=(body=f.body,url=u,head=font,outer='<body class="site-inner" data-section="quiz"><main tabindex="-1" id="main" class="container">',root='<html lang="en">')=>
-     '<!doctype html>'+root+'<head><link rel="canonical" href="'+url+'">'+head+'</head>'+outer+body+'</main></body></html>';
+   const make=(body=f.body,url=u,head=font,outer='<body class="site-inner" data-section="quiz"><main tabindex="-1" id="main" class="container">',root='<html lang="en">',og='<meta property="og:type" content="website">')=>
+     '<!doctype html>'+root+'<head><link rel="canonical" href="'+url+'">'+og+head+'</head>'+outer+body+'</main></body></html>';
    const html=make(),a=finalDraftSample(u,o,html),b=finalDraftSample(u,o,html,'full-article-if-fits-v3');
    assert.ok(a&&b);assert.equal(a.fullSha,f.sha);assert.equal(b.fullSha,f.sha);assert.equal(b.excerptSha,f.sha);assert.equal(a.excerpt,b.excerpt);
    assert.equal(exactScopeCanonical(html,u),true);assert.equal(signedPublicHtmlIdentity(html,u,null),true);
@@ -2334,7 +2334,21 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
       make(f.body+'<div class="answer-panel">hidden alternative</div>'),
       make(f.body,u,font+font),
       make(f.body,u,font+'<base href="https://wrong.invalid/">'),
+      make(f.body,u,font,undefined,undefined,'<meta property="og:type" content="article">'),
+      make(f.body,u,font+'<meta property="og:type" content="article">'),
+      make(f.body,u,font+'<script type="application/ld+json">{"@type":"Article"}</script>'),
+      make(f.body+'<p hidden>'+('Unrelated hidden headline text. '.repeat(20))+'</p>'),
+      make(f.body+'<article><h1>'+('Unrelated alternative headline. '.repeat(20))+'</h1><p>Unrelated article</p></article>'),
+      make(f.body,u,font,'<body class="site-inner" data-section="quiz"><main><h1>'+('Unrelated alternative headline. '.repeat(20))+'</h1></main><main tabindex="-1" id="main" class="container">'),
+      make(f.body.replace('<nav class="breadcrumbs"','<nav hidden class="breadcrumbs"')),
+      make(f.body.replace('<nav class="pager"','<nav aria-hidden="true" class="pager"')),
+      make(f.body.replace('Back to all questions →','Unrelated longer prose')),
+      make(f.body.replace('<h1>','<h1>'+('Long hidden shell text '.repeat(20)))),
    ];
+   const articleOg='<meta property="og:type" content="article">';
+   invalid.push(
+     make(f.body,u,font,'<body class="site-inner" data-section="quiz"><main><article><h1>'+('Unrelated headline text. '.repeat(20))+'</h1><p>Other article</p></article></main><main tabindex="-1" id="main" class="container">',undefined,articleOg),
+     make(f.body+'<p hidden>'+('Unrelated hidden shell text. '.repeat(20))+'</p>',u,font,undefined,undefined,articleOg));
    for(const bad of invalid){assert.notEqual(bad,html);assert.equal(exactScopeCanonical(bad,u),false);assert.equal(signedPublicHtmlIdentity(bad,u,null),false);assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);}
    for(const foreign of [o+'/quiz/0'+f.id+'/',o+'/quiz/'+f.id,o+'/quiz/category/'+f.id+'/',o+'/quiz/'+f.id+'/?x=1','https://en.kokeniwa.net/quiz/'+f.id+'/','https://ja.kokeniwa.net.evil.invalid/quiz/'+f.id+'/']){
      assert.equal(exactScopeCanonical(make(f.body,foreign),foreign),false,foreign);

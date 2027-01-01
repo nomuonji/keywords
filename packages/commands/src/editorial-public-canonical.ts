@@ -236,10 +236,35 @@ function exactKokeniwaJpQuizFallbacks(html:string,expected:string,body:any,parse
   const txt=(n:any)=>n?.childNodes?.[0]?.value;
   const one=(parent:any,tag:string,attrs:Record<string,string>)=>{const found=elements(parent).filter((n:any)=>is(n,tag,attrs));return found.length===1?found[0]:null;};
   if(!is(body.parentNode,'html',{lang:'en'})||!is(body,'body',{class:'site-inner','data-section':'quiz'}))return [];
-  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'}), node=one(main,'noscript',{}), siblings=elements(main), i=siblings.indexOf(node), quiz=siblings[i+1], answerIndex=quiz?.attrs?.find((a:any)=>a.name==='data-answer')?.value, loc=node?.sourceCodeLocation;
-  if(!main||!node||i<1||!plain(siblings[i-1],'h1',{})||!['0','1','2','3'].includes(answerIndex)||!is(quiz,'article',{class:'quiz','data-quiz':'','data-answer':answerIndex})||!loc?.startTag||!loc?.endTag||loc.endTag.endOffset!==quiz.sourceCodeLocation?.startTag?.startOffset)return [];
+  // The literal quiz route is a website, not Article/Book metadata. Enforce
+  // the same generic selection boundary: one H1, main and article globally,
+  // and no structured-article marker that could select a different body.
+  const head=elements(body.parentNode).find((n:any)=>n.tagName==='head');
+  const og=parser.starts.filter(t=>t.name==='meta'&&t.attrs.some(a=>['property','name'].includes(a.name)&&a.value.trim().toLowerCase()==='og:type'));
+  if(og.length!==1||!one(head,'meta',{property:'og:type',content:'website'})||
+    /"@type"\s*:\s*(?:"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)"|\[[^\]]*"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)")/i.test(html)||
+    ['main','article','h1'].some(tag=>parser.starts.filter(t=>t.name===tag).length!==1))return [];
+  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'}), node=one(main,'noscript',{}), siblings=elements(main), i=siblings.indexOf(node), quiz=siblings[i+1], answerIndex=quiz?.attrs?.find((a:any)=>a.name==='data-answer')?.value, loc=node?.sourceCodeLocation, h1=siblings[1], h1loc=h1?.sourceCodeLocation;
+  if(!main||!node||i!==2||siblings.length!==6||!plain(h1,'h1',{})||!h1loc?.startTag||!h1loc?.endTag||h1loc.endTag.endOffset-h1loc.startTag.startOffset>140||
+    !['0','1','2','3'].includes(answerIndex)||!is(quiz,'article',{class:'quiz','data-quiz':'','data-answer':answerIndex})||!loc?.startTag||!loc?.endTag||loc.endTag.endOffset!==quiz.sourceCodeLocation?.startTag?.startOffset)return [];
   const q=elements(quiz), meta=elements(q[0]), level=meta[0]?.attrs?.[0]?.value, catHref=meta[1]?.attrs?.find((a:any)=>a.name==='href')?.value;
   if(q.length!==6||!is(q[0],'div',{class:'quiz-meta'})||meta.length!==3||!/^badge badge-n[1-5]$/.test(level??'')||!plain(meta[0],'span',{class:level})||!/^\/quiz\/category\/[a-z0-9_-]+\/$/.test(catHref??'')||!plain(meta[1],'a',{class:'badge badge-cat',href:catHref})||!plain(meta[2],'span',{class:'badge'})||!plain(q[1],'p',{class:'sentence-en',lang:'ja'})||!plain(q[2],'p',{class:'question-ja'})||!is(q[3],'ul',{class:'choices'})||!is(q[4],'p',{class:'verdict',role:'status'})||q[4].childNodes?.length!==0||!is(q[5],'details',{class:'quiz-review'}))return [];
+  if(txt(h1)!=='Japanese Grammar Quiz — '+txt(meta[2]))return [];
+  const bread=elements(siblings[0]), pager=elements(siblings[4]), back=elements(siblings[5]);
+  if(!is(siblings[0],'nav',{class:'breadcrumbs','aria-label':'Breadcrumb'})||bread.length!==7||
+    !plain(bread[0],'a',{href:'/'})||txt(bread[0])!=='Home'||!plain(bread[2],'a',{href:'/quiz/'})||txt(bread[2])!=='Quiz'||
+    !plain(bread[4],'a',{href:catHref})||txt(bread[4])!==txt(meta[1])||
+    ![1,3,5].every(k=>plain(bread[k],'span',{class:'sep'})&&txt(bread[k])==='/')||
+    !plain(bread[6],'span',{'aria-current':'page'})||txt(bread[6])!=='No.'+id||
+    !is(siblings[4],'nav',{class:'pager'})||pager.length<1||pager.length>2||
+    !is(siblings[5],'p',{})||back.length!==1||!plain(back[0],'a',{href:'/quiz/'})||txt(back[0])!=='Back to all questions →')return [];
+  const pagerKinds=new Set<string>();
+  for(const a of pager){const kind=a?.attrs?.find((x:any)=>x.name==='class')?.value, n=Number(id)+(kind==='prev'?-1:1), parts=elements(a);
+    if(!['prev','next'].includes(kind)||pagerKinds.has(kind)||n<1||!is(a,'a',{class:kind,href:'/quiz/'+n+'/'})||parts.length!==2||
+      !plain(parts[0],'span',{class:'dir'})||txt(parts[0])!==(kind==='prev'?'← Previous':'Next →')||
+      parts[1]?.nodeName!=='#text'||!parts[1].value.startsWith('No.'+n+' '))return [];
+    pagerKinds.add(kind);
+  }
   const choices=elements(q[3]);if(choices.length!==4)return [];
   let selected='';
   for(let k=0;k<4;k++){const li=choices[k], b=elements(li), parts=elements(b[0]);if(!is(li,'li',{})||b.length!==1||!is(b[0],'button',{type:'button',class:'choice','data-index':String(k)})||parts.length!==2||!plain(parts[0],'span',{class:'marker'})||txt(parts[0])!=='ABCD'[k]||!plain(parts[1],'span',{class:'label',lang:'ja'}))return [];if(String(k)===answerIndex)selected=txt(parts[1]);}
