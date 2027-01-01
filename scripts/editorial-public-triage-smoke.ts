@@ -954,32 +954,36 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
  const hubKey=canonicalKey(hub);
  const oldVisit={key:hubKey,at:capturedAt,scoredAt:capturedAt,fullSha:'1'.repeat(64),excerptSha:'2'.repeat(64),valueRisk:.7553,claimRisk:.4,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}};
  const oldQueue=[{url:hub,observedAt:capturedAt,excerptSha:oldVisit.excerptSha,valueRisk:oldVisit.valueRisk,claimRisk:oldVisit.claimRisk}];
- const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set([hubKey])};
- const previous=prepareEditorialQueueEvidence({
-  status:'partial',capturedAt,cursor:null,inventoryCount:2,attempted:0,scored:0,queue:oldQueue,visits:[oldVisit]
- },new Set([hubKey,canonicalKey(guide)]),flags.manuallyHeldKeys,undefined,flags,true,canonicalKey);
- assert.deepEqual(selectEligible([hub,guide],null,[],at,4).selected,[guide]);
- const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(
-  site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
- assert.equal(noNetwork.inventoryCount,2);assert.equal(noNetwork.eligibleCount,1);assert.equal(noNetwork.excludedCount,1);
- assert.equal(noNetwork.attempted,0);assert.equal(noNetwork.scored,0);
- assert.deepEqual(noNetwork.queue,[]);assert.deepEqual(noNetwork.visits,[oldVisit]);
- assert.deepEqual(noNetwork.queueRouting?.manualHoldKeys,[hubKey]);
- assert.equal(noNetwork.queueRouting?.unscoredInInventory,1);
- // The selected real guide is the sole fetch and inference request.
- const fetched:string[]=[],requests:number[]=[];
- const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
-  const url=String(input);
-  if(url.startsWith(site)){
-   fetched.push(url);assert.equal(url,guide);assert.equal(init?.redirect,'manual');
-   return new Response(guideHtml,{headers:{'content-type':'text/html'}});
-  }
-  const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
-  return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
- },()=>now)(site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
- assert.deepEqual(fetched,[guide]);assert.deepEqual(requests,[1]);
- assert.equal(read.scored,1);assert.equal(read.excludedCount,1);assert.deepEqual(read.visits?.find(v=>v.key===hubKey),oldVisit);
- assert.deepEqual(read.queue.map(q=>q.url),[guide]);
+ // Run the exact same historical FAIL both without and with a manual hold.
+ // An empty hold set must not hide a bad route classification.
+ for(const held of [false,true]){
+  const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set<string>(held?[hubKey]:[])};
+  const previous=prepareEditorialQueueEvidence({
+   status:'partial',capturedAt,cursor:null,inventoryCount:2,attempted:0,scored:0,queue:oldQueue,visits:[oldVisit]
+  },new Set([hubKey,canonicalKey(guide)]),flags.manuallyHeldKeys,undefined,flags,true,canonicalKey);
+  assert.deepEqual(selectEligible([hub,guide],null,[],at,4).selected,[guide]);
+  const noNetwork=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(
+   site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+  assert.equal(noNetwork.inventoryCount,2);assert.equal(noNetwork.eligibleCount,1);assert.equal(noNetwork.excludedCount,1);
+  assert.equal(noNetwork.attempted,0);assert.equal(noNetwork.scored,0);
+  assert.deepEqual(noNetwork.queue,[]);assert.deepEqual(noNetwork.visits,[oldVisit]);
+  assert.deepEqual(noNetwork.queueRouting?.manualHoldKeys,held?[hubKey]:[]);
+  assert.equal(noNetwork.queueRouting?.unscoredInInventory,1);
+  // The selected real guide is the sole fetch and inference request.
+  const fetched:string[]=[],requests:number[]=[];
+  const read=await createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:editorialBudgetDay(now)},async(input,init)=>{
+   const url=String(input);
+   if(url.startsWith(site)){
+    fetched.push(url);assert.equal(url,guide);assert.equal(init?.redirect,'manual');
+    return new Response(guideHtml,{headers:{'content-type':'text/html'}});
+   }
+   const body=JSON.parse(String(init?.body));requests.push(body.excerpts.length);
+   return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',check:'editorial_quality_check',primaryRisk:'valueRisk',rubricVersion:CLEF_REPAIR_RUBRIC,results:body.excerpts.map(()=>({valueRisk:.35,claimRisk:.2})),inputTokens:100,estimatedNeurons:.3455});
+  },()=>now)(site,[hub,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+  assert.deepEqual(fetched,[guide]);assert.deepEqual(requests,[1]);
+  assert.equal(read.scored,1);assert.equal(read.excludedCount,1);assert.deepEqual(read.visits?.find(v=>v.key===hubKey),oldVisit);
+  assert.deepEqual(read.queue.map(q=>q.url),[guide]);
+ }
  console.log('Kokeniwa JP fans index: exact collection route, no regrade or pass, historic visit retained, real guide eligible');
 }
 
