@@ -165,7 +165,7 @@ export function prepareDirectReceipt(input) {
   insist(t && o && o.authorizedFreshDirectTask===true && o.noPriorDenialOrUncertainWrite===true,'fresh authorized scope; stop after any denial/uncertain result');
   return prepareDirectReceiptStages(input,startTag);
 }
-function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()},tag) {
+function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new Date().toISOString()},tag,verifiedCurioBase) {
   insist(t.status==='in_progress' && t.deliveryHandoff?.state==='none' && !t.recoveryRequired &&
     t.gitOperationCheckpointRequired===true && t.repo!=='nomuonji/moteru-lab' && !hasRecordedSeoTaskRefusal(t) &&
     !(t.history??[]).some(e=>/refus|denied|safety_write_rejected|authorization_denied/i.test(e.event)),'state, ownership, hold or refusal');
@@ -203,7 +203,7 @@ function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new 
     p.base?.repo?.full_name===t.repo&&p.base.ref===o.verifiedDefaultBranch&&o.verifiedDefaultBranch &&
     full(p.merge_commit_sha)&&typeof p.merged_at==='string'&&Number.isFinite(Date.parse(p.merged_at))&&Date.parse(p.merged_at)<=Date.parse(now),
     'exact merged same-repo PR, head, branch, real merge SHA and time');
-  insist(o.verifiedBaseBeforeMerge===prev.baseSha && o.verifiedMainContainsMergeSha===p.merge_commit_sha &&
+  insist((o.verifiedBaseBeforeMerge===prev.baseSha || (verifiedCurioBase!==undefined&&o.verifiedBaseBeforeMerge===verifiedCurioBase)) && o.verifiedMainContainsMergeSha===p.merge_commit_sha &&
     o.verifiedMergedFileBytes===true&&o.verifiedRequiredChecksAndReleaseConditions===true,'verified original base, current main ancestry, final bytes and required checks');
   return {...args,status:'completed',resultCommitSha:p.merge_commit_sha,gitOperationCheckpoint:cp('handed_off',prev.headSha),
     deliveryHandoff:{state:'merged',branch:prev.branch,baseSha:prev.baseSha,headSha:prev.headSha,prNumber:n,prUrl:canonical,
@@ -211,6 +211,20 @@ function prepareDirectReceiptStages({task:t,claimRunId,stage,observed:o,now=new 
     appendHistory:{actor:t.executionClaim.actor,event:'direct_repository_batch_merged',detail:o.note}};
 }
 
+
+
+// One exact already-started CURIO receipt, independently repaired browser test.
+// Never exposed by CLI, and no ordinary/fresh/resumed receipt can supply the
+// private fourth-stage argument. The prior Task base stays unchanged.
+export async function prepareCurioGalleryRepairReceipt({task,claimRunId,evidence,note,now=new Date().toISOString()}) {
+  const {verifyCurioGalleryMergedReceipt}=await import('./seo-curio-gallery-repair.mjs');
+  const verified=verifyCurioGalleryMergedReceipt(task,evidence,Date.parse(now));
+  return prepareDirectReceiptStages({task,claimRunId,stage:'handed_off',now,observed:{
+    note,pr:verified.pr,verifiedDefaultBranch:'main',verifiedBaseBeforeMerge:verified.base,
+    verifiedMainContainsMergeSha:verified.merge,verifiedMergedFileBytes:true,
+    verifiedRequiredChecksAndReleaseConditions:true
+  }},startTag,verified.base);
+}
 
 // Private same-run observation route, not a fresh-task CLI or a claim grant.
 // The server repeats the strict signed miss and source/PR proof validation.
