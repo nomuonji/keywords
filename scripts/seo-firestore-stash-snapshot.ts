@@ -1,14 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { collectSnapshot } from './seo-firestore-stash.mjs';
 
-// Use the same canonical Sites Operator command as the MCP adapter. Never
+// Use the existing site equality query in the canonical command module. Never
 // retry a quota error in this one-off reconciliation scan.
 process.env.KEYWORDS_FIRESTORE_RETRY_ATTEMPTS = '0';
 try {
   const sites = JSON.parse(readFileSync(process.argv[2], 'utf8')) as { siteId: string; repo: string }[];
   if (!Array.isArray(sites) || !sites.length) throw Error('Provide a nonempty site list');
-  const { seoTaskList } = await import('../packages/commands/src/remote-site-operations.js');
-  const snapshot = await collectSnapshot(seoTaskList, sites);
+  const { seoTaskStashSnapshotRead } = await import('../packages/commands/src/remote-site-operations.js');
+  const snapshot = await collectSnapshot(seoTaskStashSnapshotRead, sites);
   snapshot.tasks = snapshot.tasks.map(t => ({
     id: t.id, siteId: t.siteId, repo: t.repo, revision: t.revision, status: t.status,
     taskType: t.taskType, targetUrls: t.targetUrls, resultCommitSha: t.resultCommitSha,
