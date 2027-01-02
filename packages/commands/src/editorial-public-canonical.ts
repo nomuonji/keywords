@@ -283,6 +283,82 @@ function exactKokeniwaJpQuizFallbacks(html:string,expected:string,body:any,parse
   return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
 }
 
+// JP numeric translation exercises have the same fixed JS-off style and
+// paired head font, but a distinct English-language reading renderer.
+// Admit only the witnessed single translation body, not the quiz format or
+// arbitrary reading routes. The visible normal body is still extracted unchanged.
+const kokeniwaJpReadingScope='<p class="exercise-scope">English answers are free. Detailed explanations are in the <a href="/books/">book edition</a>.</p>';
+const kokeniwaJpReadingNote='<div class="note-box"><p>📘 The Kindle edition includes detailed grammar and nuance explanations.</p><p><a class="follow-btn" href="https://www.amazon.com/dp/B0H8WJ25GS" rel="noopener" target="_blank">View Japanese Reading Training: 200 Questions on Amazon.com ↗</a> · <a href="/books/#book-reading">Book details →</a></p></div>';
+function exactKokeniwaJpReadingFallbacks(html:string,expected:string,body:any,parser:ScopeParser):QuizFallback[]{
+  const id=/^https:\/\/ja\.kokeniwa\.net\/reading\/([1-9][0-9]*)\/$/.exec(expected)?.[1];
+  if(!id||!Number.isSafeInteger(Number(id)))return [];
+  const answerId='answer-'+id;
+  const is=(n:any,tag:string,attrs:Record<string,string>)=>n?.tagName===tag&&n.namespaceURI===htmlNamespace&&n.attrs?.length===Object.keys(attrs).length&&n.attrs.every((a:any)=>!a.namespace&&Object.hasOwn(attrs,a.name)&&attrs[a.name]===a.value);
+  const elements=(n:any)=>(n?.childNodes??[]).filter((c:any)=>c.nodeName!=='#text'||!/^\s*$/.test(c.value));
+  const plain=(n:any,tag:string,attrs:Record<string,string>)=>is(n,tag,attrs)&&n.childNodes?.length===1&&n.childNodes[0]?.nodeName==='#text'&&!!n.childNodes[0].value.trim();
+  const txt=(n:any)=>n?.childNodes?.[0]?.value;
+  const one=(parent:any,tag:string,attrs:Record<string,string>)=>{const found=elements(parent).filter((n:any)=>is(n,tag,attrs));return found.length===1?found[0]:null;};
+  const literal=(n:any,raw:string)=>!!n?.sourceCodeLocation?.startTag&&!!n.sourceCodeLocation.endTag&&html.slice(n.sourceCodeLocation.startTag.startOffset,n.sourceCodeLocation.endTag.endOffset)===raw;
+  if(!is(body.parentNode,'html',{lang:'en'})||!is(body,'body',{class:'site-inner','data-section':'reading'}))return [];
+  // Website metadata and exactly one main/article/H1 retain the original
+  // unknown-route body selection, rather than permitting another body.
+  const head=elements(body.parentNode).find((n:any)=>n.tagName==='head');
+  const og=parser.starts.filter(t=>t.name==='meta'&&t.attrs.some(a=>['property','name'].includes(a.name)&&a.value.trim().toLowerCase()==='og:type'));
+  if(og.length!==1||!one(head,'meta',{property:'og:type',content:'website'})||
+    /"@type"\s*:\s*(?:"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)"|\[[^\]]*"(?:Article|BlogPosting|NewsArticle|TechArticle|Review|Book)")/i.test(html)||
+    ['main','article','h1'].some(tag=>parser.starts.filter(t=>t.name===tag).length!==1))return [];
+  const main=one(body,'main',{tabindex:'-1',id:'main',class:'container'}),siblings=elements(main);
+  const [bread,nav,h1,scope,node,quiz,continuation,pager,back]=siblings;
+  if(!main||siblings.length!==9||!is(scope,'p',{class:'exercise-scope'})||!literal(scope,kokeniwaJpReadingScope)||
+    !is(node,'noscript',{})||!is(quiz,'article',{class:'quiz'})||
+    scope.sourceCodeLocation.endTag.endOffset!==node.sourceCodeLocation?.startTag?.startOffset||
+    node.sourceCodeLocation?.endTag?.endOffset!==quiz.sourceCodeLocation?.startTag?.startOffset)return [];
+  const h=elements(h1);
+  if(!is(h1,'h1',{})||h.length!==2||h[0]?.nodeName!=='#text'||!h[0].value.startsWith('Japanese Reading: ')||!h[0].value.slice(18).trim()||
+    !plain(h[1],'span',{class:'num'})||txt(h[1])!=='No.'+id)return [];
+  const q=elements(quiz),meta=elements(q[0]),catHref=meta[0]?.attrs?.find((a:any)=>a.name==='href')?.value,category=txt(meta[0]);
+  if(q.length!==5||!is(q[0],'div',{class:'quiz-meta'})||meta.length!==2||!/^\/reading\/category\/[a-z0-9-]+\/$/.test(catHref??'')||
+    !plain(meta[0],'a',{class:'badge badge-cat',href:catHref})||!plain(meta[1],'span',{class:'badge'})||txt(meta[1])!=='Translation'||
+    !plain(q[1],'p',{class:'sentence-en',lang:'ja'})||!plain(q[2],'p',{class:'question-ja'})||
+    !is(q[3],'p',{})||elements(q[3]).length!==1||!plain(elements(q[3])[0],'button',{type:'button',class:'reveal-btn','data-reveal':answerId})||txt(elements(q[3])[0])!=='Show English answer'||
+    !is(q[4],'div',{class:'answer-panel',id:answerId}))return [];
+  const b=elements(bread),n=elements(nav),p=elements(pager),backItems=elements(back),c=elements(continuation);
+  if(!is(bread,'nav',{class:'breadcrumbs','aria-label':'Breadcrumb'})||b.length!==7||
+    !plain(b[0],'a',{href:'/'})||txt(b[0])!=='Home'||!plain(b[2],'a',{href:'/reading/'})||txt(b[2])!=='Reading'||
+    !plain(b[4],'a',{href:catHref})||txt(b[4])!==category||
+    ![1,3,5].every(k=>plain(b[k],'span',{class:'sep'})&&txt(b[k])==='/')||
+    !plain(b[6],'span',{'aria-current':'page'})||txt(b[6])!=='No.'+id||
+    !is(nav,'nav',{class:'section-nav','aria-label':'Reading options'})||n.length!==2||
+    !plain(n[0],'a',{href:'/reading/','aria-current':'page'})||txt(n[0])!=='Sentence practice'||
+    !plain(n[1],'a',{href:'/reading/articles/'})||txt(n[1])!=='Long readings'||
+    !is(continuation,'section',{class:'note-box','aria-label':'Practice this category'})||c.length!==4||
+    !plain(c[0],'h2',{})||txt(c[0])!=='Keep practising '+category||
+    !plain(c[1],'p',{})||!/^Question [1-9][0-9]* of [1-9][0-9]* in this category\.$/.test(txt(c[1]))||
+    !is(c[2],'p',{})||!is(c[3],'p',{})||elements(c[3]).length!==1||!plain(elements(c[3])[0],'a',{href:catHref})||txt(elements(c[3])[0])!=='All questions in this category'||
+    !is(pager,'nav',{class:'pager','aria-label':'All questions'})||p.length<1||p.length>2||
+    !is(back,'p',{})||backItems.length!==1||!plain(backItems[0],'a',{href:'/reading/'})||txt(backItems[0])!=='Back to all questions →')return [];
+  const c2=elements(c[2]),nextPath=c2[0]?.attrs?.find((a:any)=>a.name==='href')?.value;
+  if(!(c2.length===1&&/^\/reading\/[1-9][0-9]*\/$/.test(nextPath??'')&&plain(c2[0],'a',{class:'follow-btn','data-category-next':'',href:nextPath})&&txt(c2[0])==='Next in this category →')&&
+     !(c2.length===3&&c2[0]?.nodeName==='#text'&&c2[0].value==='You are at the last question in this category. '&&plain(c2[1],'a',{href:catHref})&&txt(c2[1])==='Review the category'&&c2[2]?.nodeName==='#text'&&c2[2].value==='.' ))return [];
+  const pagerKinds=new Set<string>();
+  for(const a of p){const kind=a?.attrs?.find((x:any)=>x.name==='class')?.value,path=a?.attrs?.find((x:any)=>x.name==='href')?.value,other=/^\/reading\/([1-9][0-9]*)\/$/.exec(path??'')?.[1];
+    if(!['prev','next'].includes(kind)||pagerKinds.has(kind)||!other||!Number.isSafeInteger(Number(other))||
+      (kind==='prev'?Number(other)>=Number(id):Number(other)<=Number(id))||!plain(a,'a',{class:kind,href:path})||txt(a)!==(kind==='prev'?'← Previous':'Next →'))return [];
+    pagerKinds.add(kind);
+  }
+  const panel=elements(q[4]);
+  if((panel.length!==3&&panel.length!==4)||!plain(panel[0],'h2',{})||txt(panel[0])!=='Natural English'||!plain(panel[1],'p',{lang:'en'})||
+    !is(panel[2],'div',{class:'note-box'})||!literal(panel[2],kokeniwaJpReadingNote))return [];
+  if(panel[3]){const a=elements(panel[3]);if(!is(panel[3],'p',{class:'practice-crosslink'})||a.length!==1||!plain(a[0],'a',{href:'/quiz/'+id+'/'})||txt(a[0])!=='Review the grammar quiz for this sentence →')return [];}
+  if(parser.starts.filter(t=>t.attrs.some(a=>a.name==='id'&&a.value===answerId)).length!==1||
+    parser.starts.filter(t=>t.attrs.some(a=>a.name==='data-reveal')).length!==1||
+    ['quiz','answer-panel'].some(c=>parser.starts.filter(t=>t.attrs.some(a=>a.name==='class'&&a.value.split(/\s+/).includes(c))).length!==1))return [];
+  const loc=node?.sourceCodeLocation,starts=parser.starts.filter(t=>t.name==='noscript'),ends=parser.ends.filter(t=>t.name==='noscript'),leaf=node.childNodes?.[0],leafLoc=leaf?.sourceCodeLocation;
+  if(!loc?.startTag||!loc?.endTag||starts.length!==2||ends.length!==2||node.childNodes?.length!==1||leaf?.nodeName!=='#text'||leaf.value!==kokeniwaJpQuizFallback||leafLoc?.startOffset!==loc.startTag.endOffset||leafLoc?.endOffset!==loc.endTag.startOffset||!literal(node,'<noscript>'+kokeniwaJpQuizFallback+'</noscript>'))return [];
+  const token=starts.find(t=>t.start===loc.startTag.startOffset&&t.end===loc.startTag.endOffset),end=ends.find(t=>t.start===loc.endTag.startOffset&&t.end===loc.endTag.endOffset);
+  return token&&token.attrs.length===0&&end?[{token,end,node}]:[];
+}
+
 // Exact fan-guide calculator's fixed user-visible JavaScript-off message.
 // The public renderer emits this single form and fallback in the calculator
 // section. Its complete literal form digest binds the reviewed shape,
@@ -315,7 +391,7 @@ function exactKokeniwaJpBadgeGridFallback(html:string,expected:string,body:any,p
 function exactKokeniwaHeadFontFallback(html: string, expected: string, head: any, parser: ScopeParser, quizFallbacks: QuizFallback[] = []): {token: Opening; node: any} | null {
   if (!/^https:\/\/(?:ja|en)\.kokeniwa\.net\/blog\/[a-z0-9_-]+\/$/.test(expected) &&
       !/^https:\/\/ja\.kokeniwa\.net\/fans\/[a-z0-9_-]+\/$/.test(expected) &&
-      ((!/^https:\/\/en\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected)&&!/^https:\/\/ja\.kokeniwa\.net\/quiz\/[1-9][0-9]*\/$/.test(expected))||quizFallbacks.length!==1)) return null;
+      ((!/^https:\/\/en\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected)&&!/^https:\/\/ja\.kokeniwa\.net\/quiz\/[1-9][0-9]*\/$/.test(expected)&&!/^https:\/\/ja\.kokeniwa\.net\/reading\/[1-9][0-9]*\/$/.test(expected))||quizFallbacks.length!==1)) return null;
   const starts = parser.starts.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.token===t));
   const ends = parser.ends.filter(t => t.name === 'noscript' && !quizFallbacks.some(q=>q.end===t));
   const nodes = head.childNodes?.filter((n: any) => n.tagName === 'noscript') ?? [];
@@ -387,7 +463,7 @@ function canonicalDocument(html: string, expected: string,
     // one canonical relation (one token, exact decoded absolute URL, literal
     // attributes rather than encoded spellings), no base/refresh/opaque
     // template contexts. HTML script contents are not start/end tags.
-    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser), ...exactKokeniwaJpQuizFallbacks(html,expected,body,parser), ...exactKokeniwaJpBadgeGridFallback(html,expected,body,parser)] : [];
+    const quizFallbacks = allowExpected === exactExpected ? [...exactKokeniwaEnQuizFallbacks(html, expected, body, parser), ...exactKokeniwaEnReadingFallbacks(html, expected, body, parser), ...exactKokeniwaJpQuizFallbacks(html,expected,body,parser), ...exactKokeniwaJpReadingFallbacks(html,expected,body,parser), ...exactKokeniwaJpBadgeGridFallback(html,expected,body,parser)] : [];
     const kokeniwaFont = allowExpected === exactExpected ? exactKokeniwaHeadFontFallback(html, expected, head, parser, quizFallbacks) : null;
     // The reviewed quiz exception is valid only with the existing exact head pair.
     if (quizFallbacks.length && !kokeniwaFont) return false;
