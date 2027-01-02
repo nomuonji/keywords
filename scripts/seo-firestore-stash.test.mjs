@@ -47,21 +47,33 @@ test('invalid or sensitive evidence never enters the stash', () => {
   assert.throws(() => validateRecords([record({ apiKey: 'anything' })]), /Sensitive/);
   assert.throws(() => validateRecords([record({ ledger: 'verified' })]));
 });
-test('a quota failure stops the canonical scan without retry', async () => {
+test('a quota failure stops the one site scan without retry or next-site read', async () => {
   const calls = [];
   await assert.rejects(collectSnapshot(async q => {
-    calls.push(q.status);
-    if (q.status === 'ready') throw Error('429');
-    return { items: [] };
-  }, [{ siteId: 'site', repo: 'owner/site' }], () => now), /429/);
-  assert.deepEqual(calls, ['proposed', 'ready']);
+    calls.push(q);
+    throw Error('429');
+  }, [{ siteId: 'site', repo: 'owner/site' },{siteId:'other',repo:'owner/other'}], () => now), /429/);
+  assert.deepEqual(calls, [{siteId:'site',repo:'owner/site'}]);
 });
-test('truncated and changing task lists cannot establish absence', async () => {
-  await assert.rejects(collectSnapshot(async () => ({ items: Array(100).fill({}) }),
-    [{ siteId: 'site', repo: 'owner/site' }]), /Incomplete/);
-  let rev = 0;
-  await assert.rejects(collectSnapshot(async () => ({ items: [task({ revision: ++rev })] }),
-    [{ siteId: 'site', repo: 'owner/site' }]), /changed/);
+test('all-status snapshot preserves the old complete ordering, refusal and alias rows',async()=>{
+  const statuses=['proposed','ready','issued','in_progress','completed','cancelled','superseded'];
+  const a=statuses.flatMap((status,i)=>[task({id:status+'-old',status,updatedAt:'2026-12-29T00:00:00Z'}),task({id:status+'-new',status,updatedAt:'2026-12-30T00:00:00Z',...(i===5?{history:[{event:'git_operation_refused'}],targetUrls:['https://old.pages.dev/article/'],gitOperationCheckpoint:{phase:'refused'}}:{})})]);
+  const oldResult=statuses.flatMap(status=>a.filter(t=>t.status===status).sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt)));
+  const calls=[];
+  const got=await collectSnapshot(async q=>{calls.push(q);return {items:[...a].sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt))};},[{siteId:'site',repo:'owner/site'}],()=>now);
+  assert.deepEqual(calls,[{siteId:'site',repo:'owner/site'}]);
+  assert.deepEqual(got,snapshot(oldResult));
+});
+test('truncated, unknown or changing task lists cannot establish absence', async () => {
+  const site=[{ siteId: 'site', repo: 'owner/site' }];
+  const rows=(count,status)=>Array.from({length:count},(_,i)=>task({id:'task-'+i,status}));
+  await assert.rejects(collectSnapshot(async () => ({ items: rows(100,'ready') }),site), /Incomplete/);
+  await assert.rejects(collectSnapshot(async () => ({ items: rows(700,'ready') }),site), /Incomplete/);
+  await assert.rejects(collectSnapshot(async () => ({ items: [task({status:'unknown'})] }),site), /identity/);
+  await assert.rejects(collectSnapshot(async () => ({ items: [task({status:undefined})] }),site), /identity/);
+  await assert.rejects(collectSnapshot(async () => ({ items: [task({repo:'other/site'})] }),site), /identity/);
+  await assert.rejects(collectSnapshot(async () => ({ items: [task(),task({revision:4})] }),site), /changed/);
+  await assert.rejects(collectSnapshot(async () => ({ items: [task(),task()] }),site), /changed/);
 });
 test('creation is only a review suggestion after complete search and proof', () => {
   assert.equal(plan([record()], snapshot(), [proof()], now)[0].action, 'review_create');
