@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {createEditorialTriage,finalDraftSample,samplePlainBody,canonicalKey} from '../packages/commands/src/editorial-public-triage.js';
-import {CLEF_SAMPLE_POLICY_V3,readerValueV3ExpandedBytes,v3FullFromNormalizedBody,editorialNativeRequest,packReaderValueV3} from '../packages/commands/src/editorial-sample-policy.js';
+import {CLEF_SAMPLE_POLICY_V3,clefV3InputTokenCeiling,readerValueV3ExpandedBytes,v3FullFromNormalizedBody,editorialNativeRequest,packReaderValueV3} from '../packages/commands/src/editorial-sample-policy.js';
 import {readEditorialRepairRouting} from '../packages/commands/src/editorial-repair-queue.js';
 import {createPublicScoreObservation,buildEditorialPortfolioReceipt,readEditorialPortfolioReceipt} from '../packages/commands/src/editorial-portfolio-receipt.js';
 import {runDraftWorklist} from './editorial-draft-worklist-cli.js';
@@ -14,7 +14,7 @@ const standard=finalDraftSample(url,origin,markup)!,whole=finalDraftSample(url,o
 assert.ok(standard&&whole);
 assert.equal(whole.fullSha,standard.fullSha);assert.equal(whole.fullSha,whole.excerptSha);assert.notEqual(whole.excerptSha,standard.excerptSha);
 assert.equal(v3FullFromNormalizedBody('a'.repeat(14729))?.length,14729);assert.equal(v3FullFromNormalizedBody('a'.repeat(14730)),null);
-assert.equal(v3FullFromNormalizedBody('あ'.repeat(4910)),null);assert.equal(v3FullFromNormalizedBody('valid  but not normalized'),null);
+assert.equal(v3FullFromNormalizedBody('あ'.repeat(4910)),'あ'.repeat(4910));assert.equal(v3FullFromNormalizedBody('😀'.repeat(11682)+'ab'),null);assert.equal(v3FullFromNormalizedBody('valid  but not normalized'),null);
 assert.equal(samplePlainBody('a'.repeat(200)+' password: abc',CLEF_SAMPLE_POLICY_V3),null);
 assert.equal(finalDraftSample(url,origin,markup.replace(url,origin+'/other/'),CLEF_SAMPLE_POLICY_V3),null);
 const groups=packReaderValueV3([{excerpt:'legacy'}, {excerpt:whole.excerpt,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3},{excerpt:'legacy other'}]);
@@ -24,11 +24,31 @@ const now=Date.now(),at=new Date(now).toISOString(),past=new Date(now-31*8640000
 const cfg=(date:Date,full=true)=>({freeOnly:'confirmed-free',tokenProvider:async()=> 'offline-mock',budgetDay:date.toISOString().slice(0,10),...(full?{ordinaryFullPolicy:true as const}:{})});
 const options={complete:true,queueRouting:{heldLookupComplete:true,releaseLookupComplete:true},reserveFullPolicyStorage:()=>true};
 const answer=(request:any,risk=.2,marker=true)=>({mode:'advisory',model:'@cf/cloudflare/clef-flash',advisoryOnly:true,cached:false,inputTokens:1000,estimatedNeurons:3.455,check:'editorial_quality_check',rubricVersion:'reader-value-v3',primaryRisk:'valueRisk',results:request.excerpts.map(()=>({valueRisk:risk,claimRisk:.1})),...(marker&&request.samplePolicyVersion?{samplePolicyVersion:request.samplePolicyVersion}:{})});
-function fixture(date:Date,render:(u:string)=>string,full=true,risk=.2,marker=true){
+function fixture(date:Date,render:(u:string)=>string,full=true,risk=.2,marker=true,inputTokens:number|null=1000){
  const requests:any[]=[],readUrls:string[]=[];
- const fetcher:typeof fetch=async(u,opts)=>{const address=String(u);if(address.startsWith(origin+'/')){readUrls.push(address);return new Response(render(address),{headers:{'content-type':'text/html'}});}const req=JSON.parse(String(opts?.body));requests.push(req);return new Response(JSON.stringify(answer(req,risk,marker)),{headers:{'content-type':'application/json'}});};
+ const fetcher:typeof fetch=async(u,opts)=>{const address=String(u);if(address.startsWith(origin+'/')){readUrls.push(address);return new Response(render(address),{headers:{'content-type':'text/html'}});}const req=JSON.parse(String(opts?.body));requests.push(req);return new Response(JSON.stringify({...answer(req,risk,marker),inputTokens,estimatedNeurons:inputTokens===null?0:inputTokens*3455/1_000_000}),{headers:{'content-type':'application/json'}});};
  return {run:createEditorialTriage(cfg(date,full),fetcher,()=>date),requests,readUrls};
 }
+// Long V3 still uses exactly one complete native request and the existing budget.
+const longBody='日本語の実用例。'.repeat(1500),longMarkup=html(url,longBody);
+const longSample=finalDraftSample(url,origin,longMarkup,CLEF_SAMPLE_POLICY_V3)!;
+assert.ok(longSample&&longSample.fullSha===longSample.excerptSha);
+assert.ok(readerValueV3ExpandedBytes([longSample.excerpt],CLEF_SAMPLE_POLICY_V3)!>16000);
+assert.deepEqual(packReaderValueV3([{excerpt:'legacy'},{excerpt:longSample.excerpt,samplePolicyVersion:CLEF_SAMPLE_POLICY_V3},{excerpt:'legacy other'}])?.map(g=>g.length),[1,1,1]);
+assert.equal(readerValueV3ExpandedBytes([longSample.excerpt,longSample.excerpt],CLEF_SAMPLE_POLICY_V3),null);
+assert.equal(readerValueV3ExpandedBytes([longSample.excerpt]),null);
+assert.equal(clefV3InputTokenCeiling(16000,16000),24576);assert.equal(clefV3InputTokenCeiling(16001,16000),12000);assert.equal(clefV3InputTokenCeiling(16000,16001),12000);
+assert.equal(readerValueV3ExpandedBytes(['😀'.repeat(11682)+'a'],CLEF_SAMPLE_POLICY_V3),48000);
+assert.equal(readerValueV3ExpandedBytes(['😀'.repeat(11682)+'ab'],CLEF_SAMPLE_POLICY_V3),null);
+assert.equal(samplePlainBody(longBody+' reader@example.com',CLEF_SAMPLE_POLICY_V3),null);
+const longGood=fixture(new Date(now),()=>longMarkup,true,.14,true,12000),longResult=await longGood.run(origin,[url],undefined,options);
+assert.equal(longGood.requests.length,1);assert.deepEqual(longGood.requests[0],editorialNativeRequest([longSample.excerpt],CLEF_SAMPLE_POLICY_V3));assert.equal(longResult.scored,1);assert.equal(longResult.visits?.[0].nativeSampleReceipt?.inputTokens,12000);
+for(const inputTokens of [12001,null]){
+ const x=fixture(new Date(now),()=>longMarkup,true,.14,true,inputTokens),r=await x.run(origin,[url],undefined,options);
+ assert.equal(x.requests.length,1);assert.equal(r.scored,0);assert.equal(r.visits?.[0].nativeSampleReceipt,undefined);assert.equal(r.visits?.[0].lastNativeAttempt?.samplePolicyVersion,CLEF_SAMPLE_POLICY_V3);
+ const retry=fixture(new Date(now+31*86400000),()=>longMarkup);await retry.run(origin,[url],r,options);assert.equal(retry.requests.length,0);
+}
+const oldShortMeter=fixture(new Date(now),()=>markup,true,.14,true,12001);assert.equal((await oldShortMeter.run(origin,[url],undefined,options)).scored,1);
 const f=fixture(new Date(now),()=>markup),obs=createPublicScoreObservation(canonicalKey,origin);
 const result=await f.run(origin,[url],undefined,{...options,onFreshPublicScore:obs.observe});
 assert.equal(result.scored,1);assert.equal(f.readUrls.length,1);assert.equal(f.requests.length,1);assert.deepEqual(f.requests[0],editorialNativeRequest([whole.excerpt],CLEF_SAMPLE_POLICY_V3));
@@ -198,6 +218,8 @@ const source={observedAt:at,excerptSha:oldRow.excerptSha,sourceFullSha:old.fullS
 const version={siteId:'site-example',taskId:'task-x',canonicalUrl:url,origin,revision:'b'.repeat(40),workerRun:'actual-run'};
 const task={id:version.taskId,siteId:version.siteId,repo:'nomuonji/example',targetUrls:[url],status:'in_progress',revision:2,completedAt:null,resultCommitSha:null,gitOperationCheckpoint:null,deliveryHandoff:{state:'none',headSha:null,baseSha:null,prNumber:null,prUrl:null,branch:null,handedOffAt:null},deploymentVerification:{status:'pending',checkedAt:null,deployedCommitSha:null},acceptanceChecks:[],history:[{event:'ready',actor:'worker',at},{event:'worker_claimed',actor:'worker',at,detail:'Claimed execution with ephemeral run actual-run; lease expires later.'}],executionClaim:{actor:'worker',runId:'actual-run',claimedAt:at,expiresAt:new Date(now+600000).toISOString()}};
 const input={version,source,normalReviewSource:oldRow,normalPriorAttempts:[],finalHtml:markup,nonSensitive:true,currentTask:task,expectedTaskRevision:2,workerActor:'worker'};
+const unsignedLong:any=runDraftWorklist('sample',{...input,finalHtml:longMarkup});assert.equal(unsignedLong.request,undefined);
+const signedLong:any=runDraftWorklist('sample',{...input,finalHtml:longMarkup,requestPublicReceipt:true});assert.ok(signedLong.request?.receiptContext);assert.equal(signedLong.request.excerpts[0],longSample.excerpt);
 const sample:any=runDraftWorklist('sample',input);
 assert.equal(sample.candidateSamplePolicyVersion,CLEF_SAMPLE_POLICY_V3);assert.equal(sample.fullSha,sample.excerptSha);assert.equal(sample.request.samplePolicyVersion,CLEF_SAMPLE_POLICY_V3);
 const response=answer(sample.request,.14);

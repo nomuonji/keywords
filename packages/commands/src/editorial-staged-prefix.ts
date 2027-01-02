@@ -1,4 +1,4 @@
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, packReaderValueV3, readerValueV3ExpandedBytes, editorialNativeRequest, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, packReaderValueV3, readerValueV3ExpandedBytes, editorialNativeRequest, clefEnvelopeBytes, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 import { MAX_ENCODED_PLANNING_DIGEST_BYTES } from './seo-planning-digest-capacity.js';
 
@@ -89,7 +89,7 @@ export async function runStagedNativePrefix<T extends {excerpt:string;samplePoli
     if(policy===null||group.some(s=>(knownSamplePolicy(s.samplePolicyVersion)===CLEF_SAMPLE_POLICY_V3)!==(policy===CLEF_SAMPLE_POLICY_V3)))return {prefix,reason:'invalid_stage'};
     const expanded=readerValueV3ExpandedBytes(group.map(s=>s.excerpt),policy);
     const workflow=Buffer.byteLength(JSON.stringify(editorialNativeRequest(group.map(s=>s.excerpt),policy)));
-    if(expanded===null||expanded>CLEF_EXPANDED_MAX_BYTES||workflow>16000)return {prefix,reason:'request_body_size'};
+    if(expanded===null||expanded>clefEnvelopeBytes(policy)||workflow>clefEnvelopeBytes(policy))return {prefix,reason:'request_body_size'};
     const result=await attempt(group,expanded,workflow);
     if(result.kind==='unattempted')return {prefix,reason:result.reason};
     if(result.kind==='attempted_failure'){markFailed(group,result);return {prefix,reason:result.reason};}
