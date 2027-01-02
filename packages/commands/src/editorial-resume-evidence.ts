@@ -1,4 +1,4 @@
-// A private, no-I/O verifier for ONE previously settled, unstarted editorial run.
+// Private, no-I/O verifier for fully settled, unstarted same-Task editorial runs.
 // The caller is the existing authorized worker/coordinator, not arbitrary stdin.
 // Raw envelopes are evidence captured from that caller's actual connector calls;
 // this calculator does not authenticate connector responses from pasted JSON.
@@ -17,13 +17,16 @@ type SourceIdentity={siteId:string;repository:string;canonicalUrl:string;origin:
  publicFullSha:string;publicExcerptSha:string;publicSamplePolicyVersion?:typeof CLEF_SAMPLE_POLICY_V3;bodyExtractorVersion:string|null;publicSourceConfirmed:true};
 type OwnerScope={snapshot:any;knownOwnedPaths:readonly string[];ownershipScopeInspected:true;pathAndIdentityProofComplete:true;
  registryConfirmed:true;noConflictingRefOrPr:true;exactCurrentInventoryObserved:true};
+type ResumePreflightLive={ready:Envelope;source:SourceIdentity;sourceReceivedAt:string;ownerScope:OwnerScope;
+ publicArtifact:{url:string;status:number;contentType:string;xRobots:string|null;rawHtml:string;rawSha:string;receivedAt:string;inventoryCanonicalMatch:true};
+ optimization:Envelope;actualAuthorizedRunner:string;noPriorDenialOrUncertainWrite:true;newValueEvidence:string;independentQaConfirmed:true};
+// Reuse the actual previous live preflight and its successful claim/failed
+// attempts/ready release. Immutable source identity is shared, not duplicated.
+type SettledCycle=Omit<ResumePreflightLive,'source'>&{claim:Envelope;attempts:readonly Attempt[];release?:Envelope};
 export type TrustedResumeEvidence={
- historical:{initialReady:Envelope;claim:Envelope;attempts:readonly Attempt[];release?:Envelope;source:SourceIdentity;ownerScope:OwnerScope};
- live:{ready:Envelope;claim:Envelope;attempts:readonly Attempt[];source:SourceIdentity;sourceReceivedAt:string;ownerScope:OwnerScope;
-  publicArtifact:{url:string;status:number;contentType:string;xRobots:string|null;rawHtml:string;rawSha:string;receivedAt:string;inventoryCanonicalMatch:true};
-  optimization:Envelope;
-  actualAuthorizedRunner:string;noPriorDenialOrUncertainWrite:true;newValueEvidence:string;
-  independentQaConfirmed:true;candidate:{version:any;rawArtifactSha:string;sourcePath:string;sourceBytes:string;artifactConfirmedFromSource:true;native?:Envelope}};
+ historical:{initialReady:Envelope;claim:Envelope;attempts:readonly Attempt[];release?:Envelope;source:SourceIdentity;ownerScope:OwnerScope;settledCycles?:readonly SettledCycle[]};
+ live:ResumePreflightLive&{claim:Envelope;attempts:readonly Attempt[];
+  candidate:{version:any;rawArtifactSha:string;sourcePath:string;sourceBytes:string;artifactConfirmedFromSource:true;native?:Envelope}};
 };
 const isObj=(x:any)=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const exact=(x:any,ks:string[])=>isObj(x)&&Object.keys(x).length===ks.length&&ks.every(k=>Object.hasOwn(x,k));
@@ -169,8 +172,8 @@ function checkCas(before:any,e:Envelope,lower:number,now:number,allowReady:boole
          iso(t.executionClaim.expiresAt)-iso(t.executionClaim.heartbeatAt)!==iso(c.expiresAt)-iso(c.heartbeatAt))return null;
  return t;
 }
-type Replay=(input:any,at:number,priorClaimCount:0|1)=>{proof:any;record:any}|null;
-function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:number,now:number,prior:any[],replay:Replay,priorClaimCount:0|1,allowReady:boolean) {
+type Replay=(input:any,at:number,priorClaimCount:number)=>{proof:any;record:any}|null;
+function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:number,now:number,prior:any[],replay:Replay,priorClaimCount:number,allowReady:boolean) {
  if(!Array.isArray(attempts)||attempts.length+prior.length>64)return null;
  let t=before,lower=previousAt;const attemptsOut=[...prior];
  for(const [index,a] of attempts.entries()){
@@ -204,7 +207,8 @@ function validateAttempts(before:any,attempts:readonly Attempt[],previousAt:numb
  }
  return {task:t,prior:attemptsOut,last:lower};
 }
-function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now:number){
+type VerifiedHistory={settled:any;settledAt:number;priorRuns:Set<string>;historical:NonNullable<ReturnType<typeof validateAttempts>>;oldSource:any;oldRow:any;sourceRevisions:Set<string>};
+function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now:number):VerifiedHistory|null{
  try{
  const s=h?.source,ready=receipt(h?.initialReady,now);
  if(!h||!ready||!isObj(h.initialReady.request)||!['siteId','repo','targetUrls','articleIds','taskType','acceptanceChecks','dedupeKey','createdBy','title','rationale','evidence','priority'].every(k=>Object.hasOwn(h.initialReady.request,k)&&equal(h.initialReady.request[k],ready[k]))||Object.hasOwn(h.initialReady.request,'id')&&h.initialReady.request.id!==ready.id||ready.status!=='ready'||ready.executionClaim!==null||!emptyDelivery(ready)||!noRefusal(ready)||
@@ -214,7 +218,7 @@ function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now
     !Array.isArray(h.attempts)||h.attempts.length===0)return null;
  let priorClaim=checkClaim(ready,h.claim,iso(h.initialReady.receivedAt),now);
  if(!priorClaim)return null;
- const historical=validateAttempts(priorClaim,h.attempts,iso(h.claim.receivedAt),now,[],replay,0,!h.release);
+ let historical=validateAttempts(priorClaim,h.attempts,iso(h.claim.receivedAt),now,[],replay,0,!h.release);
  if(!historical)return null;
  let settled=historical.task,settledAt=historical.last;
  if(h.release){settled=checkCas(settled,h.release,settledAt,now,true,true);settledAt=iso(h.release.receivedAt);}
@@ -224,7 +228,35 @@ function verifiedHistory(h:TrustedResumeEvidence['historical'],replay:Replay,now
  const oldSource=h.attempts[0].sampleInput.source,oldRow=h.attempts[0].sampleInput.normalReviewSource;
  if(oldSource?.sourceRevision!==s.baseSha||oldRow?.url!==s.canonicalUrl||
     !h.attempts.every(a=>equal(a.sampleInput.source,oldSource)&&equal(a.sampleInput.normalReviewSource,oldRow)))return null;
- return {settled,settledAt,priorClaim,historical,oldSource,oldRow};
+ const priorRuns=new Set<string>([priorClaim.executionClaim.runId]),sourceRevisions=new Set<string>();
+ for(const a of h.attempts)sourceRevisions.add(a.sampleInput.version.revision);
+ const cycles=h.settledCycles??[];
+ if(!Array.isArray(cycles)||cycles.length>63)return null;
+ // Each older cycle was the ordinary previous live preflight. Recheck it
+ // at its actual timestamps, and replay only its genuine distinct misses.
+ for(const [i,cycle] of cycles.entries()){
+   if(!exact(cycle,['ready','sourceReceivedAt','ownerScope','publicArtifact','optimization','actualAuthorizedRunner','noPriorDenialOrUncertainWrite',
+      'newValueEvidence','independentQaConfirmed','claim','attempts',...(Object.hasOwn(cycle??{},'release')?['release']:[])])||
+      !Array.isArray(cycle.attempts)||!cycle.attempts.length)return null;
+   const history={settled,settledAt,priorRuns,historical,oldSource,oldRow,sourceRevisions};
+   const preflight=currentReadyForHistory(s,history,{...cycle,source:s},now);
+   if(!preflight)return null;
+   const c=checkClaim(preflight.currentReady,cycle.claim,preflight.readyTime,now);
+   if(!c||iso(c.executionClaim.claimedAt)-preflight.earliest>CURRENT_PREFLIGHT_MAX_MS||
+      priorRuns.has(c.executionClaim.runId)||c.executionClaim.actor!==cycle.actualAuthorizedRunner)return null;
+   const next=validateAttempts(c,cycle.attempts,iso(cycle.claim.receivedAt),now,historical.prior,replay,i+1,!cycle.release);
+   if(!next)return null;
+   settled=next.task;settledAt=next.last;
+   if(cycle.release){settled=checkCas(settled,cycle.release,settledAt,now,true,true);settledAt=iso(cycle.release.receivedAt);}
+   if(!settled||settled.status!=='ready'||settled.executionClaim!==null)return null;
+   for(const a of cycle.attempts){
+     if(!equal(a.sampleInput.source,oldSource)||!equal(a.sampleInput.normalReviewSource,oldRow)||
+        sourceRevisions.has(a.sampleInput.version.revision))return null;
+     sourceRevisions.add(a.sampleInput.version.revision);
+   }
+   historical=next;priorRuns.add(c.executionClaim.runId);
+ }
+ return {settled,settledAt,priorRuns,historical,oldSource,oldRow,sourceRevisions};
  }catch{return null;}
 }
 export function verifyHistoricalResumeEvidence(h:TrustedResumeEvidence['historical'],replay:Replay):boolean{return verifiedHistory(h,replay,Date.now())!==null;}
@@ -250,10 +282,8 @@ function indexableResumeDocument(document:any):boolean {
 const exactOptTarget=(target:any,source:SourceIdentity)=>typeof target==='string'&&publicArticleUrl(target,source.origin)===target&&
  (target===source.canonicalUrl||target.replace(/\/$/,'')===source.canonicalUrl.replace(/\/$/,''));
 
-type ResumePreflightLive=Omit<TrustedResumeEvidence['live'],'claim'|'attempts'|'candidate'>;
-function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePreflightLive,replay:Replay,now:number){
+function currentReadyForHistory(s:SourceIdentity,history:VerifiedHistory,l:ResumePreflightLive,now:number){
  try{
- const s=h?.source,history=verifiedHistory(h,replay,now);
  if(!history||!l||!equal(s,l.source))return null;
  const {settled,settledAt}=history;
  const currentReady=receipt(l.ready,now),readyTime=iso(l.ready?.receivedAt),p=l.publicArtifact,
@@ -282,6 +312,10 @@ function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePref
 
  }catch{return null;}
 }
+function verifiedCurrentReady(h:TrustedResumeEvidence['historical'],l:ResumePreflightLive,replay:Replay,now:number){
+ const history=verifiedHistory(h,replay,now);
+ return history?currentReadyForHistory(h.source,history,l,now):null;
+}
 export function verifyResumePreflight(h:TrustedResumeEvidence['historical'],l:ResumePreflightLive,replay:Replay):boolean{
  const now=Date.now(),p=verifiedCurrentReady(h,l,replay,now);return !!p&&now-p.earliest<=CURRENT_PREFLIGHT_MAX_MS;
 }
@@ -289,10 +323,10 @@ export function checkResumedEditingBinding(e:TrustedResumeEvidence,input:any,rep
  try{
  const now=Date.now(),h=e?.historical,l=e?.live,s=h?.source,preflight=verifiedCurrentReady(h,l,replay,now);
  if(!preflight)return false;
- const {history,currentReady,readyTime,earliest}=preflight,{priorClaim,historical,oldSource,oldRow}=history;
+ const {history,currentReady,readyTime,earliest}=preflight,{priorRuns,historical,oldSource,oldRow,sourceRevisions}=history;
  const activeClaim=checkClaim(currentReady,l.claim,readyTime,now);
- if(!activeClaim||iso(activeClaim.executionClaim.claimedAt)-earliest>CURRENT_PREFLIGHT_MAX_MS||activeClaim.executionClaim.runId===priorClaim.executionClaim.runId||activeClaim.executionClaim.actor!==l.actualAuthorizedRunner)return false;
- const active=validateAttempts(activeClaim,l.attempts,iso(l.claim.receivedAt),now,historical.prior,replay,1,false);
+ if(!activeClaim||iso(activeClaim.executionClaim.claimedAt)-earliest>CURRENT_PREFLIGHT_MAX_MS||priorRuns.has(activeClaim.executionClaim.runId)||activeClaim.executionClaim.actor!==l.actualAuthorizedRunner)return false;
+ const active=validateAttempts(activeClaim,l.attempts,iso(l.claim.receivedAt),now,historical.prior,replay,priorRuns.size,false);
  if(!active||active.prior.length>=64||active.task.status!=='in_progress'||iso(active.task.executionClaim.expiresAt)<=now||
     !equal(input?.currentTask,active.task)||input.expectedTaskRevision!==active.task.revision||input.workerActor!==l.actualAuthorizedRunner||
     !equal(input.normalPriorAttempts,active.prior)||!equal(input.source,oldSource)||!equal(input.normalReviewSource,oldRow)||
@@ -301,7 +335,7 @@ export function checkResumedEditingBinding(e:TrustedResumeEvidence,input:any,rep
     input.version.workerRun!==active.task.executionClaim.runId||input.version.revision===s.blobSha||!equal(input.version,l.candidate?.version)||l.candidate.sourcePath!==s.path||
     !hex(l.candidate.rawArtifactSha)||l.candidate.artifactConfirmedFromSource!==true||typeof l.candidate.sourceBytes!=='string'||gitBlob(l.candidate.sourceBytes)!==input.version.revision||typeof (input.basis==='source_text'?input.finalText:input.finalHtml)!=='string'||
     digest(input.basis==='source_text'?input.finalText:input.finalHtml)!==l.candidate.rawArtifactSha||
-    h.attempts.concat(l.attempts).some(a=>a.sampleInput.version.revision===input.version.revision))return false;
+    sourceRevisions.has(input.version.revision)||l.attempts.some(a=>a.sampleInput.version.revision===input.version.revision))return false;
  return true;
  }catch{return false;}
 }

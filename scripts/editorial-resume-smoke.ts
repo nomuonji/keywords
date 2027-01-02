@@ -1,6 +1,7 @@
 // Synthetic-only, no connectors, no private article/Task/evidence, no I/O writes.
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash,generateKeyPairSync,sign} from 'node:crypto';
+import {PUBLIC_CLEF_RECEIPT_VERSION,PUBLIC_CLEF_RECEIPT_ISSUER,PUBLIC_CLEF_MODEL,PUBLIC_CLEF_RUBRIC,PUBLIC_CLEF_KEYS_ENV,signedPublicCanonicalJson,signedProviderPayload,signedPublicSha} from '../packages/commands/src/editorial-signed-public-observation.js';
 import {runDraftWorklist,runResumedDraftWorklist,preflightResumedDraftWorklist} from './editorial-draft-worklist-cli.js';
 import {replayArchivedOrdinaryUnmet,currentResumedEditingSample,editingWorkReceipt} from '../packages/commands/src/editorial-draft-worklist.js';
 import {verifyHistoricalResumeEvidence,ownedScope} from '../packages/commands/src/editorial-resume-evidence.js';
@@ -35,8 +36,8 @@ const inputFor=(task:any,body:string,prior:any[])=>{
 };
 const body=(n:number)=>('Synthetic distinct candidate number '+n+' for local tests only. ').repeat(100).trim();
 const nativeResponse=(request:any,valueRisk:number)=>({mode:'advisory',model:'@cf/cloudflare/clef-flash',advisoryOnly:true,cached:false,inputTokens:100,estimatedNeurons:100*3455/1000000,check:'editorial_quality_check',rubricVersion:'reader-value-v3',primaryRisk:'valueRisk',...(request.samplePolicyVersion?{samplePolicyVersion:request.samplePolicyVersion}:{}),results:[{valueRisk,claimRisk:.1}]});
-const missed=(input:any,output:any,offset:number,ready:boolean)=>{
- const response=nativeResponse(output.request,.27),native=env(output.request,response,ts(offset)),recordInput={...input,request:output.request,response};
+const missed=(input:any,output:any,offset:number,ready:boolean,response:any=nativeResponse(output.request,.27))=>{
+ const native=env(output.request,response,ts(offset)),recordInput={...input,request:output.request,response};
  const old=input.currentTask,event={actor,event:'editorial_review_unmet',detail:'Synthetic unmet receipt only'},at=ts(offset+1000);
  const {auditRunId:_claimAudit,recoveryRequired:_recovery,runId:_priorAudit,...durable}=old;
  const t={...durable,runId:'fixture-update-audit-'+offset,revision:old.revision+1,status:ready?'ready':'in_progress',updatedAt:at,
@@ -101,7 +102,7 @@ const own={taskId:id,status:'ready',targetUrls:[url],articleIds:[articleId],targ
  }
 
 const archive:any={initialReady:create,claim:oldClaim,attempts:[oldAttempt],source,ownerScope:scope([],-910000)};
-const replay=(i:any,at:number,n:0|1)=>replayArchivedOrdinaryUnmet(i,at,n,verifyGeneratedPage);
+const replay=(i:any,at:number,n:number)=>replayArchivedOrdinaryUnmet(i,at,n,verifyGeneratedPage);
 assert.equal(verifyHistoricalResumeEvidence(archive,replay),true);
 const archiveActive=missed(first.input,oldSample,-880000,false);
 archiveActive.cas.request.status='in_progress';
@@ -154,6 +155,86 @@ const baseEvidence:any={historical:archive,live:{ready:env({id},oldSettled,ts(-4
 assert.equal(preflightResumedDraftWorklist(archive,baseEvidence.live).state,'resume_claim_proposal_only');
 assert.equal(preflightResumedDraftWorklist(archive,{...baseEvidence.live,sourceReceivedAt:ts(-900000)}).state,'needs_rewrite_or_review');
 const resumed:any=runResumedDraftWorklist('sample',next.input,baseEvidence);assert.ok(resumed.request);
+
+// Two released formal signed misses, then a genuinely different third run.
+// Reuse previous live preflight as archived cycle; no new provider or Task writes.
+{
+ const {privateKey,publicKey}=generateKeyPairSync('ed25519'),keyBytes=publicKey.export({format:'der',type:'spki'}),keyId=signedPublicSha(keyBytes);
+ const priorEnv=process.env[PUBLIC_CLEF_KEYS_ENV];
+ process.env[PUBLIC_CLEF_KEYS_ENV]=JSON.stringify({[keyId]:keyBytes.toString('base64')});
+ try{
+  const actual=(task:any,n:number,prior:any[])=>{
+   const x=inputFor(task,body(n),prior),i=x.input;
+   const finalHtml='<!doctype html><html><head><link rel="canonical" href="'+url+'"></head><body><article><p>'+body(n)+'</p></article></body></html>';
+   delete i.finalText;delete i.sourceProof;
+   Object.assign(i,{basis:'rendered_html',finalHtml,requestPublicReceipt:true});
+   return {...x,candidate:{...x.candidate,rawArtifactSha:sha(finalHtml)}};
+  };
+  const signedResponse=(sample:any,risk:number,offset:number)=>{
+   const r=sample.request,policy=sample.candidateSamplePolicyVersion,base=nativeResponse(r,risk),ctx=r.receiptContext;
+   assert.ok(ctx&&policy==='full-article-if-fits-v3');
+   const identity={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
+    samplePolicyVersion:policy,siteId:ctx.siteId,repository:ctx.repository,canonicalUrl:ctx.canonicalUrl,fullSha:sample.fullSha,excerptSha:sample.excerptSha,bodyExtractorVersion:ctx.bodyExtractorVersion};
+   const standard={nonSensitive:true,excerpts:r.excerpts,samplePolicyVersion:policy};
+   const payload={...identity,receiptId:signedPublicSha(signedPublicCanonicalJson(identity)),scoredAt:ts(offset-1),cached:false,inputTokens:base.inputTokens,estimatedNeurons:base.estimatedNeurons,valueRisk:risk,claimRisk:.1,
+    standardRequestSha:signedPublicSha(JSON.stringify(standard)),standardResponseSha:signedPublicSha(JSON.stringify(base)),providerRequestSha:signedPublicSha(JSON.stringify(signedProviderPayload(standard.excerpts))),
+    providerResponseJsonSha:sha('synthetic result'),portalArgumentsSha:sha(JSON.stringify(r))};
+   return {...base,publicReceipt:{payload,keyId,signature:sign(null,Buffer.from(signedPublicCanonicalJson(payload)),privateKey).toString('base64url')}};
+  };
+  const signedFirst=actual(oldClaim.rawResponse.structuredContent,101,[]),fSample:any=runDraftWorklist('sample',signedFirst.input);
+  const fMiss=missed(signedFirst.input,fSample,-880000,true,signedResponse(fSample,.27,-880000));
+  assert.deepEqual(runDraftWorklist('record',fMiss.recordInput),fMiss.recordOutput);
+  const fArchive={...archive,attempts:[fMiss]},fReady=fMiss.cas.rawResponse.structuredContent;
+  const journal=(x:any)=>({fullSha:x.sampleOutput.fullSha,excerptSha:x.sampleOutput.excerptSha,request:x.native.request,response:x.native.rawResponse.structuredContent});
+  const fPrior=[journal(fMiss)];
+  // Use fresh claim windows for two independent historical submissions. The
+  // first original lease may still have had time left when explicitly released.
+  const sClaim=claim(fReady,'fixture-second-signed-run',-45000),sEdit=actual(sClaim.rawResponse.structuredContent,102,fPrior);
+  const sLive={...baseEvidence.live,ready:env({id},fReady,ts(-46000)),claim:sClaim,candidate:sEdit.candidate};
+  const sEvidence={historical:fArchive,live:sLive};
+  const sSample:any=runResumedDraftWorklist('sample',sEdit.input,sEvidence);assert.ok(sSample.request);
+  const sMiss=missed(sEdit.input,sSample,-40000,true,signedResponse(sSample,.27,-40000));
+  const sReady=sMiss.cas.rawResponse.structuredContent;
+  const {source:_source,candidate:_candidate,...previousLive}=sLive;
+  const chain={...fArchive,settledCycles:[{...previousLive,attempts:[sMiss]}]};
+  assert.equal(verifyHistoricalResumeEvidence(chain,replay),true);
+  const tClaim=claim(sReady,'fixture-third-signed-run',-15000),tEdit=actual(tClaim.rawResponse.structuredContent,103,[...fPrior,journal(sMiss)]);
+  const tLive={...baseEvidence.live,ready:env({id},sReady,ts(-16000)),claim:tClaim,sourceReceivedAt:ts(-19000),ownerScope:scope([own],-18000),
+   publicArtifact:{...baseEvidence.live.publicArtifact,receivedAt:ts(-18500)},optimization:{...baseEvidence.live.optimization,receivedAt:ts(-17500)},candidate:tEdit.candidate};
+  const tEvidence={historical:chain,live:tLive};
+  assert.equal(preflightResumedDraftWorklist(chain,tLive).state,'resume_claim_proposal_only');
+  const tSample:any=runResumedDraftWorklist('sample',tEdit.input,tEvidence);assert.ok(tSample.request);
+  const tResponse=signedResponse(tSample,.149,-10000),tRecord={...tEdit.input,request:tSample.request,response:tResponse};
+  tEvidence.live.candidate={...tEdit.candidate,native:env(tSample.request,tResponse,ts(-10000))};
+  assert.equal((runResumedDraftWorklist('record',tRecord,tEvidence) as any).state,'editorial_pass_pending_release');
+  assert.equal((runResumedDraftWorklist('dispatch',tRecord,tEvidence) as any).state,'resume_release_proposal_only');
+  const passNote=await prepareResumedPassHistory({reviewInput:tRecord,evidence:tEvidence});
+  assert.equal(passNote.appendHistory.event,'draft_editorial_pass_pending_release');
+  const start=await prepareResumedDirectReceipt({task:tEdit.input.currentTask,claimRunId:tClaim.request.runId,stage:'started',reviewInput:tRecord,evidence:tEvidence,stageProofs:[],
+    observed:{noPriorDenialOrUncertainWrite:true,baseSha,paths:[path],transport:'prepared',verifiedCandidateBlobSha:tEdit.input.version.revision,note:'Multi-cycle synthetic pre-Git start proof only'}});
+  assert.equal(start.gitOperationCheckpoint.phase,'started');
+  assert.equal(start.gitOperationCheckpoint.headSha,null);
+  const repeat=actual(tClaim.rawResponse.structuredContent,101,[...fPrior,journal(sMiss)]);
+  assert.equal((runResumedDraftWorklist('sample',repeat.input,{...tEvidence,live:{...tEvidence.live,candidate:repeat.candidate}}) as any).request,undefined);
+  for(const change of [
+    (x:any)=>x.historical.settledCycles=[],
+    (x:any)=>delete x.historical.settledCycles[0].claim.receivedAt,
+    (x:any)=>x.historical.settledCycles[0].claim.request.runId=oldClaim.request.runId,
+    (x:any)=>x.historical.settledCycles[0].ownerScope.snapshot.rows[0].recordedRefusal=true,
+    (x:any)=>{const a=x.historical.settledCycles[0].attempts[0];a.cas.rawResponse.structuredContent.gitOperationCheckpoint={phase:'started'};sync(a.cas);},
+    (x:any)=>{const a=x.historical.settledCycles[0].attempts[0];a.native.rawResponse.structuredContent.publicReceipt.signature='A'.repeat(86);sync(a.native);},
+    (x:any)=>x.historical.settledCycles[0].attempts[0].native.receivedAt=ts(-880000),
+    (x:any)=>x.historical.settledCycles.push(x.historical.settledCycles[0]),
+    (x:any)=>x.live.candidate.sourceBytes+='tampered',
+  ]){
+   const bad=structuredClone(tEvidence);change(bad);
+   assert.equal((runResumedDraftWorklist('sample',tEdit.input,bad) as any).request,undefined);
+  }
+  console.log('Two genuinely settled signed misses -> third distinct formal pass proposal; no replay, missing receipt, refusal, CP, owner or chronology relaxation.');
+ }finally{
+  if(priorEnv===undefined)delete process.env[PUBLIC_CLEF_KEYS_ENV];else process.env[PUBLIC_CLEF_KEYS_ENV]=priorEnv;
+ }
+}
 const unchanged=inputFor(newClaim.rawResponse.structuredContent,original,[lastPrior]),unchangedEvidence=structuredClone(baseEvidence);unchangedEvidence.live.candidate=unchanged.candidate;
 assert.equal((runResumedDraftWorklist('sample',unchanged.input,unchangedEvidence) as any).request,undefined);
 assert.equal((runDraftWorklist('sample',next.input) as any).request,undefined); // old single-claim gate unchanged

@@ -44,7 +44,7 @@ This deliberately trades a few additional **ordinary** complete Task/PR cycles f
 Do not invoke the new/fresh CLI builder with `authorizedFreshDirectTask:true`
 for a prior claimed Task. The separate in-process function
 `prepareResumedDirectReceipt` is for the narrow verified settled editorial
-resume described in [the editing worklist](editorial-draft-worklist.md#explicit-same-task-resume-private-caller-only-one-settled-run).
+resume described in [the editing worklist](editorial-draft-worklist.md#explicit-same-task-resume-private-caller-only-settled-runs).
 This is still an unsigned argument preview, with no new server contract,
 permissions, writes, authentication, scheduling, or queue release authority.
 
