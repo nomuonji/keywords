@@ -2150,7 +2150,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  const oldV1=finalDraftSample(site+'/docs/legacy-fixture/',site,html)!,oldV2=finalDraftSample(site+'/docs/legacy-fixture/',site,html,v2)!;
  assert.equal(oldV1.fullSha,c.oldFullSha);assert.equal(oldV1.excerptSha,c.oldExcerptSha);assert.equal(oldV2.fullSha,oldV1.fullSha);
  assert.equal(requiredPublicExtractorVersion(c.url),marker);assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
- const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg===seg.toLowerCase()?seg.toUpperCase():seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
+ const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
  for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://outside.invalid'),site+'/docs/technology/General/unwitnessed/',site+'/docs/etc/General/unwitnessed/',site+'/docs/lifestyle/Language/eigo/unwitnessed/'])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
@@ -2204,7 +2204,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(bytes.length,c.rawBytes);assert.equal(sha(bytes),c.rawSha256);
   assert.equal(requiredPublicExtractorVersion(c.url),marker);
   assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
-  const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
+  const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg===seg.toLowerCase()?seg.toUpperCase():seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
   for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://other.antonbase.com'),site+'/docs/technology/Construction/unwitnessed/',site+'/docs/legal-accounting/Legal/chizai/unwitnessed/'])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
   const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
