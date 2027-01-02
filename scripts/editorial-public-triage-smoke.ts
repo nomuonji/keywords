@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { parse } from 'parse5';
 import { exactScopeCanonical, legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
+import { signedOrdinaryRequest } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { signedPublicHtmlIdentity } from '../packages/commands/src/editorial-signed-public-render.js';
 import {createEditorialTriage,createWorkflowTokenProvider,publicArticleUrl,publicExcerpt,finalDraftSample,samplePlainBody,selectPages,articleRoute,canonicalKey,scanLimit,adaptiveScanLimit,rotateSites,selectEligible,prioritizeRecentReleases,editorialBudgetDay,canSpendEditorialBudget,claimEditorialBudgetDay} from '../packages/commands/src/editorial-public-triage.js';
 import {requiredPublicExtractorVersion,readEditorialRepairRouting,prepareEditorialQueueEvidence,CLEF_REPAIR_RUBRIC} from '../packages/commands/src/editorial-repair-queue.js';
@@ -2794,6 +2795,12 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  const sample=finalDraftSample(f.url,site,html,v3);
  assert.ok(sample);assert.equal(sample.excerpt,full);assert.equal(sample.fullSha,sha(full));assert.equal(sample.fullSha,f.expectedFullSha);
  assert.equal(sample.excerptSha,sample.fullSha);assert.equal(Buffer.byteLength(full),f.expectedFullBytes);
+ assert.equal(sample.bodyExtractorVersion,'qualification-doc-body-v1');
+ const scope={siteId:'wiki-shikaku-wiki',repository:'nomuonji/shikaku-wiki',canonicalUrl:f.url,bodyExtractorVersion:sample.bodyExtractorVersion!};
+ assert.equal(signedOrdinaryRequest(scope,sample,v3)?.receiptContext.bodyExtractorVersion,'qualification-doc-body-v1');
+ assert.equal(signedOrdinaryRequest({...scope,bodyExtractorVersion:null},sample,v3),null);
+ assert.equal(signedOrdinaryRequest({...scope,bodyExtractorVersion:'wrong-v1'},sample,v3),null);
+ assert.ok(!Object.hasOwn(finalDraftSample(f.url,site,html)!, 'bodyExtractorVersion'));
  // Styling is not a new reading version: identical full body and hash
  // even if the same cells are left at default alignment.
  const noAlign=html.replaceAll(' style="text-align:right"','');

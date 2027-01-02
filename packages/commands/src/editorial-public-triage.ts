@@ -1412,7 +1412,10 @@ const fullCanonical=(html:string,url:string)=>{
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
   if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!fullCanonical(html,canonicalUrl))return null;
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
-  return body?{...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex')}:null;
+  if(!body)return null;
+  // Bind the V3 extractor identity to the successful rendered sample, not to a caller's fallback.
+  return {...body,excerptSha:createHash('sha256').update(body.excerpt).digest('hex'),
+    ...(policy===CLEF_SAMPLE_POLICY_V3?{bodyExtractorVersion:requiredPublicExtractorVersion(canonicalUrl)??null}:{})};
 }
 async function readBoundedBytes(res:Response):Promise<Buffer> {
   if(Number(res.headers.get('content-length')||0)>MAX_RESPONSE_BYTES||!res.body)throw Error('body_unavailable');
