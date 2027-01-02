@@ -94,11 +94,22 @@ export async function collectSnapshot(readList, sites, clock = () => new Date())
   const tasks = new Map(), complete = [];
   for (const site of sites) {
     if (!site.siteId || !site.repo) fail('Invalid site');
+    const page = await readList({ siteId: site.siteId, repo:site.repo });
+    if (!Array.isArray(page?.items) || page.items.length >= statuses.length * 100) fail('Incomplete task list');
+    const byStatus = new Map(statuses.map(status=>[status,[]]));
+    const seen = new Set();
+    for (const task of page.items) {
+      if (task.siteId !== site.siteId || task.repo !== site.repo || !task.id || !byStatus.has(task.status)) fail('Task identity mismatch');
+      if (seen.has(task.id)) fail('Task changed during scan');
+      seen.add(task.id);
+      byStatus.get(task.status).push(task);
+    }
+    // Preserve the old status group order and each group's descending
+    // updatedAt ordering. The reader already sorted the whole site by updatedAt.
     for (const status of statuses) {
-      const page = await readList({ siteId: site.siteId, status, limit: 100 });
-      if (!Array.isArray(page?.items) || page.items.length >= 100) fail('Incomplete task list');
-      for (const task of page.items) {
-        if (task.siteId !== site.siteId || task.repo !== site.repo || !task.id) fail('Task identity mismatch');
+      const rows=byStatus.get(status);
+      if (rows.length >= 100) fail('Incomplete task list');
+      for (const task of rows) {
         const previous = tasks.get(task.id);
         if (previous && (previous.revision !== task.revision || previous.status !== task.status)) fail('Task changed during scan');
         tasks.set(task.id, task);
