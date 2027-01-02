@@ -2704,6 +2704,62 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
 
 
 
+// JA public translation exercises #1/#102/#105, exact default renderer
+// article and main siblings. Admit only the existing literal no-JS display of
+// the same answer; V1/current observation and V3 complete body are identical.
+{
+ const o='https://ja.kokeniwa.net',href='https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@500;800&amp;display=swap';
+ const font='<link rel="stylesheet" href="'+href+'" media="print" onload="this.media=\'all\'">\n<noscript><link rel="stylesheet" href="'+href+'"></noscript>';
+ const fixtures=JSON.parse(readFileSync(new URL('./fixtures/kokeniwa-ja-reading-public.json',import.meta.url),'utf8')) as {id:number;sha:string;source:string;publicHtmlSHA256:string;body:string}[];
+ for(const f of fixtures){
+  const u=f.source,panel='answer-'+f.id,make=(body=f.body,url=u,head=font,root='<html lang="en">',outer='<body class="site-inner" data-section="reading"><main tabindex="-1" id="main" class="container">',og='<meta property="og:type" content="website">')=>
+   '<!doctype html>'+root+'<head><link rel="canonical" href="'+url+'">'+og+head+'</head>'+outer+body+'</main></body></html>';
+  const html=make(),a=finalDraftSample(u,o,html),b=finalDraftSample(u,o,html,'full-article-if-fits-v3');
+  assert.ok(a&&b);assert.equal(a.fullSha,f.sha);assert.equal(b.fullSha,f.sha);assert.equal(b.excerptSha,f.sha);assert.equal(a.excerpt,b.excerpt);
+  assert.equal(b.bodyExtractorVersion,null);assert.equal(exactScopeCanonical(html,u),true);assert.equal(signedPublicHtmlIdentity(html,u,null),true);
+  // Original exercise and visible answer remain part of the complete body.
+  assert.ok(b.excerpt.includes('Natural English')&&b.excerpt.includes('Translate this Japanese sentence into natural English.'));
+  const invalid=[
+   make(f.body,u,font,'<html lang="en" hidden>'),
+   make(f.body,u,font,undefined,'<body class="site-inner" data-section="reading"><main hidden tabindex="-1" id="main" class="container">'),
+   make(f.body.replace('<article class="quiz"','<article class="quiz" hidden')),
+   make(f.body.replace('<p class="question-ja"','<p class="question-ja" style="display:none"')),
+   make(f.body.replace('<div class="answer-panel"','<div class="answer-panel" aria-hidden="true"')),
+   make(f.body.replace('<h2>Natural English</h2>','<h2 hidden>Natural English</h2>')),
+   make(f.body.replace('<p lang="en">','<p lang="en"><script>unexpected()</script>')),
+   make(f.body.replace('display:block','display:none')),
+   make(f.body.replace('JavaScript is off, so','Unknown raw text. JavaScript is off, so')),
+   make(f.body.replace('<noscript>','<noscript hidden>')),
+   make(f.body+'<noscript>extra</noscript>'),
+   make(f.body.replace('data-reveal="'+panel+'"','data-reveal="answer-999"')),
+   make(f.body.replace('id="'+panel+'"','id="answer-999"')),
+   make(f.body+'<div id="'+panel+'">duplicate</div>'),
+   make(f.body+'<div class="answer-panel">duplicate</div>'),
+   make(f.body.replace('No.'+f.id+'</span></h1>','No.999</span></h1>')),
+   make(f.body.replace('href="/quiz/'+f.id+'/"','href="/quiz/999/"')),
+   make(f.body.replace('class="exercise-scope"','class="exercise-scope" hidden')),
+   make(f.body.replace('View Japanese Reading Training: 200 Questions','Unknown title')),
+   make(f.body.replace('class="badge">Translation','class="badge">Multiple choice')),
+   make(f.body+'<article><h1>Alternative content</h1><p>Other text.</p></article>'),
+   make(f.body,u,font+font),make(f.body,u,font+'<base href="https://wrong.invalid/">'),
+   make(f.body,u,font+'<link rel="canonical" href="'+u+'">'),
+   make(f.body,u,font+'<meta http-equiv="refresh" content="0;url=https://wrong.invalid/">'),
+   make(f.body,u,font+'<script type="application/ld+json">{"@type":"Article"}</script>'),
+   make(f.body,u,font,undefined,undefined,'<meta property="og:type" content="article">'),
+  ];
+  for(const bad of invalid){assert.notEqual(bad,html);assert.equal(exactScopeCanonical(bad,u),false);assert.equal(signedPublicHtmlIdentity(bad,u,null),false);assert.equal(finalDraftSample(u,o,bad,'full-article-if-fits-v3'),null);}
+  for(const foreign of [o+'/reading/0'+f.id+'/',o+'/reading/'+f.id,o+'/reading/category/'+f.id+'/',o+'/reading/'+f.id+'/?x=1','https://en.kokeniwa.net/reading/'+f.id+'/','https://ja.kokeniwa.net.evil.invalid/reading/'+f.id+'/']){
+    assert.equal(exactScopeCanonical(make(f.body,foreign),foreign),false,foreign);
+  }
+  const pii=make(f.body.replace('<p lang="en">','<p lang="en">private@example.invalid '));
+  assert.equal(finalDraftSample(u,o,pii,'full-article-if-fits-v3'),null);
+  const noindex=make(f.body,u,font+'<meta name="robots" content="noindex">');
+  assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);
+  assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
+ }
+ console.log('Kokeniwa JA actual numeric translation: complete V1/V3 identity preserved; exact fallback, hidden/foreign/PII/noindex rejected');
+}
+
 // Reduced from the actual #63 public Kokeniwa Japanese source (article
 // markup is exact; unrelated site shell omitted). The historical grid/body
 // SHA is not the official V3 SHA; both must stay distinct.
