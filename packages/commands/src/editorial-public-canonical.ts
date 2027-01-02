@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Parser, type DefaultTreeAdapterMap } from 'parse5';
-import { requiredPublicExtractorVersion } from './editorial-repair-queue.js';
+import { annotatedCollectionRoute, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
 
 // Public identity only, never a release or Clef receipt. No network, DB,
 // credentials, site configuration, content extraction, or owner state.
@@ -63,6 +63,50 @@ type DocumentRequirement = (document: DefaultTreeAdapterMap['document']) => bool
 export function exactScopeCanonical(html: string, expected: string,
   requireDocument?: DocumentRequirement): boolean {
   return canonicalDocument(html, expected, exactExpected, requireDocument);
+}
+
+// The two Annotated World generators now emit a CollectionPage/ItemList
+// identifying their actual linked cards. No marker-only or path-only bypass:
+// validate the canonical, website metadata, complete card/link structure,
+// and the existing index disclaimer. No other origin or reader is affected.
+export function actualAnnotatedCollection(html:string,url:string):boolean {
+  const route=annotatedCollectionRoute(url);if(!route)return false;
+  return exactScopeCanonical(html,url,document=>{
+    try{
+      const walk=(n:any):any[]=>[n,...(n?.childNodes??[]).flatMap(walk)];
+      const attr=(n:any,k:string):string|undefined=>n?.attrs?.find((a:any)=>a.name===k)?.value;
+      const has=(n:any,c:string)=>attr(n,'class')?.split(/\s+/).includes(c)===true;
+      const text=(n:any):string=>n?.nodeName==='#text'?n.value:(n?.childNodes??[]).map(text).join('');
+      const all=walk(document), mains=all.filter(n=>n.tagName==='main');
+      const visible=(n:any)=>attr(n,'hidden')===undefined&&attr(n,'inert')===undefined&&attr(n,'aria-hidden')!=='true'&&!/(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(attr(n,'style')??'');
+      if(mains.length!==1||attr(mains[0],'id')!=='main'||!has(mains[0],'platform-page')||has(mains[0],'reader-page')||!visible(mains[0]))return false;
+      const meta=all.filter(n=>n.tagName==='meta'),og=meta.filter(n=>attr(n,'property')==='og:type');
+      if(og.length!==1||attr(og[0],'content')!=='website'||meta.some(n=>(/^(?:robots|googlebot(?:-.+)?|bingbot(?:-.+)?)$/i.test(attr(n,'name')??'')||/^x-robots-tag$/i.test(attr(n,'http-equiv')??''))&&/(?:^|[\s,;:])(?:noindex|none)(?:$|[\s,;:])/i.test(attr(n,'content')??'')))return false;
+      const main=walk(mains[0]), scripts=all.filter(n=>n.tagName==='script'&&attr(n,'type')==='application/ld+json');
+      if(scripts.length!==1||!main.includes(scripts[0])||main.filter(n=>n.tagName==='h1').length!==1||
+        !main.some(n=>n.tagName==='p'&&text(n).includes('事典ではありません')))return false;
+      const x=JSON.parse(text(scripts[0])),list=x?.mainEntity,items=list?.itemListElement;
+      const exact=(o:any,keys:string[])=>o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+      if(!exact(x,['@context','@type','url','name','mainEntity'])||x['@context']!=='https://schema.org'||x['@type']!=='CollectionPage'||x.url!==url||typeof x.name!=='string'||!x.name.trim()||
+         !exact(list,['@type','itemListElement'])||list['@type']!=='ItemList'||!Array.isArray(items)||!items.length)return false;
+      const roots=mains[0].childNodes?.filter((n:any)=>n.tagName)??[],headers=roots.filter((n:any)=>n.tagName==='header'&&has(n,'aw-room-head'));
+      const sheets=roots.filter((n:any)=>n.tagName==='section'&&has(n,'aw-editorial-sheet'));
+      const kickers=sheets.map((n:any)=>walk(n).find(c=>c.tagName==='p'&&has(c,'aw-section-kicker'))).map((n:any)=>n?text(n).trim():'');
+      if(headers.length!==1||!roots.includes(scripts[0])||roots.some((n:any)=>n!==scripts[0]&&n!==headers[0]&&!(n.tagName==='section'&&(has(n,'browse-section')||has(n,'aw-editorial-sheet'))))||
+        (route==='people'?kickers.length!==1||kickers[0]!=='PERSONAL ARCHIVE / 収録資料':
+          kickers.length>2||new Set(kickers).size!==kickers.length||kickers.some((k:string)=>!['READING QUESTION / 読解の補助線','SOURCE NOTES / 出典のある注釈'].includes(k))))return false;
+      const groups=main.filter(n=>n.tagName==='div'&&has(n,route==='people'?'document-grid':'occurrences'));
+      if(groups.length!==1||!visible(groups[0])||!roots.some((n:any)=>n.tagName==='section'&&has(n,'browse-section')&&visible(n)&&(route==='people'||attr(n,'id')==='concept-occurrences')&&walk(n).includes(groups[0])))return false;
+      const cards=all.filter(n=>n.tagName==='article'),group=walk(groups[0]);
+      if(cards.length!==items.length||!cards.every(n=>group.includes(n)&&visible(n)&&has(n,route==='people'?'document-entry':'occurrence')&&!walk(n).some(n=>n.tagName==='h1')))return false;
+      return items.every((item:any,i:number)=>{
+        if(!exact(item,['@type','position','url','name'])||item['@type']!=='ListItem'||item.position!==i+1||typeof item.name!=='string'||!item.name.trim())return false;
+        const u=new URL(item.url),reading=u.href===item.url&&u.origin==='https://the-annotated-world.pages.dev'&&!u.username&&!u.password&&!u.port&&/^\/read\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.test(u.pathname);
+        if(!reading)return false;
+        return walk(cards[i]).some(n=>n.tagName==='a'&&typeof attr(n,'href')==='string'&&new URL(attr(n,'href')!,url).href===item.url);
+      });
+    }catch{return false;}
+  });
 }
 
 /** Qualification's exact proven canonical routes are case-sensitive. The

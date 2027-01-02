@@ -6,7 +6,7 @@ import { prioritizeEditorialRecheckHints, type EditorialRecheckHints } from './e
 import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
-import { exactScopeCanonical, exactQualificationCanonical, legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
+import { actualAnnotatedCollection, exactScopeCanonical, exactQualificationCanonical, legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
 import {jobWorldProfileText} from './editorial-job-profile.js';
 import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, qualificationDocCaseAlias, qualificationDocIdentity, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
@@ -20,8 +20,8 @@ export function adaptiveScanLimit(n:number,backlog:number){
 type BodySample={excerpt:string;fullSha:string;samplePolicyVersion?:ClefSamplePolicy};
 type SampleDeferredCursors={article:string|null;unknown:string|null};
 type SamplePolicyDeferral='known_excerpt_without_exact_receipt'|'ambiguous_prior_state'|'unknown_source_policy';
-type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;signedPublicReceiptId?:string;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
-type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error';
+type Visit={key:string;at:string;fullSha?:string;excerptSha?:string;valueRisk?:number;claimRisk?:number;scoredAt?:string;unavailable?:boolean;scoreRubricVersion?:string;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy;signedPublicReceiptId?:string;legacyV1?:LegacyV1Receipt;lastNativeAttempt?:LastNativeAttempt;nativeSampleReceipt?:NativeSampleReceipt;annotatedCollection?:{url:string;observedAt:string};pendingScoreReason?:'render_unavailable'|'content_changed'|'rubric_unconfirmed';routingObservation?:{inventorySeenAt:string;lastKnownReleaseAt?:number}};
+type RenderFailure='sensitive_path_excluded'|'http_3xx'|'http_4xx'|'http_5xx'|'http_other'|'non_html'|'noindex'|'body_unavailable'|'body_too_large'|'body_read_error'|'extractor_unavailable_or_insufficient_visible_text'|'fetch_timeout'|'fetch_error'|'non_article_collection';
 type RenderFetchResult={ok:true;url:string;excerptSha:string;completeArticle?:BodySample&{excerptSha:string};legacyReadingSha?:string|null}&BodySample|{ok:false;failure:RenderFailure};
 export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';capturedAt:string;cursor:string|null;inventoryCount:number;attempted:number;scored:number;queue:ReviewCandidate[];reason?:string;stopCause?:string;visits?:Visit[];eligibleCount?:number;excludedCount?:number;taskSuppressed?:number;reused?:number;deferred?:number;inputTokens?:number;estimatedNeurons?:number;batchLimit?:number;recentReleasePriority?:number;scoreRequestAttemptsByCardinality?:[number,number,number,number];releasePrioritySingletonAttempts?:number;releasePrioritySingletonScored?:number;routeCursors?:{article:string|null;unknown:string|null};queueRouting?:QueueRoutingEvidence;renderDiagnostics?:Partial<Record<RenderFailure,number>>;samplePolicyDeferredCursors?:SampleDeferredCursors;samplePolicyDeferrals?:Partial<Record<SamplePolicyDeferral,number>>;samplePolicyAdmission?:EditorialSampleAdmission;signedPublicScope?:SignedPublicScope;signedPublicObservations?:SignedPublicObservation[];signedPublicReused?:number;legacyPublicObservations?:LegacyOwnerObservation[];legacyOwnerReused?:number};
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
@@ -180,7 +180,10 @@ export function rotateSites<T extends {id:string}>(sites:T[],day:number):T[]{
 export function selectEligible(urls:string[],cursor:string|null,visits:Visit[],now:number,limit:number,cursors?:{article:string|null;unknown:string|null},deferredCursors?:SampleDeferredCursors){
   const unique=[...new Map(urls.map(u=>[canonicalKey(u),u])).values()].sort();
   const recent=new Map(visits.map(v=>[v.key,v]));
-  const due=(u:string)=>{const v=recent.get(canonicalKey(u));return !v||now-Date.parse(v.at)>=(v.fullSha&&!v.unavailable?30:7)*86400000;};
+  const due=(u:string)=>{const v=recent.get(canonicalKey(u)),c=v?.annotatedCollection;
+    const collectionAt=c?.url===u?Date.parse(c.observedAt):NaN;
+    if(Number.isFinite(collectionAt)&&collectionAt<=now)return now-collectionAt>=7*86400000;
+    return !v||now-Date.parse(v.at)>=(v.fullSha&&!v.unavailable?30:7)*86400000;};
   const rotate=(kind:'article'|'unknown')=>{
     const lane=unique.filter(u=>articleRoute(u)===kind);
     const c=cursors?cursors[kind]:cursor;
@@ -1410,7 +1413,7 @@ const fullCanonical=(html:string,url:string)=>{
   return !qualificationDocCaseAlias(url)&&exactScopeCanonical(html,url);
 };
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
-  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||policy===CLEF_SAMPLE_POLICY_V3&&!fullCanonical(html,canonicalUrl))return null;
+  if(publicArticleUrl(canonicalUrl,origin)!==canonicalUrl||articleRoute(canonicalUrl)==='utility'||actualAnnotatedCollection(html,canonicalUrl)||policy===CLEF_SAMPLE_POLICY_V3&&!fullCanonical(html,canonicalUrl))return null;
   const body=publicBody(html,articleRoute(canonicalUrl)==='article',new URL(canonicalUrl).origin,new URL(canonicalUrl).pathname,policy);
   if(!body)return null;
   // Bind the V3 extractor identity to the successful rendered sample, not to a caller's fallback.
@@ -1661,6 +1664,14 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
     if(!selected.length)return finish({...base,reason:eligible.length?'recently_checked_or_deferred':protectedFullKeys.size?'full_policy_admission_unavailable':'no_eligible_article_routes'});
     const history=new Map(visits.map(v=>[v.key,v])), qmap=new Map(queue.map(q=>[canonicalKey(q.url),q]));
     const remember=(url:string,v:Omit<Visit,'key'|'at'>={})=>{const key=canonicalKey(url);history.set(key,{...v,key,at:capturedAt});};
+    const observeCollection=(url:string)=>{
+      const key=canonicalKey(url),old=history.get(key);
+      // Preserve the old card observation, timestamp, hashes and receipt as
+      // history. A collection proof is a separate local observation, no grade.
+      history.set(key,{...(old??{key,at:capturedAt}),annotatedCollection:{url,observedAt:capturedAt}});
+      base.excludedCount=(base.excludedCount??0)+1;
+      base.eligibleCount=Math.max(0,(base.eligibleCount??0)-1);
+    };
     const store=(url:string,s:{excerptSha:string;fullSha:string},valueRisk:number,claimRisk:number,scoredAt:string,scoreRubricVersion?:string)=>{
       // Version is attached only after a real render with a scored (or exact
       // same-version reusable) body. Never backfill a historical card receipt.
@@ -1691,6 +1702,8 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             return {ok:false,failure:code==='body_unavailable'?'body_unavailable':code==='body_too_large'?'body_too_large':'body_read_error'};
           }
           const synchronized=signedByUrl.get(url),ownerLegacy=ownerLegacyByUrl.get(url);
+          if(!synchronized&&!ownerLegacy&&!pilot&&res.status===200&&res.url===url&&!signedPublicNoindex(res.headers.get('x-robots-tag')??'')&&actualAnnotatedCollection(html,url))
+            return {ok:false,failure:'non_article_collection'};
           if((synchronized||ownerLegacy)&&(res.status!==200||res.url!==url||signedPublicNoindex(res.headers.get('x-robots-tag')??'')||
             !signedPublicHtmlIdentity(html,url,synchronized?synchronized.receipt.payload.bodyExtractorVersion:ownerLegacy!.bodyExtractorVersion)))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
           if(pilot&&target(url)&&policy===CLEF_SAMPLE_POLICY_V2&&!exactScopeCanonical(html,url))return {ok:false,failure:'extractor_unavailable_or_insufficient_visible_text'};
@@ -1756,6 +1769,10 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
              jsonTextBytes(s.excerpt)!==pilot.proof.prospectiveV2EscapedBytes||
              !pilotPermit()||editorialBudgetDay(clock())!==pilot.proof.utcDay)){
             stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state'}});continue;
+          }
+          if(old?.annotatedCollection&&(old.fullSha===s.fullSha||old.excerptSha===s.excerptSha||
+            old.excerptSha!==undefined&&old.excerptSha===s.completeArticle?.excerptSha)){
+            stages.push({kind:'local',outcome:{kind:'no_send',sample:s,reason:'ambiguous_prior_state',recheckMismatch:true}});continue;
           }
           const synchronized=signedByUrl.get(u);
           if(synchronized){
@@ -1949,7 +1966,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             ownerLegacyRemaining.set(local.sample.url,{...local.observation,observedAt:capturedAt,invalidatedAt:null,invalidatedFullSha:null});
             base.legacyOwnerReused=(base.legacyOwnerReused??0)+1;return;
           }
-          if(local.kind==='render_miss'){const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
+          if(local.kind==='render_miss'){if(local.failure==='non_article_collection'){observeCollection(local.url);return;}const key=canonicalKey(local.url),old=history.get(key);if(pilot&&old)history.set(key,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});else remember(local.url,{...old,unavailable:true,pendingScoreReason:'render_unavailable'});return;}
           if(changedSignedUrls.has(local.sample.url))signedRemaining.delete(local.sample.url);
           if(local.kind==='signed_reuse'){
             const key=canonicalKey(local.sample.url),prior=history.get(key),priorQ=qmap.get(key),p=local.observation.receipt.payload;
@@ -2030,10 +2047,14 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
         const u=batch[i],s=fetched[i],old=history.get(canonicalKey(u));
         if(s.ok===false){
           renderDiagnostics[s.failure]=(renderDiagnostics[s.failure]??0)+1;
+          if(s.failure==='non_article_collection'){observeCollection(u);continue;}
           remember(u,{...old,unavailable:true,...(options.queueRouting?{pendingScoreReason:'render_unavailable'} as const:{})});continue;
         }
         const expectedExtractor=requiredPublicExtractorVersion(u);
         const sameText=old?.fullSha===s.fullSha&&old.excerptSha===s.excerptSha&&(!expectedExtractor||old.bodyExtractorVersion===expectedExtractor);
+        if(old?.annotatedCollection&&(old.fullSha===s.fullSha||old.excerptSha===s.excerptSha)){
+          history.set(canonicalKey(u),{...old,unavailable:true,pendingScoreReason:'rubric_unconfirmed'});continue;
+        }
         if(sameText&&old.scoredAt&&typeof old.valueRisk==='number'&&typeof old.claimRisk==='number'&&
           (!options.queueRouting||old.scoreRubricVersion===CLEF_REPAIR_RUBRIC)){
           store(u,s,old.valueRisk,old.claimRisk,old.scoredAt,old.scoreRubricVersion);base.reused!++;continue;

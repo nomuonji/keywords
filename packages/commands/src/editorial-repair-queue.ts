@@ -10,6 +10,21 @@ export const CLEF_REPAIR_POLICY = 'clef-repair-v2';
 export const hasCompatibleRepairEvidence = (version: unknown): boolean => version === 'clef-repair-v1' || version === CLEF_REPAIR_POLICY;
 export const CLEF_REPAIR_RUBRIC = 'reader-value-v3';
 export const CLEF_REPAIR_MAX_VALUE_RISK = 0.15;
+// The hostname/path is only a candidate for a live collection proof; never a
+// static non-article exclusion. The canonical parser must inspect the actual body.
+export function annotatedCollectionRoute(raw:unknown):'people'|'concepts'|null {
+  if(typeof raw!=='string'||!/^https:\/\/the-annotated-world\.pages\.dev\/(?:people|concepts)\//.test(raw))return null;
+  try{const u=new URL(raw),m=/^\/(people|concepts)\/[a-z0-9]+(?:-[a-z0-9]+)*\/$/.exec(u.pathname);
+    return raw===u.href&&u.origin==='https://the-annotated-world.pages.dev'&&!u.username&&!u.password&&!u.port&&!u.search&&!u.hash&&m?m[1] as 'people'|'concepts':null;
+  }catch{return null;}
+}
+type CollectionObservation={url:string;observedAt:string};
+const validCollectionObservation=(v:any,keyForUrl:KeyForUrl,at?:string):v is {annotatedCollection:CollectionObservation}=>{
+  const c=v?.annotatedCollection;
+  return !!c&&Object.keys(c).length===2&&annotatedCollectionRoute(c.url)!==null&&keyForUrl(c.url)===v.key&&
+    canonicalNativeDate(c.observedAt)&&(at===undefined||c.observedAt===at);
+};
+
 // The old Whisky EN detail extractor could select a related card instead of
 // the requested record. Historic receipts on these routes cannot prove the
 // current body until the corrected extractor actually observes and scores it.
@@ -338,6 +353,14 @@ export function prepareEditorialQueueEvidence(
     if(!inventorySeenAt)return receipt;
     return {...receipt,routingObservation:{inventorySeenAt,...(lastKnownReleaseAt!==undefined?{lastKnownReleaseAt}:{})}};
   });
+  // A fresh local collection observation is not a Clef result. Keep every
+  // old queue/receipt row; only the current classification changes.
+  const currentCollectionKeys=new Set<string>();
+  if(inventoryComplete&&flags.heldLookupComplete&&flags.releaseLookupComplete&&visits?.some(v=>v.annotatedCollection)){
+    const collectionVisitCounts=new Map<string,number>();
+    for(const v of visits)collectionVisitCounts.set(v.key,(collectionVisitCounts.get(v.key)??0)+1);
+    for(const v of visits)if(collectionVisitCounts.get(v.key)===1&&validCollectionObservation(v,keyForUrl,raw.capturedAt))currentCollectionKeys.add(v.key);
+  }
   return {
     ...raw, ...(visits ? {visits} : {}),
     queueRouting: {
@@ -345,7 +368,7 @@ export function prepareEditorialQueueEvidence(
       inventoryComplete: inventoryComplete && visibleKeys.size > 0,
       heldLookupComplete: flags.heldLookupComplete,
       releaseLookupComplete: flags.releaseLookupComplete,
-      unscoredInInventory: [...visibleKeys].filter(k => !scoredKeys.has(k) && !held.has(k)).length,
+      unscoredInInventory: [...visibleKeys].filter(k => !scoredKeys.has(k) && !held.has(k) && !currentCollectionKeys.has(k)).length,
       heldInScope: held.size, heldScoreKeys: [...held].filter(k => scoredKeys.has(k)).sort(), manualHoldKeys:[...manualHolds].sort(),
     },
   };
@@ -488,6 +511,11 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
         continue;
       }
     }
+    const collectionKnown=validCollectionObservation(vOriginal,keyForUrl)&&vOriginal.annotatedCollection.url===q.url;
+    const collectionRelease=vOriginal?.routingObservation?.lastKnownReleaseAt;
+    if(collectionKnown&&vOriginal.annotatedCollection.observedAt===e.capturedAt&&!inventoryStale&&e.inventoryComplete&&e.heldLookupComplete&&e.releaseLookupComplete&&
+      !editHeld&&!duplicateVisitKeys.has(key)&&vOriginal.routingObservation?.inventorySeenAt===e.capturedAt&&!signedAffected.has(q.url)&&!ownerLegacy&&
+      (!Object.hasOwn(vOriginal.routingObservation,'lastKnownReleaseAt')||typeof collectionRelease==='number'&&Number.isSafeInteger(collectionRelease)&&collectionRelease>0&&collectionRelease<=captured))continue;
     let v = vOriginal;
     const scoped=signedByUrl.get(q.url);
     const signed=!duplicateVisitKeys.has(key)&&currentSignedObservation(scoped,newSignedKeys.has(key)?undefined:q,v,now)?scoped:undefined;
@@ -527,7 +555,8 @@ export function readEditorialRepairRouting(raw: EditorialTriage, keyForUrl: KeyF
       if(!matchedNative||receiptPolicy===null||!exactReleaseForCurrent)reason=Number.isFinite(released)&&released!>visited?'release_after_observation':'public_text_unverified';
       else if(Number.isFinite(released)&&released!>visited)reason='release_after_observation';
       else if(q.valueRisk>CLEF_REPAIR_MAX_VALUE_RISK&&(!e.heldLookupComplete||inventoryStale||newSignedKeys.has(key)))reason='hold_lookup_incomplete';
-    }else if(inventoryStale)reason='not_in_observed_inventory';
+    }else if(collectionKnown)reason='public_text_unverified'; // stale or incomplete: never transfer a card score to a future article
+    else if(inventoryStale)reason='not_in_observed_inventory';
     else if(signedAffected.has(q.url)&&!(scoped&&identityPolicy!==null&&visited>Date.parse(scoped.observedAt)))reason='public_text_unverified';
     else if (!e.heldLookupComplete) reason = 'hold_lookup_incomplete';
     else if (v?.pendingScoreReason && deferrals.has(v.pendingScoreReason)) reason = v.pendingScoreReason;

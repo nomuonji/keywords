@@ -2879,3 +2879,90 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  for(const u of [unknown,foreign])assert.equal(finalDraftSample(u,new URL(u).origin,html.replaceAll(f.url,u),v3),null);
  console.log('Qualification normal Markdown right alignment: exact complete body identity, same-version equality and strict negative controls');
 }
+
+// Synthetic stand-ins for the actual two Annotated World collection
+// structures deployed by site PR #87. The source links are test locators,
+// not copied publication text. Only live exact semantics may suppress a send.
+{
+ const {actualAnnotatedCollection}=await import('../packages/commands/src/editorial-public-canonical.js');
+ const site='https://the-annotated-world.pages.dev', person=site+'/people/test-person/',concept=site+'/concepts/test-concept/',reader=site+'/read/test-source/';
+ const content='A long synthetic document teaser for the reader to decide what material they want to open. '.repeat(35);
+ const label='Synthetic source';
+ const schema=(u:string,link:string)=>({'@context':'https://schema.org','@type':'CollectionPage',url:u,name:'Synthetic index',mainEntity:{'@type':'ItemList',itemListElement:[{'@type':'ListItem',position:1,url:link,name:label}]}});
+ const collection=(u:string,isConcept=false)=>{
+   const link=reader+(isConcept?'#ch1-line-1':'');
+   const html='<!doctype html><html lang="ja"><head><meta property="og:type" content="website"><link rel="canonical" href="'+u+'"></head><body><main id="main" class="page platform-page"><script type="application/ld+json">'+JSON.stringify(schema(u,link))+'</script><header class="browse-header aw-room-head"><h1>Index</h1><p>本文索引、事典ではありません。</p></header>'+(isConcept?'':'<section class="aw-editorial-sheet"><p class="aw-section-kicker">PERSONAL ARCHIVE / 収録資料</p></section>')+'<section class="browse-section"'+(isConcept?' id="concept-occurrences"':'')+'><div class="'+(isConcept?'occurrences':'document-grid')+'"><article class="'+(isConcept?'occurrence':'document-entry discovery-card')+'"><h3><a href="'+link+'">'+label+'</a></h3><p>'+content+'</p></article></div></section></main></body></html>';
+   return html;
+ };
+ const ph=collection(person),ch=collection(concept,true);
+ assert.equal(articleRoute(person),'unknown');assert.equal(articleRoute(concept),'unknown');
+ assert.equal(actualAnnotatedCollection(ph,person),true);assert.equal(actualAnnotatedCollection(ch,concept),true);
+ for(const [html,u] of [[ph,person],[ch,concept]])for(const policy of ['bounded-excerpt-v1','full-article-if-fits-v3'] as const) assert.equal(finalDraftSample(u,site,html,policy),null);
+ const noProof=ph.replace(/<script type="application\/ld\+json">[^<]*<\/script>/,'');
+ assert.equal(actualAnnotatedCollection(noProof,person),false);assert.ok(finalDraftSample(person,site,noProof,'full-article-if-fits-v3'));
+ for(const modified of [
+   ph.replace('content="website"','content="article"'),ph.replace(person,site+'/people/other/'),
+   ph.replace('"position":1','"position":2'),ph.replace(reader+'">',site+'/read/missing/">'),
+   ph.replace('document-grid','not-a-list'),ph.replace('事典ではありません。','独自記事です。'),
+   ph.replace('</main>','<article><p>Another independent body.</p></article></main>'),
+   ph.replace('</main>','<section><h2>Standalone editorial essay</h2><p>New independent article.</p></section></main>'),
+   ph.replace('</head>','<meta name="robots" content="noindex"></head>'),
+   ph.replace('</head>','<meta http-equiv="x-robots-tag" content="none"></head>'),
+   ph.replace('<article class="document-entry','<article hidden class="document-entry'),
+
+   ph.replace('"CollectionPage"','"Article"'),ph.replace('"ItemList"','"Thing"')
+ ])assert.equal(actualAnnotatedCollection(modified,person),false);
+ for(const u of [reader,person.slice(0,-1),person+'?x=1',person+'#x','https://the-annotated-world.pages.dev.evil.invalid/people/test-person/','https://books.antonbase.com/people/test-person/','https://reader@the-annotated-world.pages.dev/people/test-person/']){
+   assert.equal(actualAnnotatedCollection(ph.replaceAll(person,u),u),false);
+ }
+ assert.ok(finalDraftSample(reader,site,ph.replaceAll(person,reader),'full-article-if-fits-v3'));
+
+ const DAY=86400000,now=Date.now(),options={complete:true,queueRouting:{heldLookupComplete:true,releaseLookupComplete:true},reserveFullPolicyStorage:()=>true};
+ function make(t:number,html:string,full:boolean,risk=.27,status=200){
+  const posted:any[]=[];let fetched=0;
+  const fetcher:typeof fetch=async(u,opts)=>{
+    if(opts?.method==='POST'){
+      const req=JSON.parse(String(opts.body));posted.push(req);
+      return Response.json({mode:'advisory',advisoryOnly:true,model:'@cf/cloudflare/clef-flash',cached:false,inputTokens:1000,estimatedNeurons:3.455,check:'editorial_quality_check',rubricVersion:'reader-value-v3',primaryRisk:'valueRisk',results:req.excerpts.map(()=>({valueRisk:risk,claimRisk:.12})),...(req.samplePolicyVersion?{samplePolicyVersion:req.samplePolicyVersion}:{})});
+    }
+    fetched++;const res=new Response(html,{status,headers:{'content-type':'text/html'}});Object.defineProperty(res,'url',{value:String(u)});return res;
+  };
+  return {run:createEditorialTriage({freeOnly:'confirmed-free',tokenProvider:async()=> 'offline-mock',budgetDay:new Date(t).toISOString().slice(0,10),...(full?{ordinaryFullPolicy:true as const}:{})},fetcher,()=>new Date(t)),posted,get fetched(){return fetched;}};
+ }
+ const counts=(v:any,t:number)=>readEditorialRepairRouting(v,canonicalKey,t).counts;
+ for(const full of [false,true])for(const risk of [.14,.28]){
+   const old=make(now-31*DAY,noProof,full,risk),first=await old.run(site,[person],undefined,options);
+   assert.equal(old.posted.length,1);assert.equal(first.queue.length,1);assert.equal(first.queue[0].valueRisk,risk);
+   const observe=make(now,ph,full),current=await observe.run(site,[person],first,options);
+   assert.equal(observe.posted.length,0);assert.equal(observe.fetched,1);assert.equal(current.scored,0);
+   assert.deepEqual(current.queue,first.queue);
+   const {annotatedCollection,routingObservation,...actualOld}=current.visits![0],{routingObservation:oldRoute,...oldReceipt}=first.visits![0];
+   assert.deepEqual(actualOld,oldReceipt);assert.deepEqual(annotatedCollection,{url:person,observedAt:new Date(now).toISOString()});
+   assert.deepEqual(counts(current,now),{actionable:0,recheck:0,clefPassCurrent:0,held:0});
+   assert.equal(current.renderDiagnostics?.non_article_collection,1);assert.equal(current.excludedCount,1);
+   const incomplete=structuredClone(current);incomplete.queueRouting!.heldLookupComplete=false;
+   assert.deepEqual(counts(incomplete,now),{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+   const protectedCurrent=structuredClone(current);protectedCurrent.queueRouting!.heldInScope=1;protectedCurrent.queueRouting!.heldScoreKeys=[canonicalKey(person)];
+   assert.deepEqual(counts(protectedCurrent,now),{actionable:0,recheck:0,clefPassCurrent:0,held:1});
+   const duplicate=structuredClone(current);duplicate.visits!.push(duplicate.visits![0]);assert.equal(counts(duplicate,now)?.recheck,1);
+   const invalidRelease=structuredClone(current);invalidRelease.visits![0].routingObservation!.lastKnownReleaseAt=now+1;assert.equal(counts(invalidRelease,now)?.recheck,1);
+   const falseIdentity=structuredClone(current);falseIdentity.visits![0].annotatedCollection!.url=site+'/concepts/other/';
+   const falseCounts=counts(falseIdentity,now);assert.ok(falseCounts&&(falseCounts.actionable+falseCounts.recheck+falseCounts.clefPassCurrent===1));
+
+   const staleRun=make(now+DAY,ph,full),stale=await staleRun.run(site,[person],current,options);
+   assert.equal(staleRun.fetched,0);assert.deepEqual(counts(stale,now+DAY),{actionable:0,recheck:1,clefPassCurrent:0,held:0});
+   assert.deepEqual(stale.queue,first.queue);
+   const unchanged=make(now+8*DAY,noProof,full),sameOld=await unchanged.run(site,[person],stale,options);
+   assert.equal(unchanged.posted.length,0);assert.equal(counts(sameOld,now+8*DAY)?.recheck,1);assert.deepEqual(sameOld.queue,first.queue);
+   const genuine='<!doctype html><html><head><meta property="og:type" content="article"><link rel="canonical" href="'+person+'"></head><body><main><article><h1>Genuinely changed editorial article</h1><p>'+('A distinct argument for a new reader decision with a checked illustration. '.repeat(40))+'</p></article></main></body></html>';
+   const change=make(now+16*DAY,genuine,full,.13),newResult=await change.run(site,[person],sameOld,options);
+   assert.equal(change.posted.length,1);assert.equal(newResult.scored,1);assert.equal(newResult.visits![0].annotatedCollection,undefined);assert.equal(counts(newResult,now+16*DAY)?.clefPassCurrent,1);
+   const noRender=make(now+8*DAY,ph,full,.3,503),failed=await noRender.run(site,[person],stale,options);
+   assert.equal(noRender.posted.length,0);assert.equal(counts(failed,now+8*DAY)?.recheck,1);assert.deepEqual(failed.queue,first.queue);
+ }
+ const fresh=make(now,ch,true),unscored=await fresh.run(site,[concept],undefined,options);
+ assert.equal(fresh.posted.length,0);assert.deepEqual(counts(unscored,now),{actionable:0,recheck:0,clefPassCurrent:0,held:0});assert.equal(unscored.queue.length,0);
+ const unknown=make(now+DAY,ch,true),notReobserved=await unknown.run(site,[concept],unscored,options);
+ assert.equal(counts(notReobserved,now+DAY)?.recheck,1);
+ console.log('Annotated collections: complete current listing proof only, zero native sends, raw old V1/V3 miss/pass retained, stale or failed observation rechecks, later genuinely changed article remains eligible');
+}
