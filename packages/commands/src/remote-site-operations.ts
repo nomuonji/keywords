@@ -1273,6 +1273,31 @@ export async function seoTaskList(input: unknown) {
   return { items: result.items.slice(0, result.limit) };
 }
 
+/** Existing stash snapshot CLI only: a single bounded, complete all-status
+ * site read replaces seven status scans and seven repeated site reads.
+ * Keep the old <100 per-status bound in collectSnapshot and fail closed on
+ * incomplete/malformed evidence. Not a public MCP query or mutation gate. */
+export async function seoTaskStashSnapshotRead(input: unknown) {
+  const {siteId,repo}=z.object({siteId:entityId,repo:repository}).strict().parse(input);
+  const site=await ensureSite(siteId);
+  if(site.id!==siteId||site.repository!==repo)throw Error('Task site/repository identity mismatch');
+  // At most 7 × 99 valid rows could pass the previous snapshot contract.
+  const limit=seoTaskStatus.options.length*100;
+  const docs=await queryByEqualities('seoTasks',[['siteId',siteId]],limit,true);
+  if(docs.length>=limit)throw Error('Incomplete task list');
+  const parent=firestoreDocumentName('seoTasks')+'/';
+  const seen=new Set<string>();
+  const items=docs.map(doc=>{
+    const id=typeof doc.name==='string'&&doc.name.startsWith(parent)?doc.name.slice(parent.length):'';
+    if(!entityId.safeParse(id).success||seen.has(id)||!doc.fields)throw Error('Task identity mismatch');
+    seen.add(id);
+    const task=decoded(doc) as SeoTaskRecord;
+    if(task.id!==id||task.siteId!==siteId||task.repo!==repo||!seoTaskStatus.safeParse(task.status).success)throw Error('Task identity mismatch');
+    return normalizeSeoTask(task);
+  }).sort((a,b)=>String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  return {items};
+}
+
 /**
  * Complete bounded feed of verified production releases for editorial freshness.
  * The equality-only query is independent of unrelated tasks in the human feed;
