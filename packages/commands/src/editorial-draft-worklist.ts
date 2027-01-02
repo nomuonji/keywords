@@ -456,15 +456,18 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
  // An independently witnessed settled-ready resume replays its old attempts
  // under their own archived claim. Only that verifier can supply proven.
  const provedOldWindows:{from:number;to:number}[]=[];
- if(proven?.priorClaimCount===1){
-   const old=claimEvents[0],match=typeof old?.detail==='string'?/^Claimed execution with ephemeral run ([^;]+); lease expires /.exec(old.detail):null;
-   if(match){
-    const from=reclaimTime(old.at),run=match[1],first=reclaimClaimExpiry(old.detail,run,from);
-    if(Number.isFinite(first)){
-      const ends=t.history.filter((h:any)=>h.event==='worker_claim_refreshed'&&h.actor===old.actor&&reclaimTime(h.at)<currentWindow.from)
-        .map((h:any)=>reclaimClaimExpiry(h.detail,run,reclaimTime(h.at))).filter(Number.isFinite);
-      provedOldWindows.push({from,to:Math.max(first,...ends)});
-    }
+ if(proven){
+   if(!Number.isSafeInteger(proven.priorClaimCount)||proven.priorClaimCount<0||proven.priorClaimCount>64)return null;
+   // Each old run is independently verified by the same-task witness. Do
+   // not allow a later claim's renewal to widen an earlier run's window.
+   for(let i=0;i<proven.priorClaimCount;i++){
+    const old=claimEvents[i],match=typeof old?.detail==='string'?/^Claimed execution with ephemeral run ([^;]+); lease expires /.exec(old.detail):null;
+    if(!match)return null;
+    const from=reclaimTime(old.at),run=match[1],first=reclaimClaimExpiry(old.detail,run,from),next=reclaimTime(claimEvents[i+1]?.at);
+    if(!Number.isFinite(first)||!(from<next))return null;
+    const ends=t.history.filter((h:any)=>h.event==='worker_claim_refreshed'&&h.actor===old.actor&&from<=reclaimTime(h.at)&&reclaimTime(h.at)<next)
+      .map((h:any)=>reclaimClaimExpiry(h.detail,run,reclaimTime(h.at))).filter(Number.isFinite);
+    provedOldWindows.push({from,to:Math.min(next,Math.max(first,...ends))});
    }
  }
  for(const [index,x] of prior.entries()){
@@ -502,7 +505,7 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
 
 // Only the historical verifier uses a captured actual invocation time. This
 // never yields an editorial pass: it replays the already saved native miss.
-export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:0|1,verify?:AcceptanceVerifier) {
+export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:number,verify?:AcceptanceVerifier) {
  const sample=ordinaryEditingSample(input,verify,false,{now:at,priorClaimCount});
  if(!sample||!Number.isFinite(at)||!checkedOrdinaryNative(sample,input.request,input.response,at)||
     input.response.results[0].valueRisk<=CLEF_REPAIR_MAX_VALUE_RISK)return null;
@@ -517,7 +520,7 @@ export function replayArchivedOrdinaryUnmet(input:any,at:number,priorClaimCount:
 export function currentResumedEditingSample(input:any,evidence:TrustedResumeEvidence,verify?:AcceptanceVerifier):Sample|null {
  const bound=checkResumedEditingBinding(evidence,input,(old,at,count)=>replayArchivedOrdinaryUnmet(old,at,count,verify));
  if(!bound)return null;
- const sample=ordinaryEditingSample(input,verify,false,{now:Date.now(),priorClaimCount:1});
+ const sample=ordinaryEditingSample(input,verify,false,{now:Date.now(),priorClaimCount:1+(evidence.historical.settledCycles?.length??0)});
  if(!sample||sample.fullSha===evidence.live.source.publicFullSha||sample.excerptSha===evidence.live.source.publicExcerptSha)return null;
  verifiedResumedNative.set(sample,matchingResumedNative(evidence,input)?{request:structuredClone(input.request),response:structuredClone(input.response)}:null);
  return sample;

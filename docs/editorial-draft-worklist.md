@@ -126,14 +126,14 @@ coherent combined CI, independent review, and an existing trusted cohort
 assignment able to establish the required evidence without new reads.
 
 
-## Explicit same-task resume (private caller only; one settled run)
+## Explicit same-task resume (private caller only; settled runs)
 
 The ordinary `sample`, `record`, `dispatch` CLI and fresh intake are unchanged.
 Do not put an existing Task into fresh intake, reset its history, or use the old
 score as a new pass. A **single-article, single independently editable source
 file, completely unstarted Task** may be considered for a genuinely different,
-independently QA-reviewed edit after exactly one settled editorial-only run
-returned to `ready`. No third-run restoration, old interrupted operation,
+independently QA-reviewed edit after one or more fully witnessed editorial-only runs
+returned to `ready`. No old interrupted operation,
 checkpoint/handoff, refusal/denial, competing owner/alias, unknown scope,
 old-pass replay, or forced score tuning. If the source/base, acceptance scope,
 or ownership changed, stay on the established reconciliation lane.
@@ -157,6 +157,16 @@ or reconstructed responses, and use the existing normal service permissions.
   local timestamp is checked. An archived replay only establishes a miss and returns an explicitly named archive proof summary, not a Sample/WorkerDraftReview object or authorization to submit a request. It never creates a new request or pass. At most 64 distinct prior full/excerpt hashes
   are supported. The final CAS must have returned the original Task to
   `ready`, no claim, checkpoint, handoff or prior recorded refusal.
+  Prefer the same active claim for further genuine edits. If it is actually
+  released to ready after a miss, append the already captured previous live
+  preflight, claim, attempts, and optional final release to
+  `historical.settledCycles` (omit the shared `source` and the next-step
+  `candidate`). Assemble the in-process evidence from the existing private
+  immutable artifact references; do not create a duplicate ledger or save
+  raw article bytes again. Each archived cycle is checked at its own actual
+  timestamps with the same owner/optimization/native/ready/CAS rules, and
+  all previous runs and full/excerpt/source identities remain excluded.
+  Missing historic proof or any prior started Git operation remains held.
 - Keep the original immutable source bytes/blob, default-branch SHA and
   separately confirmed exact public full/excerpt identity. An old observed
   queue row may be historical only (for a previously independently authorized
