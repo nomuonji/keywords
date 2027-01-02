@@ -5,7 +5,7 @@ import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedReco
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
-import { DIRECT_DRAFT_RECLAIM_EVENT, canObserveExpiredDirectDraft, observeExpiredDirectDraft } from './seo-direct-draft-reclaim.js';
+import { DIRECT_DRAFT_RECLAIM_EVENT, draftReclaimControllerAllowed, canObserveExpiredDirectDraft, observeExpiredDirectDraft } from './seo-direct-draft-reclaim.js';
 import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber, directDraftCompletionEvidenceShape, validateDirectDraftCompletion, DIRECT_DRAFT_RETIREMENT_EVENT, directDraftRetirementEvidenceShape, validateDirectDraftRetirement } from './seo-direct-draft-revision.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
@@ -248,8 +248,7 @@ export const seoTaskClaimShape = {
   expectedRevision: z.number().int().min(1),
   runId: seoTaskRunId.optional(),
   actor: z.string().trim().min(1).max(120).default('seo_worker'),
-  leaseMinutes: seoTaskLeaseMinutes,
-  resumeDraftPrNumber: z.number().int().positive().optional().describe('Opt-in exact pending draft reclaim; server independently observes unchanged GitHub draft and existing Task scope. No score, Git mutation or approval is performed.')
+  leaseMinutes: seoTaskLeaseMinutes
 };
 const seoTaskClaimSchema = z.object(seoTaskClaimShape).strict();
 export const seoTaskHeartbeatShape = {
@@ -1343,6 +1342,20 @@ async function readSeoTaskList(input: unknown,retainSourceDocuments=false) {
 }
 
 export async function seoTaskClaim(input: unknown) {
+  return claimSeoTask(input);
+}
+
+/** Existing controller's explicit main-branch manual recovery mode only.
+ * Reuse its GitHub/Firestore credentials; no additional MCP authorization. */
+export async function reclaimVerifiedExpiredDraft(id:string,expectedRevision:number,prNumber:number) {
+  if(!draftReclaimControllerAllowed(process.env,expectedRevision,prNumber))
+    throw Error('Exact expired draft reclaim requires the existing authorized manual controller mode; HOLD');
+  const original=await seoTaskGet({id});
+  if(original.revision!==expectedRevision||!original.executionClaim)throw Error('Exact expired draft original claim changed; HOLD');
+  return claimSeoTask({id,expectedRevision,actor:original.executionClaim.actor},prNumber);
+}
+
+async function claimSeoTask(input: unknown,resumeDraftPrNumber?:number) {
   const args = seoTaskClaimSchema.parse(input);
   const previous = await readDocument('seoTasks', args.id);
   if (!previous) throw new Error('SEO task not found');
@@ -1382,11 +1395,11 @@ export async function seoTaskClaim(input: unknown) {
   const reclaimed = current.status === 'in_progress' && !sameRun;
   const checkpoint = current.gitOperationCheckpoint;
   const unresolved = ['started', 'handoff_intent', 'refused', 'review_required'].includes(checkpoint?.phase ?? '');
-  // Opt-in only. The original expired run stays expired. Rebind exactly the
+  // Internal manual controller mode only. The original expired run stays expired. Rebind exactly the
   // already-existing unpublished draft to a fresh ordinary execution lease,
   // after the server (not the caller) proves the current repository state.
   let resumedDraft = false;
-  if(args.resumeDraftPrNumber!==undefined){
+  if(resumeDraftPrNumber!==undefined){
     const raw=decoded(previous) as SeoTaskRecord;
     const fields=['id','revision','siteId','repo','taskType','status','targetUrls','articleIds','history','executionClaim','deliveryHandoff','deploymentVerification','gitOperationCheckpointRequired','gitOperationCheckpoint','completedAt','resultCommitSha','updatedAt'];
     if(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||
@@ -1408,7 +1421,7 @@ export async function seoTaskClaim(input: unknown) {
       if(!r.ok||r.headers.get('link')?.includes('rel="next"'))throw Error('Existing draft GitHub read unavailable or incomplete; HOLD');
       return r.json();
     };
-    resumedDraft=await observeExpiredDirectDraft(current,site,article,tasks,args.actor,requestedRunId,args.resumeDraftPrNumber,Date.now(),read);
+    resumedDraft=await observeExpiredDirectDraft(current,site,article,tasks,args.actor,requestedRunId,resumeDraftPrNumber,Date.now(),read);
     if(!resumedDraft)throw Error('Existing draft proof or scope mismatch; HOLD');
     const latestSite=await siteRegistryGet({id:current.siteId});
     const latestArticle=await siteArticleGet({id:current.articleIds[0]});
@@ -1430,7 +1443,7 @@ export async function seoTaskClaim(input: unknown) {
     at: t,
     actor: args.actor,
     event: resumedDraft ? DIRECT_DRAFT_RECLAIM_EVENT : sameRun ? 'worker_claim_refreshed' : recoveryRequired ? 'worker_reclaimed_checkpoint_review_required' : reclaimed ? 'worker_reclaimed' : 'worker_claimed',
-    detail: resumedDraft ? `Verified existing unpublished draft PR ${args.resumeDraftPrNumber}; unchanged head ${checkpoint!.headSha}; expired run ${checkpoint!.runId}; fresh run ${requestedRunId}. No merge or scoring performed.` : reclaimed
+    detail: resumedDraft ? `Verified existing unpublished draft PR ${resumeDraftPrNumber}; unchanged head ${checkpoint!.headSha}; expired run ${checkpoint!.runId}; fresh run ${requestedRunId}. No merge or scoring performed.` : reclaimed
       ? `Reclaimed stale/unleased in_progress work with run ${requestedRunId}; previous claim ${current.executionClaim?.runId ?? 'none'}. ${recoveryRequired ? 'Unresolved Git checkpoint; READ-ONLY audit required; no replay.' : ''}`
       : `Claimed execution with ephemeral run ${requestedRunId}; lease expires ${claim.expiresAt}.`
   }];

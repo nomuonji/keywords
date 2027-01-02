@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { seoTaskGet, seoTaskUpdate, siteRegistryGet } from '../packages/commands/src/remote-site-operations.js';
+import { seoTaskGet, seoTaskUpdate, siteRegistryGet, reclaimVerifiedExpiredDraft } from '../packages/commands/src/remote-site-operations.js';
 import { hasRecordedSeoTaskRefusal } from '../packages/commands/src/seo-task-refusal.js';
 import type { SeoTaskRecord } from '../packages/db/src/site-operations-schema.js';
 
@@ -554,6 +554,15 @@ export function recoveryExitCode(actual: string, expected: 'retirement_candidate
 }
 
 async function main() {
+  if(process.argv[3]==='--reclaim-unsubmitted-direct-draft'){
+    if(process.argv.length!==6||!/^[A-Za-z0-9_-]{1,100}$/.test(process.argv[2])||
+      !/^[1-9][0-9]*$/.test(process.argv[4])||!/^[1-9][0-9]*$/.test(process.argv[5]))
+      throw Error('Exact draft reclaim requires Task ID, expected revision and PR number');
+    const task=await reclaimVerifiedExpiredDraft(process.argv[2],Number(process.argv[4]),Number(process.argv[5]));
+    // Existing Task/API readback carries the fresh claim, not public CI logs.
+    console.log(JSON.stringify({kind:'direct_draft_reclaimed',revision:task.revision}));
+    return;
+  }
   const id=process.argv[2],descriptionDrift=process.argv[3]==='--retire-description-drift',invalidLegacy=process.argv[3]==='--retire-invalid-legacy-delivery',staleSource=process.argv[3]==='--retire-stale-source',emptyVerified=process.argv[3]==='--retire-empty-verified-branch',abandonedIntent=process.argv[3]==='--retire-abandoned-prepared-intent',selfBase=process.argv[3]==='--retire-invalid-self-base',apply=process.argv[3]==='--retire'||descriptionDrift||invalidLegacy||staleSource||emptyVerified||abandonedIntent||selfBase;
   const previewDirect=process.argv[3]==='--preview-direct-merge';
   const inspectDirect=process.argv[3]==='--inspect-direct-merge'||previewDirect;

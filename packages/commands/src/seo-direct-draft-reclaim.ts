@@ -1,6 +1,13 @@
 import type {SeoTaskRecord, SiteArticleRecord, SiteRecord} from '../../db/src/site-operations-schema.js';
 import {hasRecordedSeoTaskRefusal} from './seo-task-refusal.js';
 
+export function draftReclaimControllerAllowed(env:NodeJS.ProcessEnv,revision:number,pr:number):boolean {
+  return env.GITHUB_ACTIONS==='true'&&env.GITHUB_REPOSITORY==='nomuonji/keywords'&&
+    env.GITHUB_WORKFLOW==='seo-delivery-controller'&&env.GITHUB_EVENT_NAME==='workflow_dispatch'&&
+    env.GITHUB_REF==='refs/heads/main'&&env.GITHUB_RUN_ATTEMPT==='1'&&env.SEO_DIRECT_DRAFT_RECLAIM_MODE==='true'&&
+    env.SEO_DELIVERY_DRY_RUN!=='1'&&Number.isSafeInteger(revision)&&revision>0&&Number.isSafeInteger(pr)&&pr>0;
+}
+
 export const DIRECT_DRAFT_RECLAIM_EVENT = 'direct_draft_reclaimed';
 const marker = 'Direct-Repo-Batch: v1\n';
 type Read = (suffix: string) => Promise<unknown>;
