@@ -10,7 +10,7 @@ import { prepareEditorialQueueEvidence, readEditorialRepairRouting } from '../pa
 import { CLEF_SAMPLE_POLICY_V1 as V1, CLEF_SAMPLE_POLICY_V3 as V3 } from '../packages/commands/src/editorial-sample-policy.js';
 import { PUBLIC_CLEF_RECEIPT_VERSION, PUBLIC_CLEF_RECEIPT_ISSUER, PUBLIC_CLEF_MODEL, PUBLIC_CLEF_RUBRIC, PUBLIC_CLEF_KEYS_ENV,
  parsePublicClefKeys, signedPublicCanonicalJson as canonical, signedPublicSha as hash, signedProviderPayload, verifySignedPublicClefReceipt,
- scopeUrl, signedReceiptMatchesCurrentSample, signedObservationReusable, signedHistoricalIdentity, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
+ scopeUrl, signedReceiptMatchesCurrentSample,signedOrdinaryRequest,signedOrdinaryNativeProjection, signedObservationReusable, signedHistoricalIdentity, type PublicClefReceiptPayload, type SignedPublicClefReceipt } from '../packages/commands/src/editorial-signed-public-observation.js';
 import { LEGACY_OWNER_KIND,LEGACY_KOKENIWA_READING_PROFILE,legacyOwnerRecord,legacyOwnerObservations,type LegacyOwnerRecord } from '../packages/commands/src/editorial-legacy-public-observation.js';
 import { legacyKokeniwaReadingBodySha } from '../packages/commands/src/editorial-public-canonical.js';
 import { createSignedPublicObservationsWriter } from '../packages/commands/src/seo-editorial-signed-observations-save.js';
@@ -31,11 +31,11 @@ const text=(u:string,variant:string)=>Array.from({length:14},(_,i)=>'Article '+u
 const html=(u:string,variant:string)=>'<!DOCTYPE html><html><head><link rel="canonical" href="'+u+'"></head><body><article><h1>Reader guide</h1><p>'+text(u,variant)+'</p></article></body></html>';
 const unscored=origin+'/blog/unscored/';
 const bodies=new Map([...urls,unscored].map(u=>[u,html(u,'changed')]));
-function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14,scope=site,extractor:string|null=null):PublicClefReceiptPayload{
+function payload(u:string,policy:typeof V1|typeof V3=V3,valueRisk=.14,scope=site,extractor:string|null=null,inputTokens=200):PublicClefReceiptPayload{
  const s=finalDraftSample(u,new URL(scope.productionUrl).origin,bodies.get(u)!,policy)!;assert.ok(s);
  const id={version:PUBLIC_CLEF_RECEIPT_VERSION,issuer:PUBLIC_CLEF_RECEIPT_ISSUER,model:PUBLIC_CLEF_MODEL,rubricVersion:PUBLIC_CLEF_RUBRIC,
   samplePolicyVersion:policy,siteId:scope.id,repository:scope.repository,canonicalUrl:u,fullSha:s.fullSha,excerptSha:s.excerptSha,bodyExtractorVersion:extractor};
- const inputTokens=200,estimatedNeurons=inputTokens*3455/1_000_000,claimRisk=.1;
+ const estimatedNeurons=inputTokens*3455/1_000_000,claimRisk=.1;
  const req={nonSensitive:true,excerpts:[s.excerpt],...(policy===V3?{samplePolicyVersion:V3}:{})};
  const res={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens,estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(policy===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk,claimRisk}]};
  return {...id,receiptId:hash(canonical(id)),scoredAt:iso(now-60000),cached:false,inputTokens,estimatedNeurons,valueRisk,claimRisk,
@@ -75,6 +75,21 @@ const write=createSignedPublicObservationsWriter({keys:()=>configured?keys:null,
  expectedName:()=>expectedName,fetcher,clock:()=>clockNow,inventory:async()=>{counts.inventory++;return {complete:inventoryComplete,rejectedUrls:0,urls:[...urls,unscored]};}});
 const priorEnv=process.env[PUBLIC_CLEF_KEYS_ENV];process.env[PUBLIC_CLEF_KEYS_ENV]=keySpec;
 try{
+ // New long V3 receipt/actual request binding; raw historical short receipt
+ // validator stays at its old 24576 limit, current long sample rejects >12000.
+ const longUrl=origin+'/blog/long-fixture/',longBody='日本語の実用例。'.repeat(1500);
+ bodies.set(longUrl,'<!DOCTYPE html><html><head><link rel="canonical" href="'+longUrl+'"></head><body><article><h1>Reader guide</h1><p>'+longBody+'</p></article></body></html>');
+ const longSample=finalDraftSample(longUrl,origin,bodies.get(longUrl)!,V3)!;assert.ok(longSample);
+ const scope={siteId:site.id,repository:site.repository,canonicalUrl:longUrl,bodyExtractorVersion:null};
+ const request=signedOrdinaryRequest(scope,longSample,V3)!;assert.ok(Buffer.byteLength(JSON.stringify(request))>16000);assert.equal(request.excerpts[0],longSample.excerpt);
+ for(const n of [12000,12001]){
+  const p={...payload(longUrl,V3,.14,site,null,n),portalArgumentsSha:hash(JSON.stringify(request))},r=signed(p);
+  const response={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens:p.inputTokens,estimatedNeurons:p.estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',samplePolicyVersion:V3,results:[{valueRisk:p.valueRisk,claimRisk:p.claimRisk}],publicReceipt:r};
+  assert.ok(verifySignedPublicClefReceipt(r,keys,now));
+  assert.equal(signedReceiptMatchesCurrentSample(r,scope,longSample),n===12000);
+  assert.equal(!!signedOrdinaryNativeProjection(request,response,scope,longSample,V3,[{from:now-120000,to:now+1}],now),n===12000);
+ }
+ bodies.delete(longUrl);
  // Capacity regression: the old decoded-size guard can admit a document
  // whose encoded fields exceed the hard internal capacity. Keep *every* original editorial,
  // ownership and raw field, shortening only the existing selected-page tail.

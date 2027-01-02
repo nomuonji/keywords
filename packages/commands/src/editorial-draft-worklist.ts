@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { articleRoute, canonicalKey, publicArticleUrl, samplePlainBody, finalDraftSample, type ReviewCandidate } from './editorial-public-triage.js';
 import { CLEF_REPAIR_MAX_VALUE_RISK, isNativeRepairRubric, requiredPublicExtractorVersion } from './editorial-repair-queue.js';
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, editorialNativeRequest, readerValueV3ExpandedBytes, clefV3InputTokenCeiling, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 type Version = { siteId:string; taskId:string; canonicalUrl:string; origin:string; revision:string; workerRun:string };
 type Source = { observedAt:string; excerptSha:string; bodyExtractorVersion?:string; sourceSamplePolicyVersion?:ClefSamplePolicy; sourceFullSha?:string; sourceRevision?:string };
@@ -59,9 +59,14 @@ const nativeV2=(response:any)=>isNativeRepairRubric(response)&&response.cached==
  Object.keys(response).length===10&&['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results'].every(k=>Object.hasOwn(response,k))&&
  Array.isArray(response.results)&&response.results.length===1&&response.results[0]&&Object.keys(response.results[0]).length===2&&Object.hasOwn(response.results[0],'valueRisk')&&Object.hasOwn(response.results[0],'claimRisk');
 const sha=(text:string)=>createHash('sha256').update(text).digest('hex');
+const standardTokenCeiling=(policy:ClefSamplePolicy,excerpt:string)=>{
+ if(policy!==CLEF_SAMPLE_POLICY_V3)return 24576;
+ const expanded=readerValueV3ExpandedBytes([excerpt],policy);
+ return expanded===null?0:clefV3InputTokenCeiling(expanded,Buffer.byteLength(JSON.stringify(editorialNativeRequest([excerpt],policy)),'utf8'));
+};
 const standardNative=(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any)=>
   isDeepStrictEqual(request,editorialNativeRequest([excerpt],policy))&&isNativeRepairRubric(response)&&response.cached===false&&
-  Number.isSafeInteger(response.inputTokens)&&response.inputTokens>0&&response.inputTokens<=24576&&
+  Number.isSafeInteger(response.inputTokens)&&response.inputTokens>0&&response.inputTokens<=standardTokenCeiling(policy,excerpt)&&
   response.estimatedNeurons===response.inputTokens*3455/1_000_000&&Array.isArray(response.results)&&response.results.length===1&&
   response.results[0]&&Object.keys(response.results[0]).length===2&&risk(response.results[0].valueRisk)&&risk(response.results[0].claimRisk)&&
   (policy===CLEF_SAMPLE_POLICY_V3?response.samplePolicyVersion===policy&&Object.keys(response).length===11:!Object.hasOwn(response,'samplePolicyVersion')&&Object.keys(response).length===10)&&
@@ -70,7 +75,7 @@ type SignedNativeScope={scope:{siteId:string;repository:string;canonicalUrl:stri
 const hasSignedField=(value:unknown,key:string)=>!!value&&typeof value==='object'&&Object.hasOwn(value,key);
 const hasSignedNative=(request:unknown,response:unknown)=>hasSignedField(request,'receiptContext')||hasSignedField(response,'publicReceipt');
 function normalNative(policy:ClefSamplePolicy,request:unknown,excerpt:string,response:any,proof?:SignedNativeScope):boolean{
- if(!hasSignedNative(request,response))return standardNative(policy,request,excerpt,response);
+ if(!hasSignedNative(request,response))return standardTokenCeiling(policy,excerpt)===24576&&standardNative(policy,request,excerpt,response);
  if(!proof)return false;
  const projected=signedOrdinaryNativeProjection(request,response,proof.scope,{fullSha:proof.fullSha,excerptSha:proof.excerptSha,excerpt},policy,proof.windows,proof.now);
  return !!projected&&standardNative(policy,projected.request,excerpt,projected.response);
@@ -490,6 +495,9 @@ function ordinaryEditingSample(input:any,verify?:AcceptanceVerifier,dispatch=fal
     chosen.fullSha===row.fullSha||chosen.excerptSha===row.excerptSha||priorFull.has(chosen.fullSha)||priorExcerpt.has(chosen.excerptSha)||sha(chosen.excerpt)!==chosen.excerptSha||useFull&&chosen.fullSha!==chosen.excerptSha)return null;
  const basis=chosen.basis??'rendered_html',raw=basis==='source_text'?input.finalText:input.finalHtml;
  if(Object.hasOwn(input,'requestPublicReceipt')&&typeof input.requestPublicReceipt!=='boolean')return null;
+ // Newly admitted long V3 draft inputs require the existing exact-rendered
+ // signed native result; the historical short unsigned path is unchanged.
+ if(standardTokenCeiling(policy,chosen.excerpt)<24576&&input.requestPublicReceipt!==true)return null;
  let nativeRequest:ReturnType<typeof editorialNativeRequest>|NonNullable<ReturnType<typeof signedOrdinaryRequest>>=editorialNativeRequest([chosen.excerpt],policy);
  if(input.requestPublicReceipt===true){
    const scope=signedScope(v,t.repo,chosen,[currentWindow],proven?.now??Date.now()).scope;

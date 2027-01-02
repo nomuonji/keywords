@@ -8,6 +8,13 @@ export type ClefSamplePolicy=typeof CLEF_SAMPLE_POLICY_V1|typeof CLEF_SAMPLE_POL
 export const CLEF_NATIVE_MAX_CODEPOINTS=1800;
 export const CLEF_NATIVE_MAX_ITEMS=4;
 export const CLEF_EXPANDED_MAX_BYTES=16000;
+// Explicit V3 singleton only. Portal owns the exact pinned tokenizer and rejects
+// any over-limit/meter mismatch before a formal result; no new caller service.
+export const CLEF_V3_MAX_BYTES=48000;
+export const CLEF_V3_MAX_CODEPOINTS=14729;
+export const CLEF_V3_LONG_MAX_INPUT_TOKENS=12000;
+export const clefEnvelopeBytes=(policy:ClefSamplePolicy)=>policy===CLEF_SAMPLE_POLICY_V3?CLEF_V3_MAX_BYTES:CLEF_EXPANDED_MAX_BYTES;
+export const clefV3InputTokenCeiling=(expanded:number,wire:number)=>expanded>CLEF_EXPANDED_MAX_BYTES||wire>CLEF_EXPANDED_MAX_BYTES?CLEF_V3_LONG_MAX_INPUT_TOKENS:24576;
 // This is the exact serialized reader-value-v3 payload overhead produced by
 // my-portal/cloudDecision.js at blob f35d281928f26c9b1170c35e40846de40fe76b56.
 // Regression must verify the exact active provider prompt/JSON shape. Never
@@ -25,7 +32,7 @@ export function readerValueV3ExpandedBytes(excerpts:readonly string[],policy:Cle
   // for-of visits holes; sparse or malformed arrays must not produce a size proof.
   for(const t of excerpts){
     if(typeof t!=='string'||!t.trim()||malformedUnicode(t)|| (policy===CLEF_SAMPLE_POLICY_V3?
-      (t.replace(/\s+/g,' ').trim()!==t||jsonTextBytes(t)>CLEF_EXPANDED_MAX_BYTES-READER_VALUE_V3_OVERHEAD[1]):Array.from(t).length>CLEF_NATIVE_MAX_CODEPOINTS))return null;
+      (t.replace(/\s+/g,' ').trim()!==t||Array.from(t).length>CLEF_V3_MAX_CODEPOINTS||jsonTextBytes(t)>CLEF_V3_MAX_BYTES-READER_VALUE_V3_OVERHEAD[1]):Array.from(t).length>CLEF_NATIVE_MAX_CODEPOINTS))return null;
     bytes+=jsonTextBytes(t);
   }
   return bytes;
@@ -33,7 +40,7 @@ export function readerValueV3ExpandedBytes(excerpts:readonly string[],policy:Cle
 // The new policy contains an entire normalized article or nothing; it never picks a favourable window.
 export function v3FullFromNormalizedBody(text:string):string|null {
   const bytes=readerValueV3ExpandedBytes([text],CLEF_SAMPLE_POLICY_V3);
-  return bytes!==null&&bytes<=CLEF_EXPANDED_MAX_BYTES?text:null;
+  return bytes!==null&&bytes<=CLEF_V3_MAX_BYTES?text:null;
 }
 export function editorialNativeRequest(excerpts:string[],policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){
   return {nonSensitive:true as const,excerpts,...(policy===CLEF_SAMPLE_POLICY_V3?{samplePolicyVersion:CLEF_SAMPLE_POLICY_V3}:{})};
@@ -61,7 +68,7 @@ export function packReaderValueV3<T extends {excerpt:string;samplePolicyVersion?
     const policy=knownSamplePolicy(row?.samplePolicyVersion);
     if(policy===null)return null;
     const singleton=readerValueV3ExpandedBytes([row?.excerpt],policy);
-    if(singleton===null||singleton>CLEF_EXPANDED_MAX_BYTES)return null;
+    if(singleton===null||singleton>clefEnvelopeBytes(policy))return null;
     if(policy===CLEF_SAMPLE_POLICY_V3){
       if(current.length){groups.push(current);current=[];}
       groups.push([row]);continue;

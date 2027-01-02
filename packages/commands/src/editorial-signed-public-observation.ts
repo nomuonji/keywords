@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
-import { knownSamplePolicy, editorialNativeRequest, CLEF_EXPANDED_MAX_BYTES, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { knownSamplePolicy, editorialNativeRequest, readerValueV3ExpandedBytes, clefEnvelopeBytes, clefV3InputTokenCeiling, type ClefSamplePolicy } from './editorial-sample-policy.js';
 
 export const PUBLIC_CLEF_RECEIPT_VERSION='my46-public-clef-receipt-v1';
 export const PUBLIC_CLEF_RECEIPT_ISSUER='my-portal:editorial_quality_check';
@@ -108,6 +108,10 @@ export function signedReceiptMatchesCurrentSample(receipt:SignedPublicClefReceip
    p.fullSha!==sample.fullSha||p.excerptSha!==sample.excerptSha||signedPublicSha(sample.excerpt)!==sample.excerptSha||
    (p.samplePolicyVersion===V3&&sample.fullSha!==sample.excerptSha))return false;
  const standard={nonSensitive:true,excerpts:[sample.excerpt],...(p.samplePolicyVersion===V3?{samplePolicyVersion:V3}:{})};
+ if(p.samplePolicyVersion===V3){
+  const request=signedOrdinaryRequest(scope,sample,V3),expanded=readerValueV3ExpandedBytes([sample.excerpt],V3);
+  if(!request||expanded===null||p.inputTokens>clefV3InputTokenCeiling(expanded,Buffer.byteLength(JSON.stringify(request),'utf8')))return false;
+ }
  const response={mode:'advisory',model:PUBLIC_CLEF_MODEL,advisoryOnly:true,cached:false,inputTokens:p.inputTokens,estimatedNeurons:p.estimatedNeurons,check:'editorial_quality_check',rubricVersion:PUBLIC_CLEF_RUBRIC,primaryRisk:'valueRisk',...(p.samplePolicyVersion===V3?{samplePolicyVersion:V3}:{}),results:[{valueRisk:p.valueRisk,claimRisk:p.claimRisk}]};
  return signedPublicSha(JSON.stringify(standard))===p.standardRequestSha&&signedPublicSha(JSON.stringify(signedProviderPayload([sample.excerpt])))===p.providerRequestSha&&signedPublicSha(JSON.stringify(response))===p.standardResponseSha;
 }
@@ -126,9 +130,10 @@ export function signedOrdinaryRequest(scope:DraftReceiptScope,sample:DraftReceip
    (policy===V3&&Object.hasOwn(sample,'bodyExtractorVersion')&&sample.bodyExtractorVersion!==scope.bodyExtractorVersion)||
    typeof sample.excerpt!=='string'||!sample.excerpt||/[\uD800-\uDFFF]/u.test(sample.excerpt)||
    signedPublicSha(sample.excerpt)!==sample.excerptSha||policy===V3&&sample.fullSha!==sample.excerptSha)return null;
+ if(policy===V3&&readerValueV3ExpandedBytes([sample.excerpt],V3)===null)return null;
  const request={...editorialNativeRequest([sample.excerpt],policy),receiptContext:{siteId:scope.siteId,repository:scope.repository,
    canonicalUrl:scope.canonicalUrl,fullSha:sample.fullSha,bodyExtractorVersion:scope.bodyExtractorVersion}};
- return Buffer.byteLength(JSON.stringify(request),'utf8')<=CLEF_EXPANDED_MAX_BYTES?request:null;
+ return Buffer.byteLength(JSON.stringify(request),'utf8')<=clefEnvelopeBytes(policy)?request:null;
 }
 /** Authenticate an existing actual signed request/result before projecting
  * the exact ordinary native shape. No signer, provider request or publication

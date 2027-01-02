@@ -3,7 +3,7 @@ import { signedPublicHtmlIdentity, signedPublicNoindex } from './editorial-signe
 import {legacyOwnerObservations,legacyOwnerScopeMatches,currentLegacyOwnerObservation,legacyOwnerObservationReusable,type LegacyOwnerObservation} from './editorial-legacy-public-observation.js';
 import { createHash } from 'node:crypto';
 import { prioritizeEditorialRecheckHints, type EditorialRecheckHints } from './editorial-recheck-hints.js';
-import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, type ClefSamplePolicy } from './editorial-sample-policy.js';
+import { CLEF_SAMPLE_POLICY_V1, CLEF_SAMPLE_POLICY_V2, CLEF_SAMPLE_POLICY_V3, knownSamplePolicy, v2ExcerptFromNormalizedBody, v3FullFromNormalizedBody, editorialNativeRequest, clefV3InputTokenCeiling, type ClefSamplePolicy } from './editorial-sample-policy.js';
 import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt, type NativePrefixStage, type LegacyV1Receipt, type LastNativeAttempt, type NativeSampleReceipt, type OfflineV2Draft } from './editorial-staged-prefix.js';
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { actualAnnotatedCollection, exactScopeCanonical, exactQualificationCanonical, legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
@@ -29,7 +29,7 @@ export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
 const MAX_REQUESTS=80, MAX_INPUT_BYTES=500_000;
 // Clef Flash has a 24k input context; at 3455 neurons/M tokens its
-// maximum successful request costs <83 neurons. Reserve 100 before each call,
+// maximum successful request costs <85 neurons. Reserve 100 before each call,
 // release only on a valid metered reply; uncertainty/failure keeps the reserve.
 export const EDITORIAL_DAILY_NEURONS=1000;
 const EDITORIAL_REQUEST_RESERVE=100;
@@ -1885,7 +1885,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
           // Never score equivalent standardized samples twice within one window.
           windowSeen.add(s.excerptSha);
         }
-        const attempt=async(group:readonly NativeSample[],_expanded:number,size:number)=>{
+        const attempt=async(group:readonly NativeSample[],expanded:number,size:number)=>{
           const stop=stopCause();if(stop)return {kind:'unattempted' as const,reason:stop};
           if(bytes+size>MAX_INPUT_BYTES){localStopCause='remaining_input_bytes';return {kind:'unattempted' as const,reason:localStopCause};}
           if(!config.budgetDay||!canSpendEditorialBudget(spentNeurons,config.budgetDay,clock())){haltCause='editorial_daily_budget';return {kind:'unattempted' as const,reason:haltCause};}
@@ -1939,7 +1939,7 @@ export function createEditorialTriage(config:Config,fetcher:typeof fetch=fetch,c
             if(!Array.isArray(answers)||answers.length!==group.length||Array.from(answers).some(a=>!a||![a.valueRisk,a.claimRisk].every(n=>typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1)))return reject('invalid_portal_response');
             if(!isNativeRepairRubric(json)||(policy===CLEF_SAMPLE_POLICY_V3?json.samplePolicyVersion!==CLEF_SAMPLE_POLICY_V3||Object.keys(json).length!==11||!['mode','model','advisoryOnly','cached','inputTokens','estimatedNeurons','check','rubricVersion','primaryRisk','results','samplePolicyVersion'].every(k=>Object.hasOwn(json,k))||answers.some(a=>Object.keys(a).length!==2):Object.hasOwn(json,'samplePolicyVersion')))return reject('rubric_unconfirmed');
             if(json.cached!==false)return reject('cached_or_unknown_receipt',json.cached===true);
-            if(!Number.isSafeInteger(json.inputTokens)||json.inputTokens<=0||(policy===CLEF_SAMPLE_POLICY_V3&&json.inputTokens>24576)||typeof json.estimatedNeurons!=='number'||!Number.isFinite(json.estimatedNeurons)||json.estimatedNeurons<0||json.estimatedNeurons!==json.inputTokens*3455/1_000_000)return reject('native_meter_unconfirmed');
+            if(!Number.isSafeInteger(json.inputTokens)||json.inputTokens<=0||(policy===CLEF_SAMPLE_POLICY_V3&&json.inputTokens>clefV3InputTokenCeiling(expanded,size))||typeof json.estimatedNeurons!=='number'||!Number.isFinite(json.estimatedNeurons)||json.estimatedNeurons<0||json.estimatedNeurons!==json.inputTokens*3455/1_000_000)return reject('native_meter_unconfirmed');
             base.inputTokens!+=json.inputTokens;base.estimatedNeurons!+=json.estimatedNeurons;
             spentNeurons+=Math.max(json.estimatedNeurons,json.inputTokens*3455/1_000_000)-EDITORIAL_REQUEST_RESERVE;
             transientFailures=0;
