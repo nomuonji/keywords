@@ -1120,17 +1120,21 @@ function kampoKnownHeaderTree(document:KampoTree['document']):boolean {
   const outer=row.parentNode;
   if(!exact(outer,'div',{class:'container padding-top--md padding-bottom--lg'})||outer.parentNode!==mains[0])return false;
   const parts=direct(article);
-  if(!parts||parts.length!==4)return false;
+  // The site's normal Docusaurus build deliberately omits the date footer
+  // when Git history is unavailable. Accept only the exact witnessed
+  // breadcrumb/TOC/prose shape with that optional metadata absent, or the
+  // existing exact dated footer. No other article-child omissions are allowed.
+  if(!parts||(parts.length!==3&&parts.length!==4))return false;
   const [crumb,toc,prose,footer]=parts;
   if(!exact(crumb,'nav',{class:'theme-doc-breadcrumbs breadcrumbsContainer_Z_bl','aria-label':'パンくずリストのナビゲーション'})||
     !exact(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
     !exact(prose,'div',{class:'theme-doc-markdown markdown'})||
-    !exact(footer,'footer',{class:'theme-doc-footer docusaurus-mt-lg'}))return false;
+    (footer!==undefined&&!exact(footer,'footer',{class:'theme-doc-footer docusaurus-mt-lg'})))return false;
   const crumbParts=direct(crumb),tocParts=direct(toc),proseParts=direct(prose);
   if(!crumbParts||crumbParts.length!==1||!exact(crumbParts[0],'ul',{class:'breadcrumbs'})||
     !tocParts||tocParts.length!==1||!exact(tocParts[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||
     elements(tocParts[0]).length||norm(tocParts[0])!=='このページの見出し'||
-    !/^\d{4}年\d{1,2}月\d{1,2}日に最終更新$/.test(norm(footer))||
+    (footer!==undefined&&!/^\d{4}年\d{1,2}月\d{1,2}日に最終更新$/.test(norm(footer)))||
     !proseParts||proseParts.length<2||!exact(proseParts[0],'header'))return false;
   const header=proseParts[0],head=direct(header);
   if(!head||head.length!==1||!exact(head[0],'h1')||!norm(head[0])||children(head[0]).some(n=>n.nodeName!=='#text'))return false;
