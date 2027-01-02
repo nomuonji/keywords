@@ -892,18 +892,28 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     'business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi',
   ].includes(identity.docId);
   const {category,label:categoryLabel,code:categoryCode,english:categoryEnglish}=identity;
-  // The existing two observed React empty-text separator shapes may occur
-  // in a normal nested list in these same Docusaurus article renderers.
+  // Preserve the earlier exact-render negative controls. These are frozen
+  // historical exceptions, not a positive leaf admission roster. New family
+  // routes use only the two actually witnessed React empty separator shapes.
+  const oldNoSeparator=[
+    'technology/Construction/nintei-denki-kouji-juujisha','legal-accounting/Legal/chizai/benrishi',
+    'etc/General/iaap-was','lifestyle/Language/eigo/toeic-l-r-800',
+    'medical-welfare/hoikushi-kokka-shiken','industry/General/denken-isshu','industry/General/denken-ni-shu',
+  ].includes(identity.docId);
+  const oldStrongOnly=[
+    'creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard','technology/General/linuc-level2',
+    'technology/General/jouhou-shori-anzen-kakuho-shienshi',
+  ].includes(identity.docId);
   // Exact source token and visible list structure only, never arbitrary comments.
   const emptyReactListSeparator=(n:any):boolean=>{
     const p=n?.parentNode,l=n?.sourceCodeLocation,cs=p?.childNodes;
-    return !legacyAncestry&&n.nodeName==='#comment'&&n.data===' '&&
+    return !legacyAncestry&&!oldNoSeparator&&n.nodeName==='#comment'&&n.data===' '&&
       !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
       html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
       ((cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
        cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
        is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n')||
-       (cs?.length===5&&cs[1]===n&&
+       (!oldStrongOnly&&cs?.length===5&&cs[1]===n&&
        cs[0].nodeName==='#text'&&!!cs[0].value.trim()&&cs[2].nodeName==='#text'&&cs[2].value==='\n'&&
        is(cs[3],'ul',{})&&cs[4].nodeName==='#text'&&cs[4].value==='\n'));
   };
