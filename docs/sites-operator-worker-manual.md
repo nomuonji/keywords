@@ -52,7 +52,7 @@ For each newly claimed Task, three durable `seo_task_update` phases are required
 `gitOperationCheckpointRequired=true` in the claimed record (not a `seo_task_update` argument), and `seo_task_get` readback after each write:
 
 1. BEFORE touching Git: `gitOperationCheckpoint={phase:'started',runId,transport,branch,baseSha,headSha:null,paths,detail,updatedAt}`. Select transport before claim. `branch` must equal `seo/<task-id>`; `baseSha` is the observed Git HEAD; `paths` are exact changed source paths.
-2. AFTER validating Git commit/tree/blob and actual changed files: save matching `phase:'handoff_intent'` with verified full `headSha`. If the tool refuses, stop; do not try a different writer or handoff.
+2. AFTER validating Git commit/tree/blob and actual changed files: save matching `phase:'handoff_intent'` with verified full `headSha`. In the current schema, omit `transport` for this ordinary transition: the server inherits the exact mode saved in the active same-run `started` checkpoint; branch, base, paths and run still must match. If an older tool catalog still requires the field, copy the stored mode verbatim (not the mode inferred from Git objects). All other phases and the explicit direct-draft revision still require it. A contradictory explicit mode is rejected. If the tool refuses, stop; do not try a different writer or handoff.
 3. Atomically save `gitOperationCheckpoint.phase='handed_off'` and `deliveryHandoff.state='push_pending'` in the SAME call, with matching SHA/ref. Central Actions independently validates these and the Git diff before publishing any ref/PR/merge.
 
 Keep the active `claimRunId` and current `expectedRevision` at each phase.
