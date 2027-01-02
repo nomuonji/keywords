@@ -138,6 +138,13 @@ const kokeniwaEnglishTopicHubUrls = new Set([
   'https://en.kokeniwa.net/blog/topic/'+slug+'/',
   'https://en.kokeniwa.net/blog/topic/'+slug,
 ]));
+// Hobbipedia's six fixed fictional guides have navigation rooms, not
+// editorial articles. Source: nomuonji/hobbipedia scripts/cast.mjs,
+// scripts/outings.mjs room(c), scripts/build.mjs. Exact emitted canonical
+// URLs only; do not exclude other people routes, aliases or guide articles.
+const hobbipediaCastRoomUrls = new Set([
+  'fumi','tatsu','chiyo','mame','sumi','rui',
+].map(slug=>'https://hobbipedia.antonbase.com/people/'+slug+'/'));
 // Exclude utility/index routes before spending a page fetch or model call.
 export function articleRoute(raw:string):'article'|'unknown'|'utility'{
   try{
@@ -152,6 +159,7 @@ export function articleRoute(raw:string):'article'|'unknown'|'utility'{
     // not article bodies. Exact current TOPICS identities; no generic prefix.
     if(kokeniwaEnglishTopicHubUrls.has(raw))return 'utility';
     if(qualificationCategoryHubUrls.has(raw))return 'utility';
+    if(hobbipediaCastRoomUrls.has(raw))return 'utility';
     const parts=decodeURIComponent(new URL(raw).pathname).toLowerCase().split('/').filter(Boolean);
     const last=parts.at(-1)??'';
     if(!parts.length||(/^(?:about(?:-us)?|contact(?:-us)?|privacy(?:-policy)?|terms(?:-of-(?:use|service))?|disclaimer|affiliate(?:-disclosure)?|advertising|editorial-policy|editorial-guidelines|site-policy|sitemap|search|legal|authors?|tags?|categories?|archives?|feed|rss|faq|glossary-faq|facets?|c|page|tools?|compare|ranking|accessibility|copyright|policy|運営者情報|お問い合わせ|プライバシーポリシー)$/.test(parts[0]))||/^(?:index|404|500)(?:\.html)?$/.test(last))return 'utility';
