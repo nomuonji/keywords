@@ -5,6 +5,7 @@ import { MIAI_MERGED_RECOVERY_ID, JOBWORLD_J82_RECOVERY_ID, isReservedMergedReco
 import { preparedHandoffErrorAmendment } from './seo-delivery-error.js';
 import { centralCheckpointAdmissionError, centralHandoffAdmissionError } from './seo-handoff-admission.js';
 import { hasRecordedSeoTaskRefusal } from './seo-task-refusal.js';
+import { DIRECT_DRAFT_RECLAIM_EVENT, canObserveExpiredDirectDraft, observeExpiredDirectDraft } from './seo-direct-draft-reclaim.js';
 import { DIRECT_DRAFT_REVISION_EVENT, directDraftRevisionEvidenceShape, validateDirectDraftRevision, directDraftRevisionPrNumber, directDraftCompletionEvidenceShape, validateDirectDraftCompletion, DIRECT_DRAFT_RETIREMENT_EVENT, directDraftRetirementEvidenceShape, validateDirectDraftRetirement } from './seo-direct-draft-revision.js';
 import { defaultDeploymentVerification, defaultDeliveryHandoff } from './seo-task-defaults.js';
 import { z } from 'zod';
@@ -247,7 +248,8 @@ export const seoTaskClaimShape = {
   expectedRevision: z.number().int().min(1),
   runId: seoTaskRunId.optional(),
   actor: z.string().trim().min(1).max(120).default('seo_worker'),
-  leaseMinutes: seoTaskLeaseMinutes
+  leaseMinutes: seoTaskLeaseMinutes,
+  resumeDraftPrNumber: z.number().int().positive().optional().describe('Opt-in exact pending draft reclaim; server independently observes unchanged GitHub draft and existing Task scope. No score, Git mutation or approval is performed.')
 };
 const seoTaskClaimSchema = z.object(seoTaskClaimShape).strict();
 export const seoTaskHeartbeatShape = {
@@ -1375,9 +1377,44 @@ export async function seoTaskClaim(input: unknown) {
   }
 
   const sameRun = current.executionClaim?.runId === requestedRunId;
+  if(sameRun&&current.history?.some(e=>e.event===DIRECT_DRAFT_RECLAIM_EVENT)&&current.executionClaim?.actor!==args.actor)
+    throw Error('Resumed direct draft retains its original claim actor; HOLD');
   const reclaimed = current.status === 'in_progress' && !sameRun;
   const checkpoint = current.gitOperationCheckpoint;
   const unresolved = ['started', 'handoff_intent', 'refused', 'review_required'].includes(checkpoint?.phase ?? '');
+  // Opt-in only. The original expired run stays expired. Rebind exactly the
+  // already-existing unpublished draft to a fresh ordinary execution lease,
+  // after the server (not the caller) proves the current repository state.
+  let resumedDraft = false;
+  if(args.resumeDraftPrNumber!==undefined){
+    const raw=decoded(previous) as SeoTaskRecord;
+    const fields=['id','revision','siteId','repo','taskType','status','targetUrls','articleIds','history','executionClaim','deliveryHandoff','deploymentVerification','gitOperationCheckpointRequired','gitOperationCheckpoint','completedAt','resultCommitSha','updatedAt'];
+    if(previous.name!==firestoreDocumentName('seoTasks/'+args.id)||typeof previous.updateTime!=='string'||
+      !previous.fields||!fields.every(k=>Object.hasOwn(previous.fields,k)&&validEditorialTaskField(previous.fields[k]))||
+      raw.id!==args.id||raw.revision!==args.expectedRevision)
+      throw Error('Existing draft claim requires the exact current Task; HOLD');
+    if(!canObserveExpiredDirectDraft(current,args.actor,requestedRunId,Date.now()))
+      throw Error('Existing draft is not eligible for same-scope reclaim; HOLD');
+    const token=process.env.SEO_DELIVERY_GITHUB_TOKEN?.trim();
+    if(!token)throw Error('Existing authorized GitHub read credential unavailable; HOLD');
+    const site=await siteRegistryGet({id:current.siteId});
+    const article=await siteArticleGet({id:current.articleIds[0]});
+    const docs=await queryByEqualities('seoTasks',[['repo',current.repo]],100,true);
+    const tasks=docs.map(decoded) as SeoTaskRecord[];
+    const read=async(suffix:string):Promise<unknown>=>{
+      const r=await fetch('https://api.github.com/repos/'+current.repo+suffix,{method:'GET',headers:{
+        accept:'application/vnd.github+json',authorization:'Bearer '+token,'x-github-api-version':'2022-11-28'
+      },redirect:'error',signal:AbortSignal.timeout(12_000)});
+      if(!r.ok||r.headers.get('link')?.includes('rel="next"'))throw Error('Existing draft GitHub read unavailable or incomplete; HOLD');
+      return r.json();
+    };
+    resumedDraft=await observeExpiredDirectDraft(current,site,article,tasks,args.actor,requestedRunId,args.resumeDraftPrNumber,Date.now(),read);
+    if(!resumedDraft)throw Error('Existing draft proof or scope mismatch; HOLD');
+    const latestSite=await siteRegistryGet({id:current.siteId});
+    const latestArticle=await siteArticleGet({id:current.articleIds[0]});
+    if(latestSite.revision!==site.revision||latestArticle.revision!==article.revision)
+      throw Error('Existing draft site or article changed during observation; HOLD');
+  }
   // Reusing an expired original run ID is not proof that its interrupted
   // operation is safe to replay. Require a distinct read-only recovery run.
   if (unresolved && checkpoint?.runId === requestedRunId && (!sameRun || !active)) {
@@ -1385,15 +1422,15 @@ export async function seoTaskClaim(input: unknown) {
   }
   // A recovery run stays read-only on a subsequent same-run claim refresh.
   // Never clear the signal just because its diagnostic lease already exists.
-  const recoveryRequired = unresolved && (reclaimed || checkpoint?.runId !== requestedRunId
+  const recoveryRequired = !resumedDraft && unresolved && (reclaimed || checkpoint?.runId !== requestedRunId
     || ['refused', 'review_required'].includes(checkpoint?.phase ?? ''));
   const claimedAt = sameRun ? current.executionClaim!.claimedAt : t;
   const claim = executionClaim(requestedRunId, args.actor, claimedAt, t, args.leaseMinutes);
   const history = [...(current.history ?? []), {
     at: t,
     actor: args.actor,
-    event: sameRun ? 'worker_claim_refreshed' : recoveryRequired ? 'worker_reclaimed_checkpoint_review_required' : reclaimed ? 'worker_reclaimed' : 'worker_claimed',
-    detail: reclaimed
+    event: resumedDraft ? DIRECT_DRAFT_RECLAIM_EVENT : sameRun ? 'worker_claim_refreshed' : recoveryRequired ? 'worker_reclaimed_checkpoint_review_required' : reclaimed ? 'worker_reclaimed' : 'worker_claimed',
+    detail: resumedDraft ? `Verified existing unpublished draft PR ${args.resumeDraftPrNumber}; unchanged head ${checkpoint!.headSha}; expired run ${checkpoint!.runId}; fresh run ${requestedRunId}. No merge or scoring performed.` : reclaimed
       ? `Reclaimed stale/unleased in_progress work with run ${requestedRunId}; previous claim ${current.executionClaim?.runId ?? 'none'}. ${recoveryRequired ? 'Unresolved Git checkpoint; READ-ONLY audit required; no replay.' : ''}`
       : `Claimed execution with ephemeral run ${requestedRunId}; lease expires ${claim.expiresAt}.`
   }];
@@ -1404,6 +1441,7 @@ export async function seoTaskClaim(input: unknown) {
     executionClaim: claim,
     history: history.slice(-100),
     gitOperationCheckpointRequired: current.gitOperationCheckpointRequired || current.status !== 'in_progress',
+    ...(resumedDraft ? {gitOperationCheckpoint:{...checkpoint!,runId:requestedRunId,updatedAt:t}} : {}),
     revision: args.expectedRevision + 1,
     updatedAt: t
   };
@@ -1503,6 +1541,7 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
   const args = seoTaskUpdateSchema.parse(input);
   if(isReservedMergedRecoveryEvent(args.appendHistory?.event))
     throw Error('This historical merged recovery receipt is reserved for the internal verified controller');
+  if(args.appendHistory?.event===DIRECT_DRAFT_RECLAIM_EVENT)throw Error('Direct draft reclaim history is reserved for the verified claim transition');
   if(args.appendHistory?.event===DIRECT_DRAFT_REVISION_EVENT||args.appendHistory?.event===DIRECT_DRAFT_RETIREMENT_EVENT)
     throw Error('Direct draft revision history is reserved for the verified transition');
   const previous = await readDocument('seoTasks', args.id);
