@@ -2774,3 +2774,45 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  assert.equal(signedPublicHtmlIdentity(noindex,u,null),false);assert.equal(finalDraftSample(u,o,noindex,'full-article-if-fits-v3'),null);
  console.log('Kokeniwa JP exact badge grid: native full body matches V1 identity, no-JS renderer preserved, strict reject cases');
 }
+
+// Real, losslessly captured public qualification page with standard Markdown
+// numeric right alignment. This fixture is not a Clef receipt or authorization
+// to rescore an already assessed article version.
+{
+ const f=JSON.parse(readFileSync(new URL('./fixtures/qualification-table-right-align-public-html.json',import.meta.url),'utf8'));
+ const bytes=gunzipSync(Buffer.from(f.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(f.url).origin;
+ const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
+ const v3='full-article-if-fits-v3' as const;
+ assert.equal(bytes.length,f.rawBytes);assert.equal(sha(bytes),f.rawSha256);
+ const walk=(n:any):any[]=>[n,...(n.childNodes??[]).flatMap(walk)],els=(n:any)=>(n.childNodes??[]).filter((x:any)=>x.tagName);
+ const dom=parse(html),article=walk(dom).find(x=>x.tagName==='article'),parts=els(article),body=els(parts[2]);
+ const text=(n:any):string=>n.nodeName==='#text'?n.value:(n.childNodes??[]).map(text).join(' ');
+ const full=[parts[1],...body.slice(0,-1)].map(text).join(' ').replace(/\s+/g,' ').trim();
+ const cells=walk(article).filter(n=>n.attrs?.some((a:any)=>a.name==='style'&&a.value==='text-align:right'));
+ assert.deepEqual(cells.map(n=>n.tagName),['th','td','td','td']);
+ assert.ok(cells.every(n=>n.parentNode?.tagName==='tr'));
+ const sample=finalDraftSample(f.url,site,html,v3);
+ assert.ok(sample);assert.equal(sample.excerpt,full);assert.equal(sample.fullSha,sha(full));assert.equal(sample.fullSha,f.expectedFullSha);
+ assert.equal(sample.excerptSha,sample.fullSha);assert.equal(Buffer.byteLength(full),f.expectedFullBytes);
+ // Styling is not a new reading version: identical full body and hash
+ // even if the same cells are left at default alignment.
+ const noAlign=html.replaceAll(' style="text-align:right"','');
+ assert.notEqual(noAlign,html);
+ assert.deepEqual(finalDraftSample(f.url,site,noAlign,v3),sample);
+ const change=(from:string,to:string)=>{assert.ok(html.includes(from),from);return html.replace(from,to);};
+ for(const bad of [
+  change('style="text-align:right"','style="text-align:right;display:none"'),
+  change('style="text-align:right"','style="text-align:left"'),
+  change('style="text-align:right"','style="display:none"'),
+  change('style="text-align:right"','style="text-align:right" onclick="alert(1)"'),
+  change('<h1>','<h1 style="text-align:right">'),
+  change('<th style="text-align:right">','<th style="text-align:right" hidden>'),
+  change('</th>','<script>bad()</script></th>'),
+  change('</th>',' reader@example.com</th>'),
+  change('</head>','<meta name="robots" content="noindex"></head>'),
+ ])assert.equal(finalDraftSample(f.url,site,bad,v3),null);
+ const unknown=f.url.replace('/jitensha-gishi/','/unknown/');
+ const foreign=f.url.replace(site,'https://foreign.invalid');
+ for(const u of [unknown,foreign])assert.equal(finalDraftSample(u,new URL(u).origin,html.replaceAll(f.url,u),v3),null);
+ console.log('Qualification normal Markdown right alignment: exact complete body identity, same-version equality and strict negative controls');
+}

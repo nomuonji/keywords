@@ -1005,9 +1005,13 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       // Restrict observed heading/list/anchor classes and disallow unknown
       // widgets, hidden text, executable markup and attribute tag boundaries.
       for(const a of attrs(child)){
-        // The exact legal and TOEIC pages' score tables use right-aligned
-        // numeric cells. Preserve reading text; never allow other inline CSS.
-        if((legalQuickFacts||identity.docId==='lifestyle/Language/eigo/toeic-l-r-800')&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
+        // Docusaurus Markdown right-alignment produces this exact inline
+        // style on table cells. Only permit literal alignment on cells in an
+        // actual table row; all other inline CSS and markup stay rejected.
+        const row=child.parentNode,group=row?.parentNode;
+        const inTable=is(row,'tr')&&(is(group,'table')||
+          (['thead','tbody','tfoot'].includes(tag(group))&&is(group?.parentNode,'table')));
+        if(!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right'&&inTable)continue;
         if(a.namespace||!['class','id','href','target','rel','aria-label','title','translate','colspan','rowspan'].includes(a.name))return false;
         if(a.name==='class'&&a.value!==''&&!(is(child,'a')&&a.value==='hash-link')&&
           !(/^h[2-6]$/.test(tag(child))&&a.value==='anchor anchorTargetStickyNavbar_Vzrq'))return false;
