@@ -160,7 +160,11 @@ const due = scheduler.slice(scheduler.indexOf('async function sweepProperty'), s
 assert.match(due, /let proactiveAuthorizationBlocked = false/);
 assert.match(due, /callFailures\.some\([\s\S]*?isGoogleInspectionAuthorizationFailure\(item\.error\)\)\) proactiveAuthorizationBlocked = true/);
 assert.match(due, /if \(isGoogleInspectionAuthorizationFailure\(message\)\) proactiveAuthorizationBlocked = true/);
-assert.match(scheduler, /if \(remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked\) \{\s*for \(const site of ordered\) \{\s*try \{\s*const rows = await allIndexationRows\(site\.id\)/);
+assert.match(due, /emptyProactiveInventories\.delete\(site\.id\);[\s\S]*?siteIndexationInspectWithObservationSummary\([\s\S]*?if \(result\.proactiveInventoryEmpty === true\) emptyProactiveInventories\.add\(site\.id\)/,
+  'only the last actual due call may certify the inventory; errors and unknowns discard prior proof');
+assert.match(scheduler, /if \(remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked\) \{\s*for \(const site of ordered\) \{[\s\S]*?if \(emptyProactiveInventories\.has\(site\.id\)\) continue;\s*try \{\s*const rows = await allIndexationRows\(site\.id\)/);
+assert.match(scheduler, /isProactiveInspectionCandidate\(row, Number\.MAX_SAFE_INTEGER, proactiveMinAgeHours\)/,
+  'recent otherwise eligible URLs remain on the fresh-read path, without time-boundary error');
 
 
 console.log(JSON.stringify({
