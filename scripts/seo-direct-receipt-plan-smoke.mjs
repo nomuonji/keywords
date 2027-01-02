@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {prepareDirectReceipt as make,preflightFreshDelivery,planFreshIntakeGroups,planFreshIntakeGroupsFromCli} from './seo-direct-receipt-plan.mjs';
+import {prepareDirectReceipt as make,preflightFreshDelivery,planFreshIntakeGroups,planFreshIntakeGroupsFromCli,prepareCurioGalleryRepairReceipt} from './seo-direct-receipt-plan.mjs';
 const now='2026-01-01T01:00:00Z',claimRunId='test-fresh-run',sha=c=>c.repeat(40);
 const t={id:'fixture',repo:'fixture/site',revision:2,status:'in_progress',deliveryHandoff:{state:'none'},
   executionClaim:{actor:'seo_worker',runId:claimRunId,expiresAt:'2026-01-01T02:00:00Z'},gitOperationCheckpoint:null,gitOperationCheckpointRequired:true,history:[]};
@@ -37,6 +37,13 @@ for(const changed of [{gitOperationCheckpoint:{...waiting.gitOperationCheckpoint
   assert.throws(()=>p({...waiting,...changed},'handed_off',verified),/Do not submit/);
 }
 assert.throws(()=>p(started,'handed_off',verified),/saved intent/);
+// A caller cannot grant the special historical repair with an observation
+// or an optional top-level value on the ordinary receipt path.
+assert.throws(()=>make({task:waiting,claimRunId,stage:'handed_off',now,
+  verifiedCurioBase:sha('d'),observed:{...common,...verified,verifiedBaseBeforeMerge:sha('d'),
+    verifiedCurioBase:sha('d'),combinedCiPassed:true}}),/verified original base/);
+await assert.rejects(()=>prepareCurioGalleryRepairReceipt({task:waiting,claimRunId,now,
+  evidence:{github:[],preview:{verified:true},publicArtifact:{verified:true}},note:'fixture'}),/unique exact GitHub request/);
 console.log('offline fresh direct receipt plan: positive sequence, immutable identity, exact terminal envelope and fail-closed cases passed');
 
 const fresh={...t,status:'ready',revision:1,executionClaim:null,gitOperationCheckpoint:null,gitOperationCheckpointRequired:false};
