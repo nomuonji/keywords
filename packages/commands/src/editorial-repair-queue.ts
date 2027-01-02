@@ -151,6 +151,11 @@ const qualificationDocPaths=[
   '/docs/legal-accounting/Legal/chizai/benrishi/',
   '/docs/etc/General/iaap-was/',
   '/docs/lifestyle/Language/eigo/toeic-l-r-800/',
+  '/docs/technology/General/ouyou-jouhou-gijutsusha-ap/',
+  '/docs/technology/General/jouhou-shori-anzen-kakuho-shienshi/',
+  '/docs/medical-welfare/hoikushi-kokka-shiken/',
+  '/docs/industry/General/denken-isshu/',
+  '/docs/industry/General/denken-ni-shu/',
 ];
 // Do not let a case-swapped alias evade a verified path's required extractor.
 export function qualificationDocCaseAlias(url:string):boolean {

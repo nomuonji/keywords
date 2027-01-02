@@ -2150,7 +2150,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  const oldV1=finalDraftSample(site+'/docs/legacy-fixture/',site,html)!,oldV2=finalDraftSample(site+'/docs/legacy-fixture/',site,html,v2)!;
  assert.equal(oldV1.fullSha,c.oldFullSha);assert.equal(oldV1.excerptSha,c.oldExcerptSha);assert.equal(oldV2.fullSha,oldV1.fullSha);
  assert.equal(requiredPublicExtractorVersion(c.url),marker);assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
- const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
+ const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg===seg.toLowerCase()?seg.toUpperCase():seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
  for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://outside.invalid'),site+'/docs/technology/General/unwitnessed/',site+'/docs/etc/General/unwitnessed/',site+'/docs/lifestyle/Language/eigo/unwitnessed/'])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
@@ -2195,7 +2195,8 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
 // The raw fixture is a normal Docusaurus build from unchanged public source;
 // live browser canonical and article structure were verified separately.
 {
- const fixtures=JSON.parse(readFileSync(new URL('./fixtures/qualification-two-public-source-html.json',import.meta.url),'utf8'));
+ const fixtures=[...JSON.parse(readFileSync(new URL('./fixtures/qualification-two-public-source-html.json',import.meta.url),'utf8')),
+  ...JSON.parse(readFileSync(new URL('./fixtures/qualification-five-current-public-html.json',import.meta.url),'utf8'))];
  for(const c of fixtures){
   const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(c.url).origin;
   const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
@@ -2237,6 +2238,10 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     change('<section class="section_SGtX"','<p>'+'reader guidance with additional material. '.repeat(600)+'</p><section class="section_SGtX"')];
   for(const h of bad.slice(0,-1)){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
   assert.equal(finalDraftSample(c.url,site,bad.at(-1)!,v3),null);
+  if(c.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'){
+    const start=html.indexOf('<article>'),badReact=html.slice(0,start)+html.slice(start).replace('<!-- -->','<!-- replaced -->');
+    assert.notEqual(badReact,html);assert.equal(finalDraftSample(c.url,site,badReact,v3),null);
+  }
   console.log(c.id+' exact current public-source build: full DOM equality and strict negatives');
  }
 }
