@@ -883,6 +883,11 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     'https://shikaku.antonbase.com/docs/legal-accounting/Legal/chizai/benrishi/':{category:'legal-accounting',label:'法律・会計',code:'LAW',english:'Legal & Accounting',docId:'legal-accounting/Legal/chizai/benrishi',reactSeparator:false},
     'https://shikaku.antonbase.com/docs/etc/General/iaap-was/':{category:'etc',label:'その他',code:'OTHER',english:'Other',docId:'etc/General/iaap-was',reactSeparator:false},
     'https://shikaku.antonbase.com/docs/lifestyle/Language/eigo/toeic-l-r-800/':{category:'lifestyle',label:'ライフスタイル',code:'LIFE',english:'Lifestyle',docId:'lifestyle/Language/eigo/toeic-l-r-800',reactSeparator:false},
+    'https://shikaku.antonbase.com/docs/technology/General/ouyou-jouhou-gijutsusha-ap/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/ouyou-jouhou-gijutsusha-ap',reactSeparator:true},
+    'https://shikaku.antonbase.com/docs/technology/General/jouhou-shori-anzen-kakuho-shienshi/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/jouhou-shori-anzen-kakuho-shienshi',reactSeparator:true},
+    'https://shikaku.antonbase.com/docs/medical-welfare/hoikushi-kokka-shiken/':{category:'medical-welfare',label:'医療・福祉',code:'MED',english:'Medical & Welfare',docId:'medical-welfare/hoikushi-kokka-shiken',reactSeparator:false},
+    'https://shikaku.antonbase.com/docs/industry/General/denken-isshu/':{category:'industry',label:'業界別',code:'FIELD',english:'Industry',docId:'industry/General/denken-isshu',reactSeparator:false},
+    'https://shikaku.antonbase.com/docs/industry/General/denken-ni-shu/':{category:'industry',label:'業界別',code:'FIELD',english:'Industry',docId:'industry/General/denken-ni-shu',reactSeparator:false},
   };
   const variant=exactReadingVariants[canonical];
   const category=variant?.category??(legalQuickFacts?'legal-accounting':'business');
@@ -898,9 +903,12 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     return variant?.reactSeparator===true&&n.nodeName==='#comment'&&n.data===' '&&
       !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
       html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
-      cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
-      cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
-      is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n';
+      ((cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
+       cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
+       is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n')||
+       (variant.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'&&cs?.length===5&&cs[1]===n&&
+       cs[0].nodeName==='#text'&&!!cs[0].value.trim()&&cs[2].nodeName==='#text'&&cs[2].value==='\n'&&
+       is(cs[3],'ul',{})&&cs[4].nodeName==='#text'&&cs[4].value==='\n'));
   };
   const witnessedVisibleAncestry=(article:any):boolean=>{
     // Witness the renderer's actual fixed wrappers; do not permit unknown
