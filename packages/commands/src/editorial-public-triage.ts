@@ -27,7 +27,7 @@ export type EditorialTriage={status:'sampled'|'partial'|'skipped'|'failed';captu
 const PORTAL='https://my-portal-agent.netlify.app/internal/editorial-triage';
 export const EDITORIAL_AUDIENCE='my-portal:editorial-triage:v1';
 const MAX_PAGES=4, MAX_EXCERPT=1800, MAX_RESPONSE_BYTES=500_000;
-const MAX_REQUESTS=64, MAX_INPUT_BYTES=500_000;
+const MAX_REQUESTS=80, MAX_INPUT_BYTES=500_000;
 // Clef Flash has a 24k input context; at 3455 neurons/M tokens its
 // maximum successful request costs <83 neurons. Reserve 100 before each call,
 // release only on a valid metered reply; uncertainty/failure keeps the reserve.
