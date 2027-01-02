@@ -1540,22 +1540,22 @@ console.log('Editorial triage: recent verified release priority, quota, hash reu
  assert.equal(missingCalls,10);assert.equal(missing.scored,10);
  assert.equal(missing.releasePrioritySingletonScored,10);assert.deepEqual(missing.scoreRequestAttemptsByCardinality,[10,0,0,0]);
  assert.equal(missing.stopCause,'editorial_daily_budget');assert.equal((await unmetered(origin,list)).reason,'run_budget_or_provider_stop');
- // Same 64 request cap shared across sites, even when all prefixes score.
+ // Same 80 request cap shared across sites, even when all prefixes score.
  let total=0;
  const bounded=createEditorialTriage({tokenProvider:async()=> 'fixture-only',freeOnly:'confirmed-free',budgetDay:day},async(input,init)=>{
    if(String(input).startsWith('https://prefix-fixture-'))return new Response(html(String(input)),{headers:{'content-type':'text/html'}});
    total++;return native(JSON.parse(String(init?.body)).excerpts.length);
  },()=>now);
- for(let i=0;i<22;i++){
+ for(let i=0;i<27;i++){
    const site='https://prefix-fixture-'+i+'.antonbase.com', rows=Array.from({length:4},(_,j)=>site+'/blog/page-'+j);
    const release=new Map(rows.slice(0,2).map((u,j)=>[canonicalKey(u),now.getTime()-1000+j]));
    const result=await bounded(site,rows,undefined,{limit:4,recentVerifiedAt:release,queueRouting:routing});
-   if(i<21){assert.equal(result.scored,4);assert.deepEqual(result.scoreRequestAttemptsByCardinality,[2,1,0,0]);}
-   else{assert.equal(result.scored,1);assert.equal(result.stopCause,'request_cap');assert.deepEqual(result.scoreRequestAttemptsByCardinality,[1,0,0,0]);}
+   if(i<26){assert.equal(result.scored,4);assert.deepEqual(result.scoreRequestAttemptsByCardinality,[2,1,0,0]);}
+   else{assert.equal(result.scored,2);assert.equal(result.stopCause,'request_cap');assert.deepEqual(result.scoreRequestAttemptsByCardinality,[2,0,0,0]);}
  }
- assert.equal(total,64);
+ assert.equal(total,80);
  assert.equal((await bounded(origin,list)).stopCause,'request_cap');
- console.log('Verified release priority singleton payload, ordinary packing, exact reuse/hold, malformed reply, quota and 64 request cap verified');
+ console.log('Verified release priority singleton payload, ordinary packing, exact reuse/hold, malformed reply, quota and 80 request cap verified');
 }
 
 // Continuous recent-release traffic must not truncate all unknown-route
@@ -1750,8 +1750,8 @@ assert.ok(!stale.queue.some(v=>canonicalKey(v.url)===obsolete.key));
 console.log('Four-page JSON envelope, Unicode windows, hashes, stale sample and no-retry behavior tested');
 
 /* Mixed rendering: only two of every four selected public pages can be read.
- * Legacy: 4 x 2-page requests/site; packed: 2 x 4. At the same 64 requests,
- * 16 legacy sites = 128 pages, vs 32 sites = 256, without changing limits. */
+ * Legacy: 4 x 2-page requests/site; packed: 2 x 4. At the same 80 requests,
+ * 20 legacy sites = 160 pages, vs 40 sites = 320, without changing the packing. */
 let packCalls=0,packRendered=0;const origins=new Set<string>();
 const sparse=createEditorialTriage({tokenProvider:async()=> 'fixture',freeOnly:'confirmed-free',budgetDay:capDay},async(input,init)=>{
   const u=new URL(String(input));
@@ -1766,12 +1766,12 @@ const sparse=createEditorialTriage({tokenProvider:async()=> 'fixture',freeOnly:'
   origins.add(owner);packCalls++;const inputTokens=300+550*a.length;
   return Response.json({mode:'advisory',advisoryOnly:true,inputTokens,estimatedNeurons:inputTokens*3455/1_000_000,results:a.map(()=>({valueRisk:.18,claimRisk:.23}))});
 },()=>capNow);
-for(let n=0;n<32;n++){
+for(let n=0;n<40;n++){
   const site='https://test'+n+'.antonbase.com',rows=Array.from({length:16},(_,i)=>site+'/blog/'+String(i).padStart(2,'0'));
-  const hit=await sparse(site,rows,undefined,{limit:16});assert.equal(hit.scored,8);assert.equal(hit.attempted,n===31?14:16);assert.equal(hit.queue.length,8);
+  const hit=await sparse(site,rows,undefined,{limit:16});assert.equal(hit.scored,8);assert.equal(hit.attempted,n===39?14:16);assert.equal(hit.queue.length,8);
 }
-assert.equal(origins.size,32);assert.equal(packCalls,64);
-const afterCap=await sparse(origin,urls);assert.equal(afterCap.stopCause,'request_cap');assert.equal(packCalls,64);assert.equal(packRendered,510);
+assert.equal(origins.size,40);assert.equal(packCalls,80);
+const afterCap=await sparse(origin,urls);assert.equal(afterCap.stopCause,'request_cap');assert.equal(packCalls,80);assert.equal(packRendered,638);
 assert.equal((await deniedScan(origin,urls)).stopCause,'portal_http_503_FREE_CONFIGURATION_REQUIRED');
 assert.equal((await capped(origin,urls)).stopCause,'editorial_daily_budget');
 // Render misses record only fixed aggregate failure classes, with no URL or body.
