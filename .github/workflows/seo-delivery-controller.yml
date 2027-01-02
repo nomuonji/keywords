@@ -10,6 +10,21 @@ on:
         type: string
         required: false
         default: ''
+      draft_reclaim_pr_number:
+        description: 'Recover only the exact expired unpublished draft PR (0 disables)'
+        type: number
+        required: false
+        default: 0
+      draft_reclaim_expected_revision:
+        description: 'Exact current Task revision for draft reclaim'
+        type: number
+        required: false
+        default: 0
+      draft_reclaim_run_id:
+        description: 'Fresh execution run ID chosen and retained by the active assigned Worker'
+        type: string
+        required: false
+        default: ''
       recovery_preview_only:
         description: 'Read-only exact interrupted direct PR combined-tree preview; never deliver or verify publication'
         type: boolean
@@ -81,6 +96,7 @@ jobs:
       # Prefer repo variable, but accept an existing Actions secret as well.
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      SEO_DIRECT_DRAFT_RECLAIM_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.draft_reclaim_pr_number != 0 || inputs.draft_reclaim_expected_revision != 0 || inputs.draft_reclaim_run_id != '') }}
       SEO_RECOVERY_PREVIEW_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_preview_only) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Preview interrupted Book merge (read only)')) }}
       SEO_VINEXT_PROOF_ONLY: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Validate pinned Vinext article (read only)') }}
       SEO_DELIVERY_MAX_TASKS: '2'
@@ -102,7 +118,7 @@ jobs:
         run: |
           if [ -z "$SEO_DELIVERY_GITHUB_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            if [ "$SEO_EXACT_PUBLICATION_REQUEST" = "true" ] || [ "$SEO_RECOVERY_PREVIEW_MODE" = "true" ] || [ "$SEO_VINEXT_PROOF_ONLY" = "true" ]; then
+            if [ "$SEO_DIRECT_DRAFT_RECLAIM_MODE" = "true" ] || [ "$SEO_EXACT_PUBLICATION_REQUEST" = "true" ] || [ "$SEO_RECOVERY_PREVIEW_MODE" = "true" ] || [ "$SEO_VINEXT_PROOF_ONLY" = "true" ]; then
               echo "::error::Selected publication verification cannot run because controller credentials are unavailable."
               exit 1
             fi
@@ -124,7 +140,7 @@ jobs:
         run: npm install --ignore-scripts
 
       - name: Read-only pinned Vinext managed article proof
-        if: steps.config.outputs.enabled == 'true' && env.SEO_VINEXT_PROOF_ONLY == 'true'
+        if: steps.config.outputs.enabled == 'true' && env.SEO_VINEXT_PROOF_ONLY == 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true'
         run: |
           set -euo pipefail
           # Reviewed exact draft verifier bytes only, never a moving PR ref.
@@ -135,7 +151,7 @@ jobs:
           npx --no-install tsx scripts/seo-vinext-hosted-proof.ts
 
       - name: Read-only interrupted merge preview
-        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE == 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true'
+        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE == 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true'
         env:
           SEO_RECOVERY_EXACT_TASK: ${{ github.event_name == 'workflow_dispatch' && inputs.task_id || '' }}
           SEO_RECOVERY_EVENT: ${{ github.event_name }}
@@ -151,9 +167,15 @@ jobs:
             npx tsx scripts/seo-interrupted-recovery.ts seo-books-migration-reading-guides-20261211 --preview-direct-merge
           fi
 
+      - name: Reclaim exact expired unpublished draft (no delivery)
+        if: steps.config.outputs.enabled == 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE == 'true'
+        # Read private inputs from GITHUB_EVENT_PATH; the runner must never
+        # print them in the step environment or expanded shell command.
+        run: npx --no-install tsx scripts/seo-interrupted-recovery.ts --reclaim-unsubmitted-direct-draft
+
       - name: Deliver SEO branches
         id: delivery
-        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event.schedule != '13 4 * * *' && !(github.event_name == 'workflow_dispatch' && inputs.verification_only)
+        if: steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event.schedule != '13 4 * * *' && !(github.event_name == 'workflow_dispatch' && inputs.verification_only)
         env:
           SEO_DELIVERY_TASK_ID: ${{ github.event_name == 'repository_dispatch' && github.event.client_payload.task_id || github.event_name == 'workflow_dispatch' && inputs.task_id || '' }}
         run: npx tsx scripts/seo-delivery-controller.ts
@@ -163,14 +185,14 @@ jobs:
         # Worker dispatch wakes delivery exactly once. After its merge, keep
         # this same Actions run alive briefly for Cloudflare Pages publication.
         # No merge -> no polling; timeout -> pending for routine recovery.
-        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.delivery.outputs.completed_task_ids != '' }}
+        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.delivery.outputs.completed_task_ids != '' }}
         env:
           SEO_PUBLICATION_TARGET_TASK_IDS: ${{ steps.delivery.outputs.completed_task_ids }}
           SEO_PUBLICATION_WAIT_MS: '240000'
         run: npx tsx scripts/seo-publication-verifier.ts
 
       - name: Verify selected published SEO Task
-        if: ${{ success() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
+        if: ${{ success() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.verification_only && inputs.task_id != '' }}
         env:
           # The verifier reads and masks the exact ID from GITHUB_EVENT_PATH.
           SEO_PUBLICATION_EXACT_DISPATCH: '1'
@@ -183,7 +205,7 @@ jobs:
         # scheduled sweeps and on edits to this verifier, not on each dispatch.
         # Keep publication independent for non-quota failures only. Avoid
         # querying the same throttled database again within this run.
-        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.immediate_publication.outputs.firestore_quota_blocked != 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_publications || inputs.verification_only) && !(inputs.verification_only && inputs.task_id != ''))) }}
+        if: ${{ !cancelled() && steps.config.outputs.enabled == 'true' && env.SEO_RECOVERY_PREVIEW_MODE != 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE != 'true' && env.SEO_VINEXT_PROOF_ONLY != 'true' && steps.delivery.outputs.firestore_quota_blocked != 'true' && steps.immediate_publication.outputs.firestore_quota_blocked != 'true' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.verify_publications || inputs.verification_only) && !(inputs.verification_only && inputs.task_id != ''))) }}
         env:
           # Only the ordinary 2h sweep may skip a previously proved identical
           # Pages release with an unchanged literal failure. Daily 04:13 UTC,

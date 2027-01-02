@@ -27,7 +27,7 @@ import {
   seoRecoveryPortfolioUpdate,
   seoRecoverySiteUpdate,
   seoPortfolioPolicyGet, seoPortfolioPolicyUpdate, seoPortfolioAllocationStatus,
-  seoTaskClaim,
+  seoTaskClaim, reclaimVerifiedExpiredDraft,
   seoTaskCreate,
   seoTaskGet,
   seoTaskHeartbeat,
@@ -102,7 +102,7 @@ globalThis.fetch = async (input, init) => {
       .map(document => ({ document }));
     if (collection === 'seoTasks') seoTaskDocumentsRead += rows.length;
     if (collection === 'optimizationEvents') optimizationEventDocumentsRead += rows.length;
-    if(collection==='optimizationEvents'){
+    if(collection==='optimizationEvents'||(collection==='seoTasks'&&filters.some(({fieldFilter}:any)=>fieldFilter.field.fieldPath==='repo'))){
       const readTime='2026-12-30T04:45:00.000Z';
       return Response.json(rows.length ? rows.map(row=>({...row,readTime})) : [{readTime}]);
     }
@@ -529,6 +529,87 @@ try {
   // Isolate this synthetic completed Task from the subsequent query-volume fixture.
   docs.delete(`${root}seoTasks/${batchReady.id}`);
 
+
+  // Existing controller's exact recovery hands authority back to the active
+  // Worker that selected the new run ID, never to a random unowned lease.
+  {
+    const id='seo-direct-reclaim-worker-fixture',repo='nomuonji/draft-fixture',siteId='draft-fixture',
+      articleId='draft-fixture-article',target='https://draft-fixture.example.com/blog/article/',
+      path='src/content/blog/article.mdx',branch='seo/'+id,base='a'.repeat(40),head='b'.repeat(40),blob='c'.repeat(40),
+      oldRun='old-draft-run-001',workerRun='active-worker-run-002',prNumber=96,actor='seo_worker';
+    const claimedAt=new Date(Date.now()-3*3600000).toISOString(),checkpointAt=new Date(Date.now()-2*3600000).toISOString(),
+      expiredAt=new Date(Date.now()-3600000).toISOString();
+    const seed=(collection:string,id:string,value:Record<string,unknown>)=> {
+      const name=root+collection+'/'+id;
+      docs.set(name,{name,fields:Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).map(([k,v])=>[k,field(v)])),updateTime:'draft-fixture-1'});
+    };
+    seed('sites',siteId,{...site,id:siteId,siteConceptId:null,localProjectId:null,repository:repo,productionUrl:'https://draft-fixture.example.com/',status:'active',revision:1});
+    seed('articles',articleId,{id:articleId,siteId,repo,repoPath:path,canonicalUrl:target,slug:'article',title:'Fixture',status:'draft',revision:1});
+    const cp={phase:'handoff_intent',runId:oldRun,transport:'prepared',branch,baseSha:base,headSha:head,paths:[path],detail:'Direct-Repo-Batch: v1\nAlready-built draft fixture',updatedAt:checkpointAt};
+    seed('seoTasks',id,{...batchReady,id,repo,siteId,articleIds:[articleId],targetUrls:[target],taskType:'revise',status:'in_progress',revision:9,
+      resultCommitSha:null,completedAt:null,gitOperationCheckpointRequired:true,gitOperationCheckpoint:cp,
+      executionClaim:{actor,runId:oldRun,claimedAt,heartbeatAt:checkpointAt,expiresAt:expiredAt},
+      history:[{at:claimedAt,actor,event:'worker_claimed',detail:'Claimed execution with ephemeral run '+oldRun+'; lease expires soon.'},
+        {at:checkpointAt,actor,event:'draft_pr_ci_verified',detail:'Fixture draft only; no native submission.'}]});
+    const pr={number:prNumber,state:'open',draft:true,merged:false,merged_at:null,user:{login:'nomuonji'},
+      head:{ref:branch,sha:head,repo:{full_name:repo}},base:{ref:'main',sha:base,repo:{full_name:repo}}};
+    const file={filename:path,status:'modified',sha:blob};
+    const prefix='https://api.github.com/repos/'+repo;
+    const responses:Record<string,unknown>={
+      '':{full_name:repo,archived:false,default_branch:'main'},'/git/ref/heads/main':{ref:'refs/heads/main',object:{sha:base}},
+      ['/git/ref/heads/'+branch]:{ref:'refs/heads/'+branch,object:{sha:head}},
+      ['/pulls?state=all&head='+encodeURIComponent('nomuonji:'+branch)+'&per_page=100']:[pr],
+      '/pulls/96':pr,'/pulls/96/files?per_page=100':[file],'/pulls/96/reviews?per_page=100':[],
+      '/pulls?state=open&per_page=100':[pr],
+      ['/git/commits/'+head]:{sha:head,parents:[{sha:base}]},
+      ['/compare/'+base+'...'+head]:{status:'ahead',ahead_by:1,behind_by:0,total_commits:1,merge_base_commit:{sha:base},files:[file]}};
+    const prevFetch=globalThis.fetch;
+    const env={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:'nomuonji/keywords',GITHUB_WORKFLOW:'seo-delivery-controller',
+      GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',
+      SEO_DIRECT_DRAFT_RECLAIM_MODE:'true',SEO_DELIVERY_GITHUB_TOKEN:'fixture-only'};
+    const savedEnv=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+    globalThis.fetch=async(input,init)=>{
+      const url=String(input);
+      if(!url.startsWith(prefix))return prevFetch(input,init);
+      assert.equal(init?.method,'GET','reclaim never writes GitHub');
+      const suffix=url.slice(prefix.length); assert(suffix in responses,'Unexpected GitHub read '+suffix); return Response.json(responses[suffix]);
+    };
+    try {
+      Object.assign(process.env,env);
+      const before=await seoTaskGet({id});
+      await assert.rejects(reclaimVerifiedExpiredDraft(id,before.revision,prNumber,oldRun),/not eligible/);
+      assert.equal((await seoTaskGet({id})).revision,before.revision);
+      const recovered=await reclaimVerifiedExpiredDraft(id,before.revision,prNumber,workerRun);
+      assert.equal(recovered.recoveryRequired,false);
+      assert.equal(recovered.executionClaim?.runId,workerRun);
+      // This is the normal API readback by the same Worker, not controller logs.
+      const handed=await seoTaskGet({id});
+      assert.equal(handed.revision,before.revision+1);
+      assert.equal(handed.executionClaim?.runId,workerRun);
+      assert.equal(handed.executionClaim?.actor,actor);
+      assert.equal(handed.gitOperationCheckpoint?.runId,workerRun);
+      assert.equal(handed.gitOperationCheckpoint?.headSha,head);
+      assert.equal(handed.gitOperationCheckpoint?.baseSha,base);
+      assert.deepEqual(handed.gitOperationCheckpoint?.paths,[path]);
+      assert.equal(handed.history.at(-1)?.event,'direct_draft_reclaimed');
+      assert.equal(handed.deliveryHandoff.state,'none');
+      assert.equal(handed.resultCommitSha,null);
+      await assert.rejects(reclaimVerifiedExpiredDraft(id,before.revision,prNumber,workerRun),/changed/);
+      await assert.rejects(seoTaskClaim({id,expectedRevision:handed.revision,actor,runId:'unassigned-run-003'}),/active execution claim/);
+      await assert.rejects(seoTaskClaim({id,expectedRevision:handed.revision,actor:'chatgpt_seo_worker',runId:workerRun}),/original claim actor/);
+      const continuing=await seoTaskClaim({id,expectedRevision:handed.revision,actor,runId:workerRun});
+      assert.equal(continuing.recoveryRequired,false,'active assigned Worker can use existing claim refresh');
+      const worked=await seoTaskUpdate({id,expectedRevision:continuing.revision,claimRunId:workerRun,
+        appendHistory:{actor,event:'draft_reclaim_worker_started',detail:'Synthetic assigned Worker resumed exact draft; no score or publication.'}});
+      assert.equal(worked.executionClaim?.runId,workerRun);
+      assert.equal((await seoTaskGet({id})).history.at(-1)?.event,'draft_reclaim_worker_started');
+      console.log('Expired draft reclaim passes the existing Task GET, same-actor claim refresh and Worker CAS with a caller-selected run; no Git mutation, competing run or stale dispatch.');
+    } finally {
+      globalThis.fetch=prevFetch;
+      for(const [key,value] of Object.entries(savedEnv))if(value===undefined)delete process.env[key];else process.env[key]=value;
+      docs.delete(root+'seoTasks/'+id);docs.delete(root+'articles/'+articleId);docs.delete(root+'sites/'+siteId);
+    }
+  }
 
   // Synthetic same-run unpublished draft revision. Existing public HTML
   // fixture is local test material; no actual GitHub, Cloudflare or Clef call.
