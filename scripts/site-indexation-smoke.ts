@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { field, value } from '../packages/db/src/firestore.js';
+import { isProactiveInspectionCandidate } from './site-indexation-policy.js';
 import {
   siteIndexationInspect,
   siteIndexationInspectWithObservationSummary,
@@ -583,6 +584,60 @@ try {
   assert.equal(noDuePublicTrace.filter(row=>row.includes('/indexationQuotaDays/')).length,1);
   assert.deepEqual(noDuePublicTrace.filter(row=>!row.includes('/indexationQuotaDays/')),noDueInternalTrace);
   assert.equal(inspectedUrls.length,noDueGoogleBefore);
+
+  // Reuse a definitive negative proof from the due read without exposing rows,
+  // changing the public command, or adding any Firestore/Google request.
+  const mayNeedProactive = (row: Parameters<typeof isProactiveInspectionCandidate>[0]) =>
+    isProactiveInspectionCandidate(row, Number.MAX_SAFE_INTEGER, 48);
+  assert.ok(!Object.hasOwn(noneDue, 'proactiveInventoryEmpty'), 'missing predicate is unknown');
+  beforeTrace=requestTrace.length;
+  const provedEmpty=await siteIndexationInspectWithObservationSummary(noDueInput, mayNeedProactive);
+  assert.equal(provedEmpty.proactiveInventoryEmpty, true);
+  assert.equal(provedEmpty.inspected, 0);
+  assert.deepEqual(requestTrace.slice(beforeTrace), noDueInternalTrace);
+  beforeTrace=requestTrace.length;
+  await readSiteIndexationInventoryForBatch('site-observation');
+  const avoidedReads = requestTrace.slice(beforeTrace);
+  assert.equal(avoidedReads.filter(row=>row.startsWith('GET ') && row.includes('/documents/sites/site-observation')).length, 2,
+    'negative proof avoids the redundant site and compressed bundle GETs');
+
+  // A recently observed unresolved URL can mature during the sweep: keep the
+  // fresh-read path even when it is not old enough right now.
+  overrideVerdict='FAIL';
+  await siteIndexationInspect(input);
+  const hasPotential=await siteIndexationInspectWithObservationSummary(noDueInput, mayNeedProactive);
+  assert.ok(!Object.hasOwn(hasPotential,'proactiveInventoryEmpty'));
+  assert.equal(hasPotential.inspected,0);
+  const actualPotential=(await readSiteIndexationInventoryForBatch('site-observation')).find(row=>row.inspectionUrl===target)!;
+  assert.equal(isProactiveInspectionCandidate(actualPotential, Date.now(), 48),false);
+  assert.equal(mayNeedProactive(actualPotential),true);
+
+  function makeTargetDue() {
+    const path=root+'sites/site-observation/indexationBundle/current';
+    const doc=docs.get(path);
+    const rows=JSON.parse(gunzipSync(Buffer.from(String(value(doc.fields.data)),'base64')).toString('utf8'));
+    rows.find((item:any)=>item.inspectionUrl===target).nextInspectionAt='2026-01-01T00:00:00.000Z';
+    docs.set(path,{...doc,fields:{...doc.fields,data:field(gzipSync(Buffer.from(JSON.stringify(rows)), {level:6}).toString('base64'))},updateTime:'due-'+(++revision)});
+  }
+  // The successful CAS inventory, not the pre-inspection FAIL, can prove empty.
+  makeTargetDue();
+  overrideVerdict='PASS';
+  const firstCas=await siteIndexationInspectWithObservationSummary(noDueInput, mayNeedProactive);
+  assert.equal(firstCas.inspected,1);
+  assert.equal(firstCas.observationSummary?.inspected,1);
+  assert.equal(firstCas.proactiveInventoryEmpty,true);
+  // Known competing writes cause uncertainty even if the final rows are empty.
+  makeTargetDue();
+  replacePriorOnBundleConflict=true;
+  const conflictBefore=inspectedUrls.length;
+  const conflictedProof=await siteIndexationInspectWithObservationSummary(noDueInput, mayNeedProactive);
+  assert.equal(simulatedBundleConflicts,2);
+  assert.equal(inspectedUrls.length-conflictBefore,1);
+  assert.equal(conflictedProof.inspected,1);
+  assert.equal(conflictedProof.observationSummary?.inspected,1);
+  assert.ok(!Object.hasOwn(conflictedProof,'proactiveInventoryEmpty'));
+  assert.ok(!Object.hasOwn(await siteIndexationInspectWithObservationSummary(input, mayNeedProactive),'proactiveInventoryEmpty'),'explicit selection cannot produce a skip proof');
+  assert.ok(!Object.hasOwn(await siteIndexationInspect(noDueInput),'proactiveInventoryEmpty'),'ordinary public response is unchanged');
   overrideVerdict = undefined;
 
 

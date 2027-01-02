@@ -421,15 +421,24 @@ export async function siteIndexationInspect(input: unknown) {
 }
 
 // The existing local scheduler is the only caller of this opt-in entrypoint.
-export async function siteIndexationInspectWithObservationSummary(input: unknown) {
-  return inspectWithOptionalObservationSummary(input, true);
+export async function siteIndexationInspectWithObservationSummary(
+  input: unknown, mayNeedProactiveInspection?: (row: IndexationUrlRecord) => boolean
+) {
+  return inspectWithOptionalObservationSummary(input, true, mayNeedProactiveInspection);
 }
 
-async function inspectWithOptionalObservationSummary(input: unknown, reportObservations: boolean) {
+async function inspectWithOptionalObservationSummary(
+  input: unknown, reportObservations: boolean,
+  mayNeedProactiveInspection?: (row: IndexationUrlRecord) => boolean
+) {
   const args = z.object(siteIndexationInspectShape).strict().parse(input);
   const site = await readSite(args.siteId);
   if (!site.searchConsoleProperty) throw new Error('Site ' + site.id + ' has no Search Console property');
   const all = await readIndexationRows(site.id, decodeRecord);
+  // This is only a negative proof for the local scheduler, never cached URL selection.
+  // Explicit URL checks and the public command retain their existing shape.
+  const proveEmpty = (rows: IndexationUrlRecord[]) =>
+    !args.urls && mayNeedProactiveInspection ? !rows.some(mayNeedProactiveInspection) : undefined;
   const byId = new Map(all.map(record => [record.id, record]));
   let records: IndexationUrlRecord[];
   if (args.urls?.length) {
@@ -454,7 +463,8 @@ async function inspectWithOptionalObservationSummary(input: unknown, reportObser
     // No reservation occurred. Internal sweep callers only consume reserved
     // (default 0); public inspection still reports the actual property quota.
     ...(reportObservations ? { observationSummary: emptyInspectionObservationSummary() } :
-      { quota: await readQuota(site.searchConsoleProperty) })
+      { quota: await readQuota(site.searchConsoleProperty) }),
+    ...(proveEmpty(all) === true ? { proactiveInventoryEmpty: true } : {})
   };
   if (!searchConsoleCredentialsConfigured()) {
     throw new Error('Search Console credentials are not configured; URL Inspection quota was not reserved');
@@ -467,9 +477,12 @@ async function inspectWithOptionalObservationSummary(input: unknown, reportObser
     'error' in result ? [{ url: selected[index].url, error: result.error }] : []);
   let saved: IndexationUrlRecord[] = [];
   let observationSummary = emptyInspectionObservationSummary();
+  let proactiveInventoryEmpty: boolean | undefined;
   if (successes.length) {
+    let mutationAttempts = 0;
     // Store all successful Google responses atomically as one site-level update.
     const committed = await changeIndexationRows(site.id, decodeRecord, existing => {
+      mutationAttempts++;
       const map = new Map(existing.map(record => [record.id, record]));
       const results: IndexationUrlRecord[] = [];
       // Recreate counters in every CAS attempt. Only the successful attempt is returned.
@@ -482,16 +495,22 @@ async function inspectWithOptionalObservationSummary(input: unknown, reportObser
         map.set(record.id, next);
         results.push(next);
       }
-      return { rows: [...map.values()], result: { saved: results, summary } };
+      const rows = [...map.values()];
+      return { rows, result: { saved: results, summary,
+        // A conflict or incomplete inspection is unknown: retain the fresh-read path.
+        proactiveInventoryEmpty: mutationAttempts === 1 && !failures.length ? proveEmpty(rows) : undefined
+      } };
     });
     saved = committed.saved;
     observationSummary = committed.summary;
+    proactiveInventoryEmpty = committed.proactiveInventoryEmpty;
   }
   return {
     siteId: site.id, property: site.searchConsoleProperty,
     requested: records.length, inspected: saved.length,
     failed: failures.length, skipped: records.length - selected.length,
     ...(reportObservations ? { observationSummary } : {}),
+    ...(proactiveInventoryEmpty === true ? { proactiveInventoryEmpty: true } : {}),
     quota: reservation,
     results: saved.map(row => ({
       url: row.url, inspectionUrl: row.inspectionUrl, observedIndexState: row.observedIndexState,

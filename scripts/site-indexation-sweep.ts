@@ -63,6 +63,11 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   let proactiveAuthorizationBlocked = false;
   const failures: Array<{ siteId: string; error: string }> = [];
   const siteObservations = new Map<string, SiteObservationRollup>();
+  const emptyProactiveInventories = new Set<string>();
+  // Consider every otherwise eligible row regardless of age. A recent row may
+  // reach its refill cooldown later this sweep, so it must retain the fresh read.
+  const mayNeedProactiveInspection = (row: IndexationUrlRecord) =>
+    isProactiveInspectionCandidate(row, Number.MAX_SAFE_INTEGER, proactiveMinAgeHours);
   const recordSiteObservation = (siteId: string, result: {
     inspected?: number; failed?: number; observationSummary?: unknown
   }) => {
@@ -81,8 +86,13 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
       // later sites of a shared domain property such as antonbase.com.
       const take = inspectionSlice(remaining, sitesRemainingInRound, siteChunk);
       sitesRemainingInRound--;
+      // Only the final successful due read or first-attempt CAS may prove empty.
+      emptyProactiveInventories.delete(site.id);
       try {
-        const result = await siteIndexationInspectWithObservationSummary({ siteId: site.id, limit: take, accelerateUninspected: true }) as any;
+        const result = await siteIndexationInspectWithObservationSummary(
+          { siteId: site.id, limit: take, accelerateUninspected: true }, mayNeedProactiveInspection
+        ) as any;
+        if (result.proactiveInventoryEmpty === true) emptyProactiveInventories.add(site.id);
         calls++;
         recordSiteObservation(site.id, result);
         const thisReserved = Number(result.quota?.reserved ?? 0);
@@ -144,6 +154,9 @@ async function sweepProperty(property: string, sites: SiteRecord[], slot: number
   // property: do not read its inventory again or reserve/send proactive calls.
   if (remaining > 0 && !firestoreQuotaExhausted && !proactiveAuthorizationBlocked) {
     for (const site of ordered) {
+      // No extra read for a same-run complete inventory with no possible
+      // candidate. Positive/unknown/conflicted cases still read current rows.
+      if (emptyProactiveInventories.has(site.id)) continue;
       try {
         const rows = await allIndexationRows(site.id);
         const eligible = rows.filter(row => isProactiveInspectionCandidate(row, Date.now(), proactiveMinAgeHours));
