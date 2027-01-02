@@ -327,6 +327,30 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
    assert.deepEqual(finalDraftSample(site+'/herbs/unmarked/',site,html),cur);
    assert.match(cur.excerpt,/このページの見出し Reader decision title/);
    assert.match(cur.excerpt,/Confirm the information with the official document/);
+   // Authentic Docusaurus archive builds can omit the optional last-updated
+   // date footer. Body and canonical identity must be identical to the dated
+   // layout; do not make any other child or safety check optional.
+   const noDate=html.replace('<footer class="theme-doc-footer docusaurus-mt-lg">2026年12月16日に最終更新</footer>','');
+   for(const policy of ["bounded-excerpt-v1","full-article-if-fits-v3"] as const){
+     const dated=finalDraftSample(url,site,html,policy)!;
+     assert.ok(dated,url);
+     assert.deepEqual(finalDraftSample(url,site,noDate,policy),dated);
+     for(const bad of [
+       noDate.replace('href="'+url+'"','href="https://foreign.example/herbs/botanpi/"'),
+       noDate.replace('<head>','<head><meta name="robots" content="noindex">'),
+       noDate.replace('<p>'+sample+'</p>','<p>reader@example.com '+sample+'</p>'),
+       noDate.replace('<header><h1>Reader decision title</h1></header>',''),
+       noDate.replace('<nav class="theme-doc-breadcrumbs breadcrumbsContainer_Z_bl"','<nav class="changed-layout"'),
+       noDate.replace('<div class="tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo">','<div class="other-toc">'),
+       noDate.replace('</article>','<p>Unexpected sibling</p></article>'),
+       noDate.replace('</article>','<footer class="theme-doc-footer docusaurus-mt-lg">Other substantive text</footer></article>'),
+       noDate.replace('</article>','<footer class="theme-doc-footer docusaurus-mt-lg"></footer></article>'),
+       noDate.replace('</article>','<footer class="wrong-footer">2026年12月16日に最終更新</footer></article>'),
+       noDate.replace('<body>','<body hidden>'),
+       noDate.replace('</article>','<aside>Additional safety content</aside></article>')
+     ])assert.equal(finalDraftSample(url,site,bad,policy),null);
+   }
+
    for(const other of [url.slice(0,-1),url+'?q=x',url+'#x',url.replace('https:','http:'),url.replace(site,origin),site+'/herbs/unknown/',site+'/prescriptions/unknown/',site+'/symptoms/unknown/',site+'/herbs/%63hinpi/',site+'/herbs/mao/',site+'/prescriptions/maoto/',url.replace(/\/([a-z])([a-z0-9-]+)\/$/,(_,c,tail)=>'/%'+c.charCodeAt(0).toString(16)+tail+'/')])
      assert.equal(requiredPublicExtractorVersion(other),undefined,other);
    for(const bad of [
@@ -415,6 +439,21 @@ console.log('Miai two real immutable/current pairs, body/date/FAQ/diagram identi
  assert.equal((await bounded(site,[url],past,{queueRouting:flags,limit:1})).reason,'run_budget_or_provider_stop');
  assert.equal(posts,prevPosts);
  }
+ // The unchanged published sojutsu page is witnessed in both actual
+ // complete HTTPS HTML and the repository's actual full Docusaurus archive
+ // build (missing Git history deliberately omits the last-updated footer).
+ const realPair=JSON.parse(readFileSync(new URL('./fixtures/kampo-sojutsu-date-footer-real-html.json',import.meta.url),'utf8')).fixtures;
+ assert.equal(realPair.length,2);
+ const realBodies=realPair.map((f:any)=>{
+   const raw=gunzipSync(Buffer.from(f.htmlGzipBase64,'base64')),html=raw.toString('utf8');
+   assert.equal(createHash('sha256').update(raw).digest('hex'),f.htmlSha);
+   const full=finalDraftSample(f.url,site,html,'full-article-if-fits-v3')!;
+   assert.ok(full,f.kind);assert.equal(full.fullSha,f.fullSha);
+   assert.equal(full.excerptSha,f.fullSha);
+   assert.equal(full.bodyExtractorVersion,marker);
+   return full;
+ });
+ assert.deepEqual(realBodies[0],realBodies[1]);
  console.log('Kampo 34 canonical article-header markers: complete current generic body unchanged, historical score not transferred, normal bounded refresh and hold/cooldown intact');
 }
 
