@@ -30,8 +30,11 @@ merge、元 blob、公開本文 SHA、対応する採点値、デプロイ証拠
 
        npx tsx scripts/seo-firestore-stash-snapshot.ts sites.json > snapshot.tmp && mv snapshot.tmp snapshot.json
 
-   同一サイトの一覧が上限に達した場合や途中で失敗した場合は、完全な検索として
-   扱わない。429・結果不明時は再送せず、次の機会まで待つ。
+   CLI は既存の siteId 等価クエリを1サイト1回だけ実行し、全7状態を同じ
+   観測から取得する（従来は同じサイトの確認と状態別クエリを7回ずつ実行）。
+   状態別100件未満・全体700件未満の上限、所有・拒否・履歴の情報は維持する。
+   状態不明、重複、異なる所有者、上限到達、異常な応答は完全な検索と扱わない。
+   429・結果不明時は再送せず、次の機会まで待つ。
 3. GitHub の元 PR の merge と main、対象レコードの同版証拠、後続表示修正 PR、
    Cloudflare 本番 commit と成功状態、各 URL の canonical・indexable・全文 SHA を
    再確認する。共有 JSON はファイル全体の blob と対象レコードを区別する。
