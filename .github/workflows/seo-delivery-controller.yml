@@ -20,6 +20,11 @@ on:
         type: number
         required: false
         default: 0
+      draft_reclaim_run_id:
+        description: 'Fresh execution run ID chosen and retained by the active assigned Worker'
+        type: string
+        required: false
+        default: ''
       recovery_preview_only:
         description: 'Read-only exact interrupted direct PR combined-tree preview; never deliver or verify publication'
         type: boolean
@@ -91,7 +96,7 @@ jobs:
       # Prefer repo variable, but accept an existing Actions secret as well.
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      SEO_DIRECT_DRAFT_RECLAIM_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.draft_reclaim_pr_number != 0 || inputs.draft_reclaim_expected_revision != 0) }}
+      SEO_DIRECT_DRAFT_RECLAIM_MODE: ${{ github.event_name == 'workflow_dispatch' && (inputs.draft_reclaim_pr_number != 0 || inputs.draft_reclaim_expected_revision != 0 || inputs.draft_reclaim_run_id != '') }}
       SEO_RECOVERY_PREVIEW_MODE: ${{ (github.event_name == 'workflow_dispatch' && inputs.recovery_preview_only) || (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Preview interrupted Book merge (read only)')) }}
       SEO_VINEXT_PROOF_ONLY: ${{ github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Validate pinned Vinext article (read only)') }}
       SEO_DELIVERY_MAX_TASKS: '2'
@@ -168,13 +173,16 @@ jobs:
           SEO_RECLAIM_ID: ${{ inputs.task_id }}
           SEO_RECLAIM_REVISION: ${{ inputs.draft_reclaim_expected_revision }}
           SEO_RECLAIM_PR_NUMBER: ${{ inputs.draft_reclaim_pr_number }}
+          SEO_RECLAIM_RUN_ID: ${{ inputs.draft_reclaim_run_id }}
           SEO_RECLAIM_INCOMPATIBLE: ${{ inputs.recovery_preview_only || inputs.verification_only }}
         run: |
           set -euo pipefail
           test "$SEO_RECLAIM_INCOMPATIBLE" = "false"
           test -n "$SEO_RECLAIM_ID"
+          test -n "$SEO_RECLAIM_RUN_ID"
           echo "::add-mask::$SEO_RECLAIM_ID"
-          npx --no-install tsx scripts/seo-interrupted-recovery.ts "$SEO_RECLAIM_ID" --reclaim-unsubmitted-direct-draft "$SEO_RECLAIM_REVISION" "$SEO_RECLAIM_PR_NUMBER"
+          echo "::add-mask::$SEO_RECLAIM_RUN_ID"
+          npx --no-install tsx scripts/seo-interrupted-recovery.ts "$SEO_RECLAIM_ID" --reclaim-unsubmitted-direct-draft "$SEO_RECLAIM_REVISION" "$SEO_RECLAIM_PR_NUMBER" "$SEO_RECLAIM_RUN_ID"
 
       - name: Deliver SEO branches
         id: delivery

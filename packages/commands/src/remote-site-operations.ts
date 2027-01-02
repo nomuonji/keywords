@@ -1347,12 +1347,12 @@ export async function seoTaskClaim(input: unknown) {
 
 /** Existing controller's explicit main-branch manual recovery mode only.
  * Reuse its GitHub/Firestore credentials; no additional MCP authorization. */
-export async function reclaimVerifiedExpiredDraft(id:string,expectedRevision:number,prNumber:number) {
-  if(!draftReclaimControllerAllowed(process.env,expectedRevision,prNumber))
+export async function reclaimVerifiedExpiredDraft(id:string,expectedRevision:number,prNumber:number,runId:string) {
+  if(!draftReclaimControllerAllowed(process.env,expectedRevision,prNumber,runId))
     throw Error('Exact expired draft reclaim requires the existing authorized manual controller mode; HOLD');
   const original=await seoTaskGet({id});
   if(original.revision!==expectedRevision||!original.executionClaim)throw Error('Exact expired draft original claim changed; HOLD');
-  return claimSeoTask({id,expectedRevision,actor:original.executionClaim.actor},prNumber);
+  return claimSeoTask({id,expectedRevision,actor:original.executionClaim.actor,runId},prNumber);
 }
 
 async function claimSeoTask(input: unknown,resumeDraftPrNumber?:number) {

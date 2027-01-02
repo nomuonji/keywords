@@ -555,10 +555,10 @@ export function recoveryExitCode(actual: string, expected: 'retirement_candidate
 
 async function main() {
   if(process.argv[3]==='--reclaim-unsubmitted-direct-draft'){
-    if(process.argv.length!==6||!/^[A-Za-z0-9_-]{1,100}$/.test(process.argv[2])||
-      !/^[1-9][0-9]*$/.test(process.argv[4])||!/^[1-9][0-9]*$/.test(process.argv[5]))
-      throw Error('Exact draft reclaim requires Task ID, expected revision and PR number');
-    const task=await reclaimVerifiedExpiredDraft(process.argv[2],Number(process.argv[4]),Number(process.argv[5]));
+    if(process.argv.length!==7||!/^[A-Za-z0-9_-]{1,100}$/.test(process.argv[2])||
+      !/^[1-9][0-9]*$/.test(process.argv[4])||!/^[1-9][0-9]*$/.test(process.argv[5])||!/^[A-Za-z0-9_-]{8,120}$/.test(process.argv[6]))
+      throw Error('Exact draft reclaim requires Task ID, expected revision, PR number and the fresh run ID selected by the active Worker');
+    const task=await reclaimVerifiedExpiredDraft(process.argv[2],Number(process.argv[4]),Number(process.argv[5]),process.argv[6]);
     // Existing Task/API readback carries the fresh claim, not public CI logs.
     console.log(JSON.stringify({kind:'direct_draft_reclaimed',revision:task.revision}));
     return;
