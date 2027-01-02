@@ -31,7 +31,7 @@ import {
   seoTaskCreate,
   seoTaskGet,
   seoTaskHeartbeat,
-  seoTaskList,
+  seoTaskList, seoTaskStashSnapshotRead,
   seoTaskUpdate
 } from '../packages/commands/src/remote-site-operations.js';
 
@@ -45,6 +45,8 @@ const docs = new Map<string, any>();
 let sequence = 0;
 let seoTaskCollectionScans = 0;
 let seoTaskDocumentsRead = 0;
+let seoTaskSnapshotQueries=0;
+let seoTaskSnapshotResponseOverride:unknown=undefined;
 let optimizationEventDocumentsRead = 0;
 let optimizationEventQueryCount = 0;
 let rejectOptimizationEventQuery = false;
@@ -93,6 +95,12 @@ globalThis.fetch = async (input, init) => {
       if(optimizationEventResponseOverride!==undefined)return Response.json(optimizationEventResponseOverride);
     }
     if (collection === 'articles') articleRegistryQueries++;
+    const snapshotQuery=collection==='seoTasks'&&query.limit===700;
+    if(snapshotQuery){
+      seoTaskSnapshotQueries++;
+      assert.deepEqual(query,{from:[{collectionId:'seoTasks'}],where:{fieldFilter:{field:{fieldPath:'siteId'},op:'EQUAL',value:field('site-a')}},limit:700});
+      if(seoTaskSnapshotResponseOverride!==undefined)return Response.json(seoTaskSnapshotResponseOverride);
+    }
     const filters = query.where.compositeFilter?.filters ?? [query.where];
     const queryField = (fields: any, fieldPath: string) => fieldPath.split('.').reduce((node, key) => node?.mapValue?.fields?.[key] ?? node?.[key], fields);
     const rows = [...docs.values()]
@@ -102,7 +110,7 @@ globalThis.fetch = async (input, init) => {
       .map(document => ({ document }));
     if (collection === 'seoTasks') seoTaskDocumentsRead += rows.length;
     if (collection === 'optimizationEvents') optimizationEventDocumentsRead += rows.length;
-    if(collection==='optimizationEvents'||(collection==='seoTasks'&&filters.some(({fieldFilter}:any)=>fieldFilter.field.fieldPath==='repo'))){
+    if(collection==='optimizationEvents'||snapshotQuery||(collection==='seoTasks'&&filters.some(({fieldFilter}:any)=>fieldFilter.field.fieldPath==='repo'))){
       const readTime='2026-12-30T04:45:00.000Z';
       return Response.json(rows.length ? rows.map(row=>({...row,readTime})) : [{readTime}]);
     }
@@ -187,6 +195,52 @@ try {
   const emptyProgress = await seoTaskList({ status: 'in_progress', limit: 20 });
   assert.equal(emptyProgress.items.length, 0);
   assert.ok(seoTaskStatusQueries.includes('in_progress'));
+  // Existing recovery snapshot used seven exact status queries and seven
+  // site point reads. The new CLI-only reader does one of each and retains
+  // the same rows (including a legacy refusal/alias with optional fields).
+  const snapStatuses=['proposed','ready','issued','in_progress','completed','cancelled','superseded'] as const;
+  const seed=docs.get(root+'seoTasks/'+readyTask.id);
+  const tempIds=snapStatuses.map(status=>'snapshot-fixture-'+status);
+  for(const [i,status] of snapStatuses.entries()){
+    const id=tempIds[i];
+    const fields={...seed.fields,id:field(id),status:field(status),updatedAt:field('2026-12-30T00:00:00.000Z')};
+    if(status==='cancelled'){
+      fields.history=field([{event:'git_operation_refused'}]);
+      fields.targetUrls=field(['https://old.pages.dev/article/']);
+      delete fields.executionClaim;delete fields.gitOperationCheckpoint;
+    }
+    docs.set(root+'seoTasks/'+id,{name:root+'seoTasks/'+id,fields,updateTime:'snap'});
+  }
+  const pointBefore=firestorePointReads.length,readsBefore=seoTaskDocumentsRead,queriesBefore=seoTaskSnapshotQueries;
+  const fresh=await seoTaskStashSnapshotRead({siteId:'site-a',repo:'nomuonji/site-a'});
+  assert.equal(seoTaskSnapshotQueries-queriesBefore,1);
+  assert.deepEqual(firestorePointReads.slice(pointBefore),[root+'sites/site-a']);
+  assert.equal(seoTaskDocumentsRead-readsBefore,8);
+  await assert.rejects(seoTaskStashSnapshotRead({siteId:'site-a',repo:'wrong/site'}),/identity/);
+  assert.equal(seoTaskSnapshotQueries-queriesBefore,1);
+  const pointOld=firestorePointReads.length,readOld=seoTaskDocumentsRead;
+  const old=[];
+  for(const status of snapStatuses)old.push(...(await seoTaskList({siteId:'site-a',status,limit:100})).items);
+  assert.equal(firestorePointReads.length-pointOld,7);
+  assert.equal(seoTaskDocumentsRead-readOld,8);
+  assert.deepEqual(snapStatuses.flatMap(status=>fresh.items.filter(t=>t.status===status)),old);
+  const at='2026-12-30T04:45:00.000Z',fullRow={document:seed,readTime:at};
+  for(const bad of [
+    [],
+    [fullRow,{readTime:at,done:false}],
+    [fullRow,fullRow],
+    [{...fullRow,document:{...seed,name:root+'wrongCollection/'+readyTask.id}}],
+    [{...fullRow,document:{...seed,fields:{...seed.fields,status:field('unknown')}}}],
+    [{...fullRow,document:{...seed,fields:{...seed.fields,id:field('wrong')}}}],
+    Array.from({length:700},()=>fullRow),
+  ]){
+    seoTaskSnapshotResponseOverride=bad;
+    await assert.rejects(seoTaskStashSnapshotRead({siteId:'site-a',repo:'nomuonji/site-a'}));
+  }
+  seoTaskSnapshotResponseOverride=[{readTime:at}];
+  assert.deepEqual(await seoTaskStashSnapshotRead({siteId:'site-a',repo:'nomuonji/site-a'}),{items:[]});
+  seoTaskSnapshotResponseOverride=undefined;
+  for(const id of tempIds)docs.delete(root+'seoTasks/'+id);
   await assert.rejects(seoTaskCreate({
     siteId: 'site-a', targetUrls: ['https://example.com/article-a'], repo: 'nomuonji/site-a',
     taskType: 'revise', title: 'Duplicate wording', rationale: 'Same underlying change.',
