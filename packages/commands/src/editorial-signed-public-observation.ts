@@ -117,12 +117,13 @@ export function signedReceiptMatchesCurrentSample(receipt:SignedPublicClefReceip
 // Task/lease, exact rendered canonical identity and publication authorization.
 // Requesting a receipt does not attest publication or grant disposition rights.
 type DraftReceiptScope={siteId:string;repository:string;canonicalUrl:string;bodyExtractorVersion:string|null};
-type DraftReceiptSample={fullSha:string;excerptSha:string;excerpt:string};
+type DraftReceiptSample={fullSha:string;excerptSha:string;excerpt:string;bodyExtractorVersion?:string|null};
 export function signedOrdinaryRequest(scope:DraftReceiptScope,sample:DraftReceiptSample,policy:ClefSamplePolicy){
  if(![V1,V3].includes(policy as typeof V1|typeof V3)||!scopeUrl(scope.canonicalUrl)||
    !/^[A-Za-z0-9_-]{1,100}$/.test(scope.siteId)||!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(scope.repository)||
    scope.repository.split('/').some(x=>x==='.'||x==='..')||!hex(sample.fullSha)||!hex(sample.excerptSha)||
    !(scope.bodyExtractorVersion===null||/^[a-z0-9-]{1,100}$/.test(scope.bodyExtractorVersion))||
+   (policy===V3&&Object.hasOwn(sample,'bodyExtractorVersion')&&sample.bodyExtractorVersion!==scope.bodyExtractorVersion)||
    typeof sample.excerpt!=='string'||!sample.excerpt||/[\uD800-\uDFFF]/u.test(sample.excerpt)||
    signedPublicSha(sample.excerpt)!==sample.excerptSha||policy===V3&&sample.fullSha!==sample.excerptSha)return null;
  const request={...editorialNativeRequest([sample.excerpt],policy),receiptContext:{siteId:scope.siteId,repository:scope.repository,
