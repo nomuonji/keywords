@@ -175,20 +175,21 @@ assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(100)},encode,minimal,
 // implementation, not a patch-size estimate.
 const sizeFor=(n:number)=>{const x={analytics:'x'.repeat(n),editorialTriage:minimal.success};return Math.max(Buffer.byteLength(JSON.stringify(x)),Buffer.byteLength(JSON.stringify({fields:Object.fromEntries(Object.entries(x).map(([k,v])=>[k,encode(v)]))})));};
 const overhead=sizeFor(0);for(const [delta,expected] of [[-1,true],[0,true],[1,false]] as const)assert.equal(reserveV2DigestCapacity({analytics:'x'.repeat(MAX_ENCODED_PLANNING_DIGEST_BYTES-overhead+delta)},encode,minimal,0),expected);
-// Across multiple independent sites, existing global 64 request and 500k
+// Across multiple independent sites, existing global 80 request and 500k
 // workflow-byte counters remain the final gate. No later suffix is mutated.
-async function capRun(glyph:string,maxSites:number,priorSpent=false){
+async function capRun(glyph:string,maxSites:number,priorSpent=false,repeat=1780){
  let post=0,wire=0,gets=0;let currentOrigin='',counter=0;const responseSizes:number[]=[];
  const f=async(u:string|URL|Request,init?:RequestInit)=>{
   if(init?.method==='POST'){const b=String(init.body),excerpts=JSON.parse(b).excerpts;post++;wire+=Buffer.byteLength(b);responseSizes.push(excerpts.length);return native(excerpts.length,priorSpent?{inputTokens:27500,estimatedNeurons:27500*3455/1_000_000}:{});}
-  assert.ok(String(u).startsWith(currentOrigin));gets++;const ix=counter++;return new Response('<main><article><h1>unique '+ix+'</h1><p>'+glyph.repeat(1780)+'</p></article></main>',{headers:{'content-type':'text/html'}});
+  assert.ok(String(u).startsWith(currentOrigin));gets++;const ix=counter++;return new Response('<main><article><h1>unique '+ix+'</h1><p>'+glyph.repeat(repeat)+'</p></article></main>',{headers:{'content-type':'text/html'}});
  };
  const runner=createEditorialTriage({freeOnly:'confirmed-free',budgetDay:day,tokenProvider:async()=> 'fixture'},f as typeof fetch,()=>new Date(at),{mode:'offline-v2-candidate',previouslyAssessedExcerptShas:new Set(),reserveStorage:()=>true});
  let stop:string|undefined;
  for(let i=0;i<maxSites;i++){currentOrigin='https://test'+i+'.antonbase.com';const paths=['a','b','c','d'].map(x=>currentOrigin+'/blog/'+x+'/');const r=await runner(currentOrigin,paths,undefined,{limit:4});if(r.stopCause){stop=r.stopCause;if(stop==='request_cap'||stop==='remaining_input_bytes'||stop==='editorial_daily_budget')break;}}
  return {post,wire,gets,stop,responseSizes};
 }
-const requestCap=await capRun('😀',20);assert.equal(requestCap.post,64);assert.equal(requestCap.stop,'request_cap');assert.ok(requestCap.wire<=500000);
+const requestCap=await capRun('x',81,false,1000);assert.equal(requestCap.post,80);assert.equal(requestCap.stop,'request_cap');assert.ok(requestCap.wire<=500000);
+const largeRequestByteCap=await capRun('😀',20);assert.ok(largeRequestByteCap.post>64&&largeRequestByteCap.post<80&&largeRequestByteCap.wire<=500000);assert.equal(largeRequestByteCap.stop,'remaining_input_bytes');
 const byteCap=await capRun('日',40);assert.ok(byteCap.post<64&&byteCap.wire<=500000);assert.equal(byteCap.stop,'remaining_input_bytes');
 const dailyCap=await capRun('😀',10,true);assert.equal(dailyCap.post,10);assert.equal(dailyCap.stop,'editorial_daily_budget');
 console.log('Phase B/C actual triage offline staged-prefix regression PASS');
