@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {observeExpiredDirectDraft,canObserveExpiredDirectDraft,draftReclaimControllerAllowed} from '../packages/commands/src/seo-direct-draft-reclaim.js';
+import {observeExpiredDirectDraft,canObserveExpiredDirectDraft,draftReclaimDispatchInputs,draftReclaimControllerAllowed} from '../packages/commands/src/seo-direct-draft-reclaim.js';
 const env={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:'nomuonji/keywords',GITHUB_WORKFLOW:'seo-delivery-controller',GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',GITHUB_RUN_ATTEMPT:'1',SEO_DIRECT_DRAFT_RECLAIM_MODE:'true'};
 assert(draftReclaimControllerAllowed(env,9,96,'fresh-run-ids'));
 for(const key of Object.keys(env))assert(!draftReclaimControllerAllowed({...env,[key]:'wrong'},9,96,'fresh-run-ids'));
@@ -8,6 +8,12 @@ assert(!draftReclaimControllerAllowed(env,0,96,'fresh-run-ids'));
 assert(!draftReclaimControllerAllowed(env,9,0,'fresh-run-ids'));
 assert(!draftReclaimControllerAllowed(env,9,96,''));
 assert(!draftReclaimControllerAllowed(env,9,96,'bad run ID'));
+const dispatch={task_id:'fixture-task',draft_reclaim_run_id:'fresh-run-ids',draft_reclaim_expected_revision:'9',draft_reclaim_pr_number:'96',verification_only:'false',recovery_preview_only:'false'};
+assert.deepEqual(draftReclaimDispatchInputs({inputs:dispatch}),{id:'fixture-task',runId:'fresh-run-ids',revision:9,prNumber:96});
+for(const override of [{draft_reclaim_run_id:'bad\nrun-id'},{task_id:'bad\ninput'},{verification_only:'true'},
+  {recovery_preview_only:'true'},{draft_reclaim_expected_revision:'0'},{draft_reclaim_pr_number:'not-a-number'},
+  {draft_reclaim_pr_number:'9007199254740992'}])assert.throws(()=>draftReclaimDispatchInputs({inputs:{...dispatch,...override}}),/dispatch inputs invalid/);
+assert.throws(()=>draftReclaimDispatchInputs({}),/dispatch inputs invalid/);
 const clock=Date.parse('2027-01-02T03:50:00Z'), base='a'.repeat(40),head='b'.repeat(40),blob='c'.repeat(40);
 const id='draft-fixture',branch='seo/'+id,repo='nomuonji/example',path='src/content/blog/article.mdx',target='https://example.test/blog/article/';
 const task:any={id,siteId:'example',repo,taskType:'revise',status:'in_progress',revision:9,articleIds:['article'],targetUrls:[target],gitOperationCheckpointRequired:true,
@@ -49,4 +55,4 @@ assert(!await evalProof(task,{'/pulls/95/files?per_page=100':[{filename:path}]})
 assert(!await evalProof(task,{'/pulls/96/reviews?per_page=100':[{state:'CHANGES_REQUESTED'}]}));
 assert(!await evalProof(task,{},[task,{...task,id:'other-owner'}]));
 assert(!await evalProof(task,{},[task,...Array(99).fill({...task,id:'unrelated',targetUrls:['https://example.test/blog/unrelated'],articleIds:['different']})]));
-console.log('expired direct draft reclaim: 2 positives and 26 rejection fixtures passed');
+console.log('expired direct draft reclaim: 3 positives and 34 rejection fixtures passed');

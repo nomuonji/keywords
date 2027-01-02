@@ -1,5 +1,7 @@
 import { preparedHandoffObservation } from './seo-prepared-handoff-observation.js';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { draftReclaimDispatchInputs } from '../packages/commands/src/seo-direct-draft-reclaim.js';
 import { verifySeoSiteBuild } from './seo-site-ci.js';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
@@ -554,12 +556,18 @@ export function recoveryExitCode(actual: string, expected: 'retirement_candidate
 }
 
 async function main() {
-  if(process.argv[3]==='--reclaim-unsubmitted-direct-draft'){
-    if(process.argv.length!==7||!/^[A-Za-z0-9_-]{1,100}$/.test(process.argv[2])||
-      !/^[1-9][0-9]*$/.test(process.argv[4])||!/^[1-9][0-9]*$/.test(process.argv[5])||!/^[A-Za-z0-9_-]{8,120}$/.test(process.argv[6]))
-      throw Error('Exact draft reclaim requires Task ID, expected revision, PR number and the fresh run ID selected by the active Worker');
-    const task=await reclaimVerifiedExpiredDraft(process.argv[2],Number(process.argv[4]),Number(process.argv[5]),process.argv[6]);
-    // Existing Task/API readback carries the fresh claim, not public CI logs.
+  if(process.argv[2]==='--reclaim-unsubmitted-direct-draft'){
+    if(process.argv.length!==3||process.env.GITHUB_ACTIONS!=='true'||process.env.GITHUB_EVENT_NAME!=='workflow_dispatch')
+      throw Error('Exact draft reclaim requires the manual controller dispatch; HOLD');
+    let event:unknown;
+    try {event=JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH??'','utf-8'));}
+    catch{throw Error('Exact draft reclaim dispatch event unavailable; HOLD');}
+    const input=draftReclaimDispatchInputs(event);
+    // Like the existing exact publication verifier, mask from the event file
+    // before any backend call or diagnostic. No private input is a step env.
+    console.log(`::add-mask::${input.id}`);
+    console.log(`::add-mask::${input.runId}`);
+    const task=await reclaimVerifiedExpiredDraft(input.id,input.revision,input.prNumber,input.runId);
     console.log(JSON.stringify({kind:'direct_draft_reclaimed',revision:task.revision}));
     return;
   }

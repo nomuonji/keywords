@@ -169,20 +169,9 @@ jobs:
 
       - name: Reclaim exact expired unpublished draft (no delivery)
         if: steps.config.outputs.enabled == 'true' && env.SEO_DIRECT_DRAFT_RECLAIM_MODE == 'true'
-        env:
-          SEO_RECLAIM_ID: ${{ inputs.task_id }}
-          SEO_RECLAIM_REVISION: ${{ inputs.draft_reclaim_expected_revision }}
-          SEO_RECLAIM_PR_NUMBER: ${{ inputs.draft_reclaim_pr_number }}
-          SEO_RECLAIM_RUN_ID: ${{ inputs.draft_reclaim_run_id }}
-          SEO_RECLAIM_INCOMPATIBLE: ${{ inputs.recovery_preview_only || inputs.verification_only }}
-        run: |
-          set -euo pipefail
-          test "$SEO_RECLAIM_INCOMPATIBLE" = "false"
-          test -n "$SEO_RECLAIM_ID"
-          test -n "$SEO_RECLAIM_RUN_ID"
-          echo "::add-mask::$SEO_RECLAIM_ID"
-          echo "::add-mask::$SEO_RECLAIM_RUN_ID"
-          npx --no-install tsx scripts/seo-interrupted-recovery.ts "$SEO_RECLAIM_ID" --reclaim-unsubmitted-direct-draft "$SEO_RECLAIM_REVISION" "$SEO_RECLAIM_PR_NUMBER" "$SEO_RECLAIM_RUN_ID"
+        # Read private inputs from GITHUB_EVENT_PATH; the runner must never
+        # print them in the step environment or expanded shell command.
+        run: npx --no-install tsx scripts/seo-interrupted-recovery.ts --reclaim-unsubmitted-direct-draft
 
       - name: Deliver SEO branches
         id: delivery

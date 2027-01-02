@@ -8,6 +8,19 @@ export function draftReclaimControllerAllowed(env:NodeJS.ProcessEnv,revision:num
     env.SEO_DELIVERY_DRY_RUN!=='1'&&Number.isSafeInteger(revision)&&revision>0&&Number.isSafeInteger(pr)&&pr>0&&/^[A-Za-z0-9_-]{8,120}$/.test(runId);
 }
 
+/** GitHub's dispatch event is the source of private execution correlation.
+ * Do not put it in step environment variables, shell arguments, or error text. */
+export function draftReclaimDispatchInputs(event:unknown):{id:string;revision:number;prNumber:number;runId:string} {
+  const i=obj(obj(event).inputs);
+  const id=i.task_id,runId=i.draft_reclaim_run_id,revision=i.draft_reclaim_expected_revision,prNumber=i.draft_reclaim_pr_number;
+  const positive=(v:unknown):boolean=>typeof v==='string'&&/^[1-9][0-9]*$/.test(v)&&Number.isSafeInteger(Number(v));
+  if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,100}$/.test(id)||
+    typeof runId!=='string'||!/^[A-Za-z0-9_-]{8,120}$/.test(runId)||!positive(revision)||!positive(prNumber)||
+    ![false,'false'].includes(i.recovery_preview_only)||![false,'false'].includes(i.verification_only))
+    throw Error('Exact draft reclaim dispatch inputs invalid or incompatible; HOLD');
+  return {id,revision:Number(revision),prNumber:Number(prNumber),runId};
+}
+
 export const DIRECT_DRAFT_RECLAIM_EVENT = 'direct_draft_reclaimed';
 const marker = 'Direct-Repo-Batch: v1\n';
 type Read = (suffix: string) => Promise<unknown>;
