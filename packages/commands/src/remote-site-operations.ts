@@ -65,7 +65,7 @@ const seoTaskRunId = z.string().trim().min(8).max(120);
 const seoGitOperationCheckpoint = z.object({
   phase: z.enum(['started', 'handoff_intent', 'handed_off', 'refused', 'review_required']),
   runId: seoTaskRunId,
-  transport: z.enum(['prepared', 'verified_branch']),
+  transport: z.enum(['prepared', 'verified_branch']).optional().describe('Required except for an ordinary same-run handoff_intent: omit to inherit the unchanged transport from the active started checkpoint. Explicit mismatches are rejected.'),
   branch: z.string().trim().regex(/^seo\/[A-Za-z0-9_-]{1,100}$/),
   baseSha: commitSha,
   headSha: commitSha.nullable(),
@@ -1593,7 +1593,25 @@ export async function seoTaskUpdate(input: unknown, internalAliasBinding?: Legac
       throw new Error('Allocation effort exceeds active policy cap');
     allocationPolicyRevision = macroPolicy.revision;
   }
-  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointPatch, claimRunId, directDraftRevision, directDraftCompletion, directDraftRetirement, ...patch } = args;
+  const { id: _id, expectedRevision, appendHistory, deploymentVerification: deploymentPatch, deliveryHandoff: deliveryPatch, gitOperationCheckpoint: checkpointInput, claimRunId, directDraftRevision, directDraftCompletion, directDraftRetirement, ...patch } = args;
+  // The mode was already chosen and saved before the Git operation. Let an
+  // ordinary intent inherit that exact mode instead of asking the Worker to
+  // restate it. Never infer a mode at started or after an unclear transition.
+  // Explicit input still runs the historical mismatch check below unchanged.
+  const checkpointPatch = (() => {
+    if (!checkpointInput) return undefined;
+    if (checkpointInput.transport !== undefined) return { ...checkpointInput, transport: checkpointInput.transport };
+    const cp = current.gitOperationCheckpoint;
+    const claim = current.executionClaim;
+    if (checkpointInput.phase !== 'handoff_intent' || directDraftRevision !== undefined ||
+        current.status !== 'in_progress' || !claim || !claimIsActive(claim) ||
+        cp?.phase !== 'started' || cp.runId !== checkpointInput.runId || claim.runId !== checkpointInput.runId ||
+        (cp.transport !== 'prepared' && cp.transport !== 'verified_branch') ||
+        hasRecordedSeoTaskRefusal(current)) {
+      throw new Error('Git checkpoint transport can be omitted only for the active same-run started to handoff_intent transition');
+    }
+    return { ...checkpointInput, transport: cp.transport };
+  })();
   const effectiveClaimRunId = checkpointPatch
     ? seoTaskCheckpointClaimRunId(claimRunId, checkpointPatch.runId)
     : claimRunId;

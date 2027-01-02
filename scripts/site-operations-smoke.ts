@@ -322,6 +322,15 @@ try {
     }), /full lowercase/);
     assert.equal((await seoTaskGet({id:task.id})).revision, task.revision, 'Invalid scope must not leave a started checkpoint');
 
+    const { transport: inheritedTransport, ...identity } = common;
+    // Reproduce the actual Edutoy defect: a prepared started checkpoint,
+    // followed by an incorrectly restated verified_branch intent.
+    for (const phase of ['started','handoff_intent'] as const) {
+      await assert.rejects(seoTaskUpdate({
+        id: task.id, expectedRevision: task.revision, ...claimInput,
+        gitOperationCheckpoint: { ...identity, phase, headSha: phase === 'started' ? null : 'c'.repeat(40) }
+      }), /transport can be omitted only/);
+    }
     const started = await seoTaskUpdate({
       id: task.id, expectedRevision: task.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, phase: 'started', headSha: null }
@@ -330,10 +339,26 @@ try {
       id: task.id, expectedRevision: started.revision, ...claimInput,
       gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: common.baseSha }
     }), /distinct full lowercase/);
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: started.revision, ...claimInput,
+      gitOperationCheckpoint: { ...common, transport: 'verified_branch', phase: 'handoff_intent', headSha: 'c'.repeat(40) }
+    }), /same-run started checkpoint/);
+    for (const mismatch of [{branch:'seo/other-task'},{baseSha:'a'.repeat(40)},{paths:['src/content/other.md']},{runId:'other-worker-run'}]) {
+      await assert.rejects(seoTaskUpdate({
+        id: task.id, expectedRevision: started.revision, ...claimInput,
+        gitOperationCheckpoint: { ...identity, ...mismatch, phase:'handoff_intent', headSha:'c'.repeat(40) }
+      }), /exact task-bound branch|same-run started checkpoint|transport can be omitted only|active Worker claim|claimRunId must match/);
+    }
+    assert.equal((await seoTaskGet({id:task.id})).revision, started.revision, 'Mismatch did not mutate the started checkpoint');
     const intent = await seoTaskUpdate({
       id: task.id, expectedRevision: started.revision, ...claimInput,
-      gitOperationCheckpoint: { ...common, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
+      gitOperationCheckpoint: { ...identity, phase: 'handoff_intent', headSha: 'c'.repeat(40) }
     });
+    assert.equal(intent.gitOperationCheckpoint?.transport, inheritedTransport);
+    await assert.rejects(seoTaskUpdate({
+      id: task.id, expectedRevision: intent.revision, ...claimInput,
+      gitOperationCheckpoint: { ...identity, phase: 'handed_off', headSha: 'c'.repeat(40) }
+    }), /transport can be omitted only/);
     assert.equal(articleRegistryQueries, articleQueriesBeforeReceipts, 'Receipt-only started/intent must not query article registry');
     return { intent, common };
   };
