@@ -2312,6 +2312,15 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     change('<section class="section_SGtX"','<p>'+'reader guidance with additional material. '.repeat(600)+'</p><section class="section_SGtX"')];
   for(const h of bad.slice(0,-1)){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
   assert.equal(finalDraftSample(c.url,site,bad.at(-1)!,v3),null);
+  // Same synthetic trailing nested-list injection rejected in every
+  // family fixture, including the newly admitted actual color article.
+  for(const injected of [
+    '<ul><li class=""><strong>Extra</strong>: text<!-- -->\n<ul><li>Nested</li></ul>\n</li></ul>',
+    '<ul><li class=""><strong>Extra</strong>: text<!-- -->\n<ul><li>Nested</li><li>Second</li></ul>\n</li><li class="">Other</li></ul>',
+  ]){
+    const altered=html.replace('<section class="section_SGtX"',injected+'<section class="section_SGtX"');
+    assert.notEqual(altered,html);assert.equal(finalDraftSample(c.url,site,altered),null);assert.equal(finalDraftSample(c.url,site,altered,v3),null);
+  }
   if(c.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'||c.docId==='creative/shikisai-kentei'){
     const start=html.indexOf('<article>'),badReact=html.slice(0,start)+html.slice(start).replace('<!-- -->','<!-- replaced -->');
     assert.notEqual(badReact,html);assert.equal(finalDraftSample(c.url,site,badReact,v3),null);

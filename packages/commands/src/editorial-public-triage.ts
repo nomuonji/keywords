@@ -892,28 +892,41 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     'business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi',
   ].includes(identity.docId);
   const {category,label:categoryLabel,code:categoryCode,english:categoryEnglish}=identity;
-  // Preserve the earlier exact-render negative controls. These are frozen
-  // historical exceptions, not a positive leaf admission roster. New family
-  // routes use only the two actually witnessed React empty separator shapes.
-  const oldNoSeparator=[
-    'technology/Construction/nintei-denki-kouji-juujisha','legal-accounting/Legal/chizai/benrishi',
-    'etc/General/iaap-was','lifestyle/Language/eigo/toeic-l-r-800',
-    'medical-welfare/hoikushi-kokka-shiken','industry/General/denken-isshu','industry/General/denken-ni-shu',
-  ].includes(identity.docId);
-  const oldStrongOnly=[
-    'creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard','technology/General/linuc-level2',
-    'technology/General/jouhou-shori-anzen-kakuho-shienshi',
-  ].includes(identity.docId);
+  // Actual Illustrator/LinuC/SC/color fixtures contain strong-label nested
+  // lists under a markdown-level ul between section headings; AP also emits
+  // a plain-label nested ul one level deeper. Match those concrete ancestor
+  // and sibling structures, not an arbitrary empty comment or trailing list.
+  const witnessedSectionList=(p:any,plain:boolean):boolean=>{
+    const listItems=(n:any)=>{
+      const li=direct(n);
+      return is(n,'ul',{})&&li&&li.length>=2&&li.every(x=>is(x,'li',{class:''}));
+    };
+    const ul=p?.parentNode;
+    if(!listItems(ul))return false;
+    let top=ul;
+    if(plain){
+      const outer=ul.parentNode,cs=outer?.childNodes;
+      if(!is(outer,'li',{class:''})||cs?.length!==4||!is(cs[0],'strong',{})||!noElements(cs[0])||
+         !normalized(cs[0])||cs[1].nodeName!=='#text'||cs[1].value!=='\n'||
+         cs[2]!==ul||cs[3].nodeName!=='#text'||cs[3].value!=='\n')return false;
+      top=outer.parentNode;
+      if(!listItems(top))return false;
+    }
+    const markdown=top.parentNode;
+    if(!is(markdown,'div',{class:'theme-doc-markdown markdown'}))return false;
+    const body=direct(markdown),i=body?.indexOf(top)??-1;
+    return !!body&&i>1&&is(body[i-1],'h2')&&is(body[i+1],'h2');
+  };
   // Exact source token and visible list structure only, never arbitrary comments.
   const emptyReactListSeparator=(n:any):boolean=>{
     const p=n?.parentNode,l=n?.sourceCodeLocation,cs=p?.childNodes;
-    return !legacyAncestry&&!oldNoSeparator&&n.nodeName==='#comment'&&n.data===' '&&
+    return !legacyAncestry&&n.nodeName==='#comment'&&n.data===' '&&
       !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
       html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
-      ((cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
+      ((witnessedSectionList(p,false)&&cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
        cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
        is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n')||
-       (!oldStrongOnly&&cs?.length===5&&cs[1]===n&&
+       (witnessedSectionList(p,true)&&cs?.length===5&&cs[1]===n&&
        cs[0].nodeName==='#text'&&!!cs[0].value.trim()&&cs[2].nodeName==='#text'&&cs[2].value==='\n'&&
        is(cs[3],'ul',{})&&cs[4].nodeName==='#text'&&cs[4].value==='\n'));
   };
