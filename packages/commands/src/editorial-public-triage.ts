@@ -8,7 +8,7 @@ import { runStagedNativePrefix, classifyV2Observation, validNativeSampleReceipt,
 import { isReviewedPilotContext, type ReviewedPilotContext, type EditorialSampleAdmission } from './editorial-sample-policy-cohort.js';
 import { exactScopeCanonical, exactQualificationCanonical, legacyKokeniwaReadingBodySha } from './editorial-public-canonical.js';
 import {jobWorldProfileText} from './editorial-job-profile.js';
-import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, qualificationDocCaseAlias, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
+import { hasCompatibleRepairEvidence, CLEF_REPAIR_RUBRIC, isNativeRepairRubric, prepareEditorialQueueEvidence, qualificationDocCaseAlias, qualificationDocIdentity, requiredPublicExtractorVersion, verifiedNativeReceiptPolicy, CLEF_REPAIR_MAX_VALUE_RISK, type QueueRoutingEvidence, type QueueRoutingInputs } from './editorial-repair-queue.js';
 // Public rendered pages only. Never read or transmit unpublished Git source,
 // authenticated pages, user data, credentials, or site analytics.
 export type ReviewCandidate={url:string;observedAt:string;excerptSha:string;valueRisk:number;claimRisk:number;bodyExtractorVersion?:string;samplePolicyVersion?:ClefSamplePolicy};
@@ -882,39 +882,28 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
   // The additional exact legal-document route emits the same QuickFacts
   // structure with its own witnessed category band and compare link.
   const legalQuickFacts=canonical==='https://shikaku.antonbase.com/docs/legal-accounting/Legal/shigyou/shihou-shoshi/';
-  // Only individually witnessed exact routes get this strict ancestry and
-  // their exact category-band values; no category/slug wildcard.
-  const exactReadingVariants:Readonly<Record<string,{category:string;label:string;code:string;english:string;docId:string;reactSeparator:boolean}>>={
-    'https://shikaku.antonbase.com/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/':{category:'creative',label:'クリエイティブ',code:'CREATE',english:'Creative',docId:'creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard',reactSeparator:true},
-    'https://shikaku.antonbase.com/docs/technology/General/linuc-level2/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/linuc-level2',reactSeparator:true},
-    'https://shikaku.antonbase.com/docs/technology/Construction/nintei-denki-kouji-juujisha/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/Construction/nintei-denki-kouji-juujisha',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/legal-accounting/Legal/chizai/benrishi/':{category:'legal-accounting',label:'法律・会計',code:'LAW',english:'Legal & Accounting',docId:'legal-accounting/Legal/chizai/benrishi',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/etc/General/iaap-was/':{category:'etc',label:'その他',code:'OTHER',english:'Other',docId:'etc/General/iaap-was',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/lifestyle/Language/eigo/toeic-l-r-800/':{category:'lifestyle',label:'ライフスタイル',code:'LIFE',english:'Lifestyle',docId:'lifestyle/Language/eigo/toeic-l-r-800',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/technology/General/ouyou-jouhou-gijutsusha-ap/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/ouyou-jouhou-gijutsusha-ap',reactSeparator:true},
-    'https://shikaku.antonbase.com/docs/technology/General/jouhou-shori-anzen-kakuho-shienshi/':{category:'technology',label:'IT・技術',code:'TECH',english:'Technology',docId:'technology/General/jouhou-shori-anzen-kakuho-shienshi',reactSeparator:true},
-    'https://shikaku.antonbase.com/docs/medical-welfare/hoikushi-kokka-shiken/':{category:'medical-welfare',label:'医療・福祉',code:'MED',english:'Medical & Welfare',docId:'medical-welfare/hoikushi-kokka-shiken',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/industry/General/denken-isshu/':{category:'industry',label:'業界別',code:'FIELD',english:'Industry',docId:'industry/General/denken-isshu',reactSeparator:false},
-    'https://shikaku.antonbase.com/docs/industry/General/denken-ni-shu/':{category:'industry',label:'業界別',code:'FIELD',english:'Industry',docId:'industry/General/denken-ni-shu',reactSeparator:false},
-  };
-  const variant=exactReadingVariants[canonical];
-  const category=variant?.category??(legalQuickFacts?'legal-accounting':'business');
-  const categoryLabel=variant?.label??(legalQuickFacts?'法律・会計':'ビジネス');
-  const categoryCode=variant?.code??(legalQuickFacts?'LAW':'BIZ');
-  const categoryEnglish=variant?.english??(legalQuickFacts?'Legal & Accounting':'Business');
-  // The actual Illustrator and LinuC nested lists contain the React server-rendered
-  // empty text separator immediately between ordinary label text and its
-  // nested list. Permit that exact source token only on these witnessed routes.
-  // No arbitrary comments, attributes, hidden text or other renderers.
+  const identity=qualificationDocIdentity(canonical);
+  if(!identity)return null;
+  // Four historical exact cases retain their original rendering conditions;
+  // other routes must prove the current fixed ancestor and exact doc id.
+  const legacyAncestry=legalQuickFacts||[
+    'business/Finance/bunseki/google-analytics-individual-qualification-gaiq',
+    'business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu',
+    'business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi',
+  ].includes(identity.docId);
+  const {category,label:categoryLabel,code:categoryCode,english:categoryEnglish}=identity;
+  // The existing two observed React empty-text separator shapes may occur
+  // in a normal nested list in these same Docusaurus article renderers.
+  // Exact source token and visible list structure only, never arbitrary comments.
   const emptyReactListSeparator=(n:any):boolean=>{
     const p=n?.parentNode,l=n?.sourceCodeLocation,cs=p?.childNodes;
-    return variant?.reactSeparator===true&&n.nodeName==='#comment'&&n.data===' '&&
+    return !legacyAncestry&&n.nodeName==='#comment'&&n.data===' '&&
       !!l&&Number.isSafeInteger(l.startOffset)&&Number.isSafeInteger(l.endOffset)&&
       html.slice(l.startOffset,l.endOffset)==='<!-- -->'&&is(p,'li',{class:''})&&
       ((cs?.length===6&&cs[2]===n&&is(cs[0],'strong',{})&&noElements(cs[0])&&!!normalized(cs[0])&&
        cs[1].nodeName==='#text'&&!!cs[1].value.trim()&&cs[3].nodeName==='#text'&&cs[3].value==='\n'&&
        is(cs[4],'ul',{})&&cs[5].nodeName==='#text'&&cs[5].value==='\n')||
-       (variant.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'&&cs?.length===5&&cs[1]===n&&
+       (cs?.length===5&&cs[1]===n&&
        cs[0].nodeName==='#text'&&!!cs[0].value.trim()&&cs[2].nodeName==='#text'&&cs[2].value==='\n'&&
        is(cs[3],'ul',{})&&cs[4].nodeName==='#text'&&cs[4].value==='\n'));
   };
@@ -927,7 +916,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       ['div',{class:'docRoot_UBD9'}],['div',{class:'docsWrapper_hBAB'}],
       ['div',{id:'__docusaurus_skipToContent_fallback',class:'theme-layout-main main-wrapper mainWrapper_z2l0'}],
       ['div',{id:'__docusaurus'}],['body',{class:'navigation-with-keyboard'}],
-      ['html',{lang:'ja',dir:'ltr',class:'docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-'+variant?.docId,'data-has-hydrated':'false'}],
+      ['html',{lang:'ja',dir:'ltr',class:'docs-wrapper plugin-docs plugin-id-default docs-version-current docs-doc-page docs-doc-id-'+identity.docId,'data-has-hydrated':'false'}],
     ];
     let n=article;
     for(const [name,attributes] of expected){if(!is(n,name,attributes))return false;n=n.parentNode;}
@@ -995,7 +984,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
       for(const a of attrs(child)){
         // The exact legal and TOEIC pages' score tables use right-aligned
         // numeric cells. Preserve reading text; never allow other inline CSS.
-        if((legalQuickFacts||variant?.docId==='lifestyle/Language/eigo/toeic-l-r-800')&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
+        if((legalQuickFacts||identity.docId==='lifestyle/Language/eigo/toeic-l-r-800')&&!a.namespace&&a.name==='style'&&['td','th'].includes(tag(child))&&a.value==='text-align:right')continue;
         if(a.namespace||!['class','id','href','target','rel','aria-label','title','translate','colspan','rowspan'].includes(a.name))return false;
         if(a.name==='class'&&a.value!==''&&!(is(child,'a')&&a.value==='hash-link')&&
           !(/^h[2-6]$/.test(tag(child))&&a.value==='anchor anchorTargetStickyNavbar_Vzrq'))return false;
@@ -1013,7 +1002,7 @@ function qualificationReadingSample(html:string,pathname:string,policy:ClefSampl
     const articles=nodes.filter(n=>tag(n)==='article'),mains=nodes.filter(n=>tag(n)==='main');
     if(articles.length!==1||mains.length!==1||!walk(mains[0]).includes(articles[0]))return false;
     const article=articles[0],parts=direct(article);if(!is(article,'article',{})||parts?.length!==4||!knownBreadcrumb(parts[0])||!knownFooter(parts[3]))return false;
-    if(variant&&!witnessedVisibleAncestry(article))return false;
+    if(!legacyAncestry&&!witnessedVisibleAncestry(article))return false;
     const toc=parts[1],markdown=parts[2],button=direct(toc);
     if(!is(toc,'div',{class:'tocCollapsible_ETCw theme-doc-toc-mobile tocMobile_ITEo'})||
       button?.length!==1||!is(button[0],'button',{type:'button',class:'clean-btn tocCollapsibleButton_TO0P'})||!noElements(button[0])||normalized(button[0])!=='このページの見出し'||
@@ -1387,6 +1376,10 @@ const fullCanonical=(html:string,url:string)=>{
   // extractor already validates the exact URL, complete DOM and noindex.
   // Do not relax the general lowercase canonical gate.
   if(version==='qualification-doc-body-v1')return url.endsWith('/')&&qualificationReadingSample(html,new URL(url).pathname,CLEF_SAMPLE_POLICY_V3)!==null;
+  // Unknown qualification documentation paths must never fall through to
+  // the generic body selector, which would silently drop their QuickFacts.
+  const u=new URL(url);
+  if(u.origin==='https://shikaku.antonbase.com'&&u.pathname.startsWith('/docs/'))return false;
   return !qualificationDocCaseAlias(url)&&exactScopeCanonical(html,url);
 };
 export function finalDraftSample(canonicalUrl:string, origin:string, html:string,policy:ClefSamplePolicy=CLEF_SAMPLE_POLICY_V1){

@@ -140,31 +140,51 @@ const jobWorldProfileSlugs=new Set([
   'wildlife-rehabilitator',
   'winemaker',
 ]);
-const qualificationDocPaths=[
-  '/docs/business/Finance/bunseki/google-analytics-individual-qualification-gaiq/',
-  '/docs/business/Finance/fudousan/fp-ginoushi-3kyuu-2kyuu-1kyuu/',
-  '/docs/business/Finance/fudousan/takuchi-tatemono-torihikishi-takkenshi/',
-  '/docs/legal-accounting/Legal/shigyou/shihou-shoshi/',
-  '/docs/creative/Design/dtp/illustrator-creator-nouryoku-nintei-standard/',
-  '/docs/technology/General/linuc-level2/',
-  '/docs/technology/Construction/nintei-denki-kouji-juujisha/',
-  '/docs/legal-accounting/Legal/chizai/benrishi/',
-  '/docs/etc/General/iaap-was/',
-  '/docs/lifestyle/Language/eigo/toeic-l-r-800/',
-  '/docs/technology/General/ouyou-jouhou-gijutsusha-ap/',
-  '/docs/technology/General/jouhou-shori-anzen-kakuho-shienshi/',
-  '/docs/medical-welfare/hoikushi-kokka-shiken/',
-  '/docs/industry/General/denken-isshu/',
-  '/docs/industry/General/denken-ni-shu/',
-];
-// Do not let a case-swapped alias evade a verified path's required extractor.
-export function qualificationDocCaseAlias(url:string):boolean {
-  try {
+// QualificationWiki's actual qualification-index generator uses a non-index
+// Markdown relative path as docId and /docs/<path>/ as its default route;
+// QuickFacts resolves exactly by metadata.permalink and emits noindex when
+// the catalogue entry is not indexReady. These are the *directory families*
+// witnessed in its public sitemap, with the generator's category constants.
+// A family match requests the strict DOM extractor; it is not a sitemap,
+// publication, owner, or scoring admission. Unknown leaves still must prove
+// the exact canonical, matching docId/edit link and complete visible article.
+const qualificationDocFamilies:Readonly<Record<string,{label:string;code:string;english:string;dirs:readonly string[]}>>={
+  'business':{label:'ビジネス',code:'BIZ',english:'Business',dirs:["Finance","Finance/bunseki","Finance/fudousan","Finance/yoshin","General","HR/jitsumu","Health/anzen-eisei","Health/kenkou","Legal/houritsu","Management/keiei","Marketing","Marketing/koukoku"]},
+  'creative':{label:'クリエイティブ',code:'CREATE',english:'Creative',dirs:["","Design","Design/dtp","Design/shikisai","Media/gijutsu","Media/kousei"]},
+  'etc':{label:'その他',code:'OTHER',english:'Other',dirs:["General","General/anzen","General/butsuryuu","General/shidou"]},
+  'industry':{label:'業界別',code:'FIELD',english:'Industry',dirs:["Construction","Construction/sekkei","Construction/shiage","Construction/shikou","Construction/sokuryou","General","General/setsubi","Manufacturing/seibi","Safety/kanri"]},
+  'legal-accounting':{label:'法律・会計',code:'LAW',english:'Legal & Accounting',dirs:["Accounting","Accounting/kaikei","General","General/kensetsu","Legal/chizai","Legal/shigyou"]},
+  'lifestyle':{label:'ライフスタイル',code:'LIFE',english:'Lifestyle',dirs:["Culture","Food","Food/chouri","General","Health/kenkou","Language","Language/eigo"]},
+  'medical-welfare':{label:'医療・福祉',code:'MED',english:'Medical & Welfare',dirs:["","Medical","Welfare","Welfare/kaigo"]},
+  'safety-environment':{label:'安全・環境',code:'SAFE',english:'Safety & Environment',dirs:["Environment","Environment/kagaku","General","General/gogaku","General/shisetsu","Safety/bousai"]},
+  'technology':{label:'IT・技術',code:'TECH',english:'Technology',dirs:["Construction","Construction/denki","Data/toukei","Development","Development/ajairu","Development/kaihatsu","General","General/bi","General/crm","General/crowd","General/crowd-neitibu","General/digital","General/gyoumu-kaizen","General/netsugen","Infrastructure/network","Infrastructure/tsuushin","Management/pm"]},
+};
+// Preserve the existing explicit noindex/unsupported exclusions.
+const qualificationDocExcluded=new Set(['technology/General/jouhou-security-management-sg','technology/General/kihon-jouhou-gijutsusha-fe']);
+function qualificationDocParts(url:string){
+  try{
     const u=new URL(url);
-    if(u.origin!=='https://shikaku.antonbase.com')return false;
-    const p=u.pathname.endsWith('/')?u.pathname:u.pathname+'/';
-    return !qualificationDocPaths.includes(p)&&qualificationDocPaths.some(path=>path.toLowerCase()===p.toLowerCase());
-  }catch{return false;}
+    if(u.origin!=='https://shikaku.antonbase.com'||u.href!==url||u.search||u.hash||u.username||u.password||!u.pathname.startsWith('/docs/')||
+      !/^\/docs\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)+\/?$/.test(u.pathname))return null;
+    const parts=u.pathname.slice('/docs/'.length).replace(/\/$/,'').split('/');
+    return {category:parts[0],dir:parts.slice(1,-1).join('/'),leaf:parts.at(-1)!,docId:parts.join('/')};
+  }catch{return null;}
+}
+export function qualificationDocIdentity(url:string){
+  const p=qualificationDocParts(url);
+  if(!p||!Object.hasOwn(qualificationDocFamilies,p.category)||
+    !/^[a-z0-9][a-z0-9_-]*$/.test(p.leaf)||/^(?:index|intro|404|500)$/.test(p.leaf)||qualificationDocExcluded.has(p.docId))return null;
+  const {label,code,english,dirs}=qualificationDocFamilies[p.category]!;
+  if(!dirs.includes(p.dir))return null;
+  return {category:p.category,label,code,english,docId:p.docId};
+}
+// Do not let a case-swapped alias escape the required strict extractor.
+export function qualificationDocCaseAlias(url:string):boolean{
+  const p=qualificationDocParts(url);
+  if(!p||qualificationDocIdentity(url))return false;
+  const category=p.category.toLowerCase();
+  return Object.hasOwn(qualificationDocFamilies,category)&&/^[a-z0-9][a-z0-9_-]*$/i.test(p.leaf)&&
+    qualificationDocFamilies[category]!.dirs.some(dir=>dir.toLowerCase()===p.dir.toLowerCase());
 }
 export function requiredPublicExtractorVersion(url:string):string|undefined {
   try{
@@ -237,8 +257,7 @@ export function requiredPublicExtractorVersion(url:string):string|undefined {
     // The existing public fixtures and exactly witnessed legal-document layout prove this renderer.
     // Other docs may emit a legitimate empty or no-related branch; keep their
     // existing scores/extraction untouched until their own layout is verified.
-    if(u.origin==='https://shikaku.antonbase.com'&&u.href===url&&!u.search&&!u.hash&&!u.username&&!u.password&&
-      qualificationDocPaths.includes(u.pathname.endsWith('/')?u.pathname:u.pathname+'/'))return 'qualification-doc-body-v1';
+    if(qualificationDocIdentity(url))return 'qualification-doc-body-v1';
     if(u.origin==='https://books.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/library\/[a-z0-9-]+\/?$/.test(u.pathname))return 'library-editorial-v1';
     if(u.origin==='https://whisky-jp.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/whisky\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-jp-detail-v1';
     if(u.origin==='https://whisky-en.antonbase.com'&&!u.search&&!u.hash&&!u.username&&!u.password&&/^\/(?:distillery|whisky)\/[a-z0-9-]+\/?$/.test(u.pathname))return 'whisky-en-detail-v1';

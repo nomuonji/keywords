@@ -1316,6 +1316,9 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
   assert.equal(inventory.filter(url=>articleRoute(url)==='unknown').length,164);
   assert.deepEqual(inventory.filter(url=>articleRoute(url)==='article'),[site+'/blog/mos-qualification-guide/',site+'/blog/smartphone-repair-qualification/']);
   assert.equal(inventory.filter(url=>url.startsWith(site+'/docs/')&&!hubs.includes(url)).length,152);
+  // The current catalogue directories classify 149 qualification detail
+  // paths for strict extraction, not general sitemap or article admission.
+  assert.equal(inventory.filter(url=>requiredPublicExtractorVersion(url)==='qualification-doc-body-v1').length,149);
   assert.ok(inventory.filter(url=>url.startsWith(site+'/docs/')&&!hubs.includes(url)).every(url=>articleRoute(url)==='unknown'));
   assert.equal(articleRoute(site+'/docs/intro/'),'unknown');
   for(const hub of hubs){
@@ -2051,7 +2054,11 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     assert.equal(requiredPublicExtractorVersion(c.url.replace('/Finance/','/%46inance/')),undefined);
     assert.equal(requiredPublicExtractorVersion(c.url+'?q=1'),undefined);
     assert.equal(requiredPublicExtractorVersion(c.url.replace(site,'https://other.antonbase.com')),undefined);
-    assert.equal(requiredPublicExtractorVersion(site+'/docs/business/Finance/unknown/'),undefined);
+    // A valid directory family is a routing marker only. Unwitnessed leaf
+    // cannot be scored with another page's actual markup, even if its canonical is rewritten.
+    const unknown=site+'/docs/business/Finance/unknown/';
+    assert.equal(requiredPublicExtractorVersion(unknown),marker);
+    assert.equal(finalDraftSample(unknown,site,html.replaceAll(c.url,unknown),'full-article-if-fits-v3'),null);
     assert.equal(requiredPublicExtractorVersion(site+'/shikaku-hikaku/'),undefined);
     const first=finalDraftSample(c.url,site,html);
     assert.ok(first,c.url);
@@ -2157,7 +2164,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  assert.equal(requiredPublicExtractorVersion(c.url),marker);
  assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
  for(const u of [c.url.replace('/Design/','/design/'),c.url.replace('/Design/','/%44esign/'),c.url+'?q=1',c.url+'#x',
-    c.url.replace(site,'https://other.antonbase.com'),site+'/docs/creative/Design/dtp/unwitnessed/',site+'/docs/technology/General/unwitnessed/'])
+    c.url.replace(site,'https://other.antonbase.com')])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
  assert.ok(a&&b&&whole);assert.equal(a.fullSha,c.expectedFullSha);assert.equal(a.excerptSha,c.expectedExcerptSha);
@@ -2206,7 +2213,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
  assert.equal(oldV1.fullSha,c.oldFullSha);assert.equal(oldV1.excerptSha,c.oldExcerptSha);assert.equal(oldV2.fullSha,oldV1.fullSha);
  assert.equal(requiredPublicExtractorVersion(c.url),marker);assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
  const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
- for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://outside.invalid'),site+'/docs/technology/General/unwitnessed/',site+'/docs/etc/General/unwitnessed/',site+'/docs/lifestyle/Language/eigo/unwitnessed/'])
+ for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://outside.invalid')])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
  const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
  assert.ok(a&&b&&whole);assert.equal(a.fullSha,c.expectedFullSha);assert.equal(a.excerptSha,c.expectedExcerptSha);assert.equal(b.fullSha,a.fullSha);assert.equal(whole.fullSha,a.fullSha);assert.equal(whole.excerptSha,whole.fullSha);assert.equal(Buffer.byteLength(whole.excerpt),c.expectedFullBytes);assert.notEqual(a.fullSha,oldV1.fullSha);
@@ -2251,7 +2258,8 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
 // live browser canonical and article structure were verified separately.
 {
  const fixtures=[...JSON.parse(readFileSync(new URL('./fixtures/qualification-two-public-source-html.json',import.meta.url),'utf8')),
-  ...JSON.parse(readFileSync(new URL('./fixtures/qualification-five-current-public-html.json',import.meta.url),'utf8'))];
+  ...JSON.parse(readFileSync(new URL('./fixtures/qualification-five-current-public-html.json',import.meta.url),'utf8')),
+  ...JSON.parse(readFileSync(new URL('./fixtures/qualification-color-public-html.json',import.meta.url),'utf8'))];
  for(const c of fixtures){
   const bytes=gunzipSync(Buffer.from(c.htmlGzipBase64,'base64')),html=bytes.toString('utf8'),site=new URL(c.url).origin;
   const sha=(x:string|Buffer)=>createHash('sha256').update(x).digest('hex');
@@ -2260,7 +2268,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(requiredPublicExtractorVersion(c.url),marker);
   assert.equal(requiredPublicExtractorVersion(c.url.slice(0,-1)),marker);
   const seg='/'+c.caseSegment+'/',alias=c.url.replace(seg,seg===seg.toLowerCase()?seg.toUpperCase():seg.toLowerCase()),encoded=c.url.replace(seg,'/%'+c.caseSegment.charCodeAt(0).toString(16).toUpperCase()+c.caseSegment.slice(1)+'/');
-  for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://other.antonbase.com'),site+'/docs/technology/Construction/unwitnessed/',site+'/docs/legal-accounting/Legal/chizai/unwitnessed/'])
+  for(const u of [alias,encoded,c.url+'?x=1',c.url+'#x',c.url.replace(site,'https://other.antonbase.com')])
    assert.equal(requiredPublicExtractorVersion(u),undefined);
   const a=finalDraftSample(c.url,site,html)!,b=finalDraftSample(c.url,site,html,v2)!,whole=finalDraftSample(c.url,site,html,v3)!;
   assert.ok(a&&b&&whole);assert.equal(whole.fullSha,c.expectedFullSha);assert.equal(whole.excerptSha,whole.fullSha);assert.equal(a.fullSha,whole.fullSha);assert.equal(b.fullSha,whole.fullSha);
@@ -2276,6 +2284,17 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
   assert.equal(finalDraftSample(c.url.slice(0,-1),site,html,v3),null);
   assert.equal(finalDraftSample(alias,site,html.replaceAll(c.url,alias),v3),null);
   assert.equal(finalDraftSample(c.url,'https://other.antonbase.com',html,v3),null);
+  // The marker is only a strict extractor requirement, never a grade.
+  // A leaf, case alias, deeper path or false category must not reuse the
+  // same actual article or generic fallback, even with rewritten canonical.
+  const otherLeaf=c.url.replace(/\/[^/]+\/$/,'/unwitnessed/');
+  assert.equal(requiredPublicExtractorVersion(otherLeaf),marker);
+  assert.equal(finalDraftSample(otherLeaf,site,html.replaceAll(c.url,otherLeaf),v3),null);
+  for(const u of [c.url+'child/',site+'/docs/unknown-category/unwitnessed/',site+'/docs/technology/general/unwitnessed/']){
+    assert.equal(requiredPublicExtractorVersion(u),undefined);
+    assert.equal(finalDraftSample(u,site,html.replaceAll(c.url,u),v3),null);
+  }
+  assert.equal(finalDraftSample(c.url,site,html.replace('<article>','<div>').replace('</article>','</div>'),v3),null);
   const change=(from:string,to:string)=>{assert.ok(html.includes(from),from);return html.replace(from,to);};
   const bad=[change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp hidden"'),
     change('class="docItemContainer_Djhp"','class="docItemContainer_Djhp" hidden'),
@@ -2293,7 +2312,7 @@ console.log('Sparse public renders fill same-site vacancies; request cap, quota 
     change('<section class="section_SGtX"','<p>'+'reader guidance with additional material. '.repeat(600)+'</p><section class="section_SGtX"')];
   for(const h of bad.slice(0,-1)){assert.equal(finalDraftSample(c.url,site,h),null);assert.equal(finalDraftSample(c.url,site,h,v3),null);}
   assert.equal(finalDraftSample(c.url,site,bad.at(-1)!,v3),null);
-  if(c.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'){
+  if(c.docId==='technology/General/ouyou-jouhou-gijutsusha-ap'||c.docId==='creative/shikisai-kentei'){
     const start=html.indexOf('<article>'),badReact=html.slice(0,start)+html.slice(start).replace('<!-- -->','<!-- replaced -->');
     assert.notEqual(badReact,html);assert.equal(finalDraftSample(c.url,site,badReact,v3),null);
   }
