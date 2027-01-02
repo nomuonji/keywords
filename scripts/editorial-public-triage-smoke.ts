@@ -988,6 +988,61 @@ assert.equal(articleRoute(origin+'/root-slug/'),'unknown');
 }
 
 
+// Hobbipedia public /people/rui/ (2027-01-02, normal editorial fetch,
+// raw HTML SHA-256 6994cc1fb5ef6fce883b27e030cf1dfe2af5569d705a29d75abba1506dce1444).
+// Its top-level <article class="wrap room"> wraps character navigation and
+// linked guide cards. Existing generic extraction used to accept this as
+// a 2,179-byte V3 body with SHA 42b0f48c167f487069e4fab78acd77b473a1544e183873850ec8b1ac38293b87.
+// This is only a route correction, not a rewrite or Clef pass.
+{
+ const site='https://hobbipedia.antonbase.com';
+ const rooms=['fumi','tatsu','chiyo','mame','sumi','rui'].map(slug=>site+'/people/'+slug+'/');
+ const room=rooms[5],guide=site+'/guides/moonrise-direction/',child=room+'article/';
+ const h=readFileSync(new URL('./fixtures/hobbipedia-rui-room.html',import.meta.url),'utf8');
+ assert.ok(h.includes('<link rel="canonical" href="'+room+'">'));
+ assert.match(h,/<meta property="og:type" content="website">/);
+ assert.match(h,/"@type":"WebPage"/);
+ assert.doesNotMatch(h,/"@type":"(?:Article|BlogPosting|NewsArticle)"/);
+ assert.match(h,/<article class="wrap room">/);
+ assert.ok(h.includes('href="/guides/moonrise-direction/"'));
+ for(const url of rooms)assert.equal(articleRoute(url),'utility',url);
+ assert.equal(finalDraftSample(room,site,h),null);
+ assert.equal(finalDraftSample(room,site,h,'full-article-if-fits-v3'),null);
+ assert.equal(articleRoute(guide),'article');
+ for(const url of [child,site+'/people/unknown/',site+'/people/',room.slice(0,-1),
+    site+'/People/rui/',site+'/people/Rui/',site+'/%70eople/rui/',site+'//people/rui/',
+    room+'?q=1',room+'#link',room+'\n',
+    'http://hobbipedia.antonbase.com/people/rui/','https://hobbipedia.antonbase.com:443/people/rui/',
+    'https://hobbipedia.antonbase.com:8443/people/rui/','https://reader@hobbipedia.antonbase.com/people/rui/',
+    'https://other.antonbase.com/people/rui/'])assert.equal(articleRoute(url),'unknown',url);
+ const articleHtml='<!doctype html><html><head><meta name="robots" content="index,follow"><link rel="canonical" href="'+guide+'"></head><body><main><article><h1>Guide</h1><p>'+sample+'</p></article></main></body></html>';
+ assert.ok(finalDraftSample(guide,site,articleHtml,'full-article-if-fits-v3'));
+ assert.equal(finalDraftSample(guide,site,'<meta name="robots" content="noindex">'+articleHtml,'full-article-if-fits-v3'),null);
+ assert.equal(finalDraftSample(guide,site,articleHtml.replace(sample,sample+' reader@example.com'),'full-article-if-fits-v3'),null);
+ assert.equal(finalDraftSample(guide,site,articleHtml.replace(sample,sample.repeat(30)),'full-article-if-fits-v3'),null);
+ assert.equal(finalDraftSample(guide,'https://other.antonbase.com',articleHtml,'full-article-if-fits-v3'),null);
+ // Preserve existing per-URL score/history and manual hold without using a
+ // new fetch, native slot, or fictitious pass for an excluded profile.
+ const now=new Date('2027-01-02T05:45:00Z'),capturedAt=now.toISOString(),roomKey=canonicalKey(room);
+ const visit={key:roomKey,at:capturedAt,scoredAt:capturedAt,fullSha:'1'.repeat(64),excerptSha:'2'.repeat(64),valueRisk:.2501,claimRisk:.4,scoreRubricVersion:CLEF_REPAIR_RUBRIC,routingObservation:{inventorySeenAt:capturedAt}};
+ const queue=[{url:room,observedAt:capturedAt,excerptSha:visit.excerptSha,valueRisk:visit.valueRisk,claimRisk:visit.claimRisk}];
+ for(const held of [false,true]){
+  const flags={heldLookupComplete:true,releaseLookupComplete:true,manuallyHeldKeys:new Set<string>(held?[roomKey]:[])};
+  const previous=prepareEditorialQueueEvidence({
+   status:'partial',capturedAt,cursor:null,inventoryCount:2,attempted:0,scored:0,queue,visits:[visit]
+  },new Set([roomKey,canonicalKey(guide)]),flags.manuallyHeldKeys,undefined,flags,true,canonicalKey);
+  assert.deepEqual(selectEligible([room,guide],null,[],now.getTime(),4).selected,[guide]);
+  const result=await createEditorialTriage({},async()=>{throw Error('unexpected network');},()=>now)(
+   site,[room,guide],previous,{limit:4,blockedKeys:flags.manuallyHeldKeys,queueRouting:flags});
+  assert.equal(result.inventoryCount,2);assert.equal(result.eligibleCount,1);assert.equal(result.excludedCount,1);
+  assert.equal(result.attempted,0);assert.equal(result.scored,0);
+  assert.deepEqual(result.queue,[]);assert.deepEqual(result.visits,[visit]);
+  assert.deepEqual(result.queueRouting?.manualHoldKeys,held?[roomKey]:[]);
+  assert.equal(result.queueRouting?.unscoredInInventory,1);
+ }
+ console.log('Hobbipedia cast rooms: six exact nonarticle routes, no regrade or pass; historic visit/hold retained and guide eligible');
+}
+
 // Kokeniwa EN's generated /blog/topic/{slug}/ archives are navigation indexes,
 // not educational article bodies. Exact TOPICS identities from site/templates/blog.py.
 // Accounting fixture from public repository Git blob ad9f81a40bb2797bdf1cc31a21d0cd91fd594326;
